@@ -43,6 +43,10 @@ that supports endpoint generation 1. `--herdr <program>` (or
 | `Ctrl+S` | Save the shown document |
 | `Ctrl+Shift+W` | Close the shown document or search |
 | `Ctrl+Shift+R` | List the files again |
+| `Ctrl+Shift+T` | New terminal tab in the current space (also `+` in the tab bar) |
+| `Ctrl+Shift+L` / `Ctrl+Shift+J` | Split the focused pane right / down |
+| `Ctrl+Shift+X` | Close the focused pane |
+| `Ctrl+Shift+N` | New space where the current one starts new spaces (also `+ New space`) |
 | `Ctrl+Shift+D` | Switch the shown document between its text and its changes against `HEAD` |
 | `↑` `↓` `←` `→` `Enter` | Walk the sidebar |
 | `Ctrl+Shift+V` | Paste into the terminal |

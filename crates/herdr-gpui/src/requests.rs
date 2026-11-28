@@ -178,6 +178,51 @@ pub fn focus_tab(tab_id: &str) -> Method {
     })
 }
 
+/// A method from its API name and JSON parameters. Why through JSON: the
+/// layout methods carry many optional fields with server-side defaults,
+/// which this leaves to the schema instead of spelling each one here.
+fn method(name: &str, params: serde_json::Value) -> Option<Method> {
+    serde_json::from_value::<herdr::api::schema::Request>(serde_json::json!({
+        "id": "",
+        "method": name,
+        "params": params,
+    }))
+    .ok()
+    .map(|request| request.method)
+}
+
+/// A new terminal tab in a space, focused.
+pub fn new_tab(workspace_id: &str) -> Option<Method> {
+    method(
+        "tab.create",
+        serde_json::json!({ "workspace_id": workspace_id, "focus": true }),
+    )
+}
+
+/// Splits a pane to the right or below, focusing the new pane.
+pub fn split(pane_id: &str, down: bool) -> Option<Method> {
+    method(
+        "pane.split",
+        serde_json::json!({
+            "target_pane_id": pane_id,
+            "direction": if down { "down" } else { "right" },
+            "focus": true,
+        }),
+    )
+}
+
+pub fn close_pane(pane_id: &str) -> Option<Method> {
+    method("pane.close", serde_json::json!({ "pane_id": pane_id }))
+}
+
+/// A new space in `cwd`, focused.
+pub fn new_space(cwd: &str) -> Option<Method> {
+    method(
+        "workspace.create",
+        serde_json::json!({ "cwd": cwd, "focus": true }),
+    )
+}
+
 /// A listing answer of either kind as (root, path, entries).
 pub fn listing(result: ResponseResult) -> Option<(String, String, Vec<DirectoryEntry>)> {
     match result {
@@ -401,6 +446,25 @@ mod tests {
         assert_eq!(
             saved_revision("/r/a", outcome(Some("changed"))),
             Err("changed".into())
+        );
+    }
+
+    #[test]
+    fn layout_actions_build_their_methods_with_focus() {
+        assert!(
+            matches!(new_tab("w1"), Some(Method::TabCreate(params)) if params.workspace_id.as_deref() == Some("w1") && params.focus)
+        );
+        assert!(
+            matches!(split("p1", true), Some(Method::PaneSplit(params)) if params.target_pane_id.as_deref() == Some("p1") && params.direction == herdr::api::schema::SplitDirection::Down && params.focus)
+        );
+        assert!(
+            matches!(split("p1", false), Some(Method::PaneSplit(params)) if params.direction == herdr::api::schema::SplitDirection::Right)
+        );
+        assert!(
+            matches!(close_pane("p1"), Some(Method::PaneClose(target)) if target.pane_id == "p1")
+        );
+        assert!(
+            matches!(new_space("/repo"), Some(Method::WorkspaceCreate(params)) if params.cwd.as_deref() == Some("/repo") && params.focus)
         );
     }
 

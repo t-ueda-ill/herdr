@@ -33,7 +33,12 @@ actions!(
         FocusSearch,
         CloseTab,
         RefreshFiles,
-        ShowDiff
+        ShowDiff,
+        NewTab,
+        SplitRight,
+        SplitDown,
+        ClosePane,
+        NewSpace
     ]
 );
 
@@ -47,6 +52,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-w", CloseTab, None),
         KeyBinding::new("ctrl-shift-r", RefreshFiles, None),
         KeyBinding::new("ctrl-shift-d", ShowDiff, None),
+        KeyBinding::new("ctrl-shift-t", NewTab, None),
+        KeyBinding::new("ctrl-shift-l", SplitRight, None),
+        KeyBinding::new("ctrl-shift-j", SplitDown, None),
+        KeyBinding::new("ctrl-shift-x", ClosePane, None),
+        KeyBinding::new("ctrl-shift-n", NewSpace, None),
     ]);
 }
 
@@ -858,6 +868,62 @@ impl HerdrApp {
         cx.notify();
     }
 
+    fn focused_pane(&self) -> Option<String> {
+        self.model.snapshot.as_ref()?.focused_pane_id.clone()
+    }
+
+    fn layout_request(&mut self, method: Option<Method>, cx: &mut Context<Self>) {
+        if let Some(method) = method {
+            self.model.main = Some(MainTab::Terminals);
+            self.request(method, Pending::Ignore);
+        }
+        cx.notify();
+    }
+
+    fn new_tab(&mut self, _: &NewTab, _window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = self
+            .model
+            .snapshot
+            .as_ref()
+            .and_then(|s| s.focused_workspace_id.clone());
+        let method = workspace.as_deref().and_then(requests::new_tab);
+        self.layout_request(method, cx);
+    }
+
+    fn split_right(&mut self, _: &SplitRight, _window: &mut Window, cx: &mut Context<Self>) {
+        let method = self
+            .focused_pane()
+            .and_then(|pane| requests::split(&pane, false));
+        self.layout_request(method, cx);
+    }
+
+    fn split_down(&mut self, _: &SplitDown, _window: &mut Window, cx: &mut Context<Self>) {
+        let method = self
+            .focused_pane()
+            .and_then(|pane| requests::split(&pane, true));
+        self.layout_request(method, cx);
+    }
+
+    fn close_pane(&mut self, _: &ClosePane, _window: &mut Window, cx: &mut Context<Self>) {
+        let method = self
+            .focused_pane()
+            .and_then(|pane| requests::close_pane(&pane));
+        self.layout_request(method, cx);
+    }
+
+    fn new_space(&mut self, _: &NewSpace, _window: &mut Window, cx: &mut Context<Self>) {
+        let cwd = self.model.snapshot.as_ref().and_then(|snapshot| {
+            let focused = snapshot.focused_workspace_id.as_deref()?;
+            snapshot
+                .workspaces
+                .iter()
+                .find(|w| w.workspace_id == focused)
+                .map(|w| w.new_workspace_cwd.clone())
+        });
+        let method = cwd.as_deref().and_then(requests::new_space);
+        self.layout_request(method, cx);
+    }
+
     /// Switches the shown document between its text and its diff.
     fn toggle_diff(&mut self, _: &ShowDiff, _window: &mut Window, cx: &mut Context<Self>) {
         match self.model.main_tab() {
@@ -1151,6 +1217,20 @@ impl HerdrApp {
             .px_2()
             .py_2()
             .overflow_y_scroll()
+            .child(
+                div()
+                    .id("new-space")
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(color::MUTED))
+                    .cursor_pointer()
+                    .hover(|this| this.text_color(rgb(color::TEXT)))
+                    .child("+ New space")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.new_space(&NewSpace, window, cx)),
+                    ),
+            )
             .children(rows.into_iter().enumerate().map(|(index, row)| {
                 match row {
                     SpaceRow::Space {
@@ -1575,6 +1655,21 @@ impl HerdrApp {
                     .into_any_element(),
                 );
             }
+        }
+        if self.model.snapshot.is_some() {
+            tabs.push(
+                div()
+                    .id("new-tab")
+                    .px_2()
+                    .py_1()
+                    .text_sm()
+                    .text_color(rgb(color::MUTED))
+                    .cursor_pointer()
+                    .hover(|this| this.text_color(rgb(color::TEXT)))
+                    .child("+")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx)))
+                    .into_any_element(),
+            );
         }
         for (index, document) in self.model.documents.iter().enumerate() {
             let path = document.path.clone();
@@ -2060,6 +2155,11 @@ impl Render for HerdrApp {
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::refresh))
             .on_action(cx.listener(Self::toggle_diff))
+            .on_action(cx.listener(Self::new_tab))
+            .on_action(cx.listener(Self::split_right))
+            .on_action(cx.listener(Self::split_down))
+            .on_action(cx.listener(Self::close_pane))
+            .on_action(cx.listener(Self::new_space))
             .size_full()
             .flex()
             .flex_col()
