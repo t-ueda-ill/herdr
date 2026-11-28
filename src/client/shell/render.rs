@@ -251,6 +251,9 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) tab_drag_insert_index: Option<usize>,
     pub(super) selected_workspace_id: Option<&'a WorkspaceNavigationTarget>,
     pub(super) reveal_navigation_workspace: &'a mut bool,
+    pub(super) reveal_agent_space: &'a mut Option<(ClientEndpointId, String)>,
+    /// The expanded sidebar shows the files layer rather than the spaces.
+    pub(super) files_layer: bool,
     pub(super) dragged_workspace_id: Option<&'a str>,
     pub(super) workspace_drop_indicator_row: Option<u16>,
 }
@@ -272,7 +275,17 @@ pub(super) fn render_shell(
             &mut hits,
         );
     }
-    if layout.sidebar.width > 0 {
+    if layout.sidebar.width > 0 && state.files_layer && !state.sidebar_collapsed {
+        super::files_layer::render_files_layer_chrome(
+            buffer,
+            layout.sidebar,
+            snapshot,
+            state.endpoints,
+            state.active_endpoint_id,
+            config,
+            &mut hits,
+        );
+    } else if layout.sidebar.width > 0 {
         if state.endpoints.len() > 1 {
             if state.sidebar_collapsed {
                 super::endpoint_sidebar::render_collapsed(

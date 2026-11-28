@@ -525,6 +525,13 @@ pub(in crate::client::shell) struct Workbench {
     pub files_focused: bool,
     /// The details band below the list is turned off.
     pub hide_details: bool,
+    /// The space whose files the sidebar's files layer last asked for, so a
+    /// move to another space asks once rather than on every tick.
+    pub following: Option<(ClientEndpointId, String)>,
+    /// Whether the files keep focus once a followed space's listing opens.
+    /// Why carried: the listing answers later, and moving spaces from a
+    /// terminal must not pull the keys into the files.
+    pub follow_focus: Option<bool>,
     /// A left press landed in the docked files region and is still held.
     /// Why tracked: the drag that follows belongs to the files even once
     /// the pointer crosses onto the terminals.
@@ -708,6 +715,7 @@ pub(in crate::client::shell) const SHOW_SPLIT: &str = "show split";
 pub(in crate::client::shell) const DOCK_LEFT: &str = "dock left";
 pub(in crate::client::shell) const DOCK_RIGHT: &str = "dock right";
 pub(in crate::client::shell) const DOCK_BOTTOM: &str = "dock bottom";
+pub(in crate::client::shell) const DOCK_SIDEBAR: &str = "dock in sidebar";
 
 /// Actions that only know the host's filesystem.
 pub(in crate::client::shell) const HOST_ONLY: &[&str] = &[
@@ -794,6 +802,7 @@ const TREE_SPLIT_LEFT: &[&str] = &[
     SHOW_FULL_SCREEN,
     DOCK_RIGHT,
     DOCK_BOTTOM,
+    DOCK_SIDEBAR,
     CLOSE_INVESTIGATION,
 ];
 const TREE_SPLIT_RIGHT: &[&str] = &[
@@ -809,6 +818,7 @@ const TREE_SPLIT_RIGHT: &[&str] = &[
     SHOW_FULL_SCREEN,
     DOCK_LEFT,
     DOCK_BOTTOM,
+    DOCK_SIDEBAR,
     CLOSE_INVESTIGATION,
 ];
 const TREE_SPLIT_BOTTOM: &[&str] = &[
@@ -824,6 +834,7 @@ const TREE_SPLIT_BOTTOM: &[&str] = &[
     SHOW_FULL_SCREEN,
     DOCK_LEFT,
     DOCK_RIGHT,
+    DOCK_SIDEBAR,
     CLOSE_INVESTIGATION,
 ];
 const TREE_FULL_LEFT: &[&str] = &[
@@ -839,6 +850,7 @@ const TREE_FULL_LEFT: &[&str] = &[
     SHOW_SPLIT,
     DOCK_RIGHT,
     DOCK_BOTTOM,
+    DOCK_SIDEBAR,
     CLOSE_INVESTIGATION,
 ];
 const TREE_FULL_RIGHT: &[&str] = &[
@@ -854,6 +866,7 @@ const TREE_FULL_RIGHT: &[&str] = &[
     SHOW_SPLIT,
     DOCK_LEFT,
     DOCK_BOTTOM,
+    DOCK_SIDEBAR,
     CLOSE_INVESTIGATION,
 ];
 const TREE_FULL_BOTTOM: &[&str] = &[
@@ -869,6 +882,39 @@ const TREE_FULL_BOTTOM: &[&str] = &[
     SHOW_SPLIT,
     DOCK_LEFT,
     DOCK_RIGHT,
+    DOCK_SIDEBAR,
+    CLOSE_INVESTIGATION,
+];
+const TREE_SPLIT_SIDEBAR: &[&str] = &[
+    NEW_FILE,
+    NEW_DIRECTORY,
+    PASTE_FILES,
+    REFRESH_FILES,
+    PREVIEW_IN_BROWSER,
+    SHOW_IGNORED,
+    TOGGLE_DETAILS,
+    CHANGE_ROOT,
+    NEW_INVESTIGATION,
+    SHOW_FULL_SCREEN,
+    DOCK_LEFT,
+    DOCK_RIGHT,
+    DOCK_BOTTOM,
+    CLOSE_INVESTIGATION,
+];
+const TREE_FULL_SIDEBAR: &[&str] = &[
+    NEW_FILE,
+    NEW_DIRECTORY,
+    PASTE_FILES,
+    REFRESH_FILES,
+    PREVIEW_IN_BROWSER,
+    SHOW_IGNORED,
+    TOGGLE_DETAILS,
+    CHANGE_ROOT,
+    NEW_INVESTIGATION,
+    SHOW_SPLIT,
+    DOCK_LEFT,
+    DOCK_RIGHT,
+    DOCK_BOTTOM,
     CLOSE_INVESTIGATION,
 ];
 const SEARCH_ITEMS: &[&str] = &[
@@ -898,7 +944,7 @@ impl MenuTarget {
         presentation: FilesPresentation,
         dock: FilesDock,
     ) -> &'static [&'static str] {
-        use FilesDock::{Bottom, Left, Right};
+        use FilesDock::{Bottom, Left, Right, Sidebar};
         use FilesPresentation::{Full, Split};
         match self {
             Self::File if content_search => MATCH_ITEMS,
@@ -911,6 +957,8 @@ impl MenuTarget {
                 (Full, Left) => TREE_FULL_LEFT,
                 (Full, Right) => TREE_FULL_RIGHT,
                 (Full, Bottom) => TREE_FULL_BOTTOM,
+                (Split, Sidebar) => TREE_SPLIT_SIDEBAR,
+                (Full, Sidebar) => TREE_FULL_SIDEBAR,
             },
             Self::Search => SEARCH_ITEMS,
             Self::Details => DETAILS_ITEMS,

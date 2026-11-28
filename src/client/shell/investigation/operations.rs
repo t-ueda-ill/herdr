@@ -288,10 +288,11 @@ impl ClientShellState {
             }
             // Why also switch to split: a dock only shows in split, so
             // choosing one from full screen would otherwise do nothing.
-            DOCK_LEFT | DOCK_RIGHT | DOCK_BOTTOM => {
+            DOCK_LEFT | DOCK_RIGHT | DOCK_BOTTOM | DOCK_SIDEBAR => {
                 self.workbench.placement.dock = match label {
                     DOCK_LEFT => FilesDock::Left,
                     DOCK_RIGHT => FilesDock::Right,
+                    DOCK_SIDEBAR => FilesDock::Sidebar,
                     _ => FilesDock::Bottom,
                 };
                 self.workbench.placement.presentation = FilesPresentation::Split;

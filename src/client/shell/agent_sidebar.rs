@@ -234,6 +234,78 @@ pub(super) fn render_agent_list<T>(
     }
 }
 
+/// Whether the expanded sidebar lists agents under their spaces. Why not
+/// while an agent view is active: that view orders agents across spaces,
+/// which only the flat panel can keep.
+pub(super) fn nests_agents(snapshot: &ClientShellSnapshot, config: &ClientShellConfig) -> bool {
+    config.agents.layout == crate::config::AgentsSidebarLayout::Nested
+        && snapshot.agent_view_label.is_none()
+}
+
+/// The nested agent rows of every space, keyed by workspace id, each in the
+/// panel's order. Why built once per frame: measuring and drawing the space
+/// list must not rescan the agents for every space.
+pub(super) fn nested_agent_rows(
+    snapshot: &ClientShellSnapshot,
+    config: &ClientShellConfig,
+    machine: Option<&str>,
+) -> HashMap<String, Vec<AgentRow>> {
+    let mut rows = HashMap::<String, Vec<AgentRow>>::new();
+    for pane_id in ordered_agent_pane_ids(snapshot, config.agent_panel_sort) {
+        let Some(workspace_id) = snapshot
+            .agents
+            .iter()
+            .find(|agent| agent.pane_id == pane_id)
+            .map(|agent| agent.workspace_id.clone())
+        else {
+            continue;
+        };
+        if let Some(row) = agent_row(snapshot, &pane_id, config, machine, true) {
+            rows.entry(workspace_id).or_default().push(row);
+        }
+    }
+    rows
+}
+
+/// Lines the nested agents of one space take, gaps included.
+pub(super) fn nested_agent_lines(rows: Option<&Vec<AgentRow>>) -> u16 {
+    rows.map_or(0, |rows| {
+        rows.iter()
+            .map(|row| row.rows.len().max(1))
+            .sum::<usize>()
+            .min(u16::MAX as usize) as u16
+    })
+}
+
+/// Draws the agents of one space below its rows, from `y`, indented by
+/// `indent` columns, and records their hits. Returns the next free row.
+pub(super) fn render_nested_agents(
+    buffer: &mut Buffer,
+    area: Rect,
+    mut y: u16,
+    indent: u16,
+    rows: Option<&Vec<AgentRow>>,
+    config: &ClientShellConfig,
+    mut record: impl FnMut(Rect, &AgentRow),
+) -> u16 {
+    for row in rows.into_iter().flatten() {
+        let height = row.rows.len().max(1).min(u16::MAX as usize) as u16;
+        if y.saturating_add(height) > area.bottom() {
+            break;
+        }
+        let rect = Rect::new(
+            area.x.saturating_add(indent),
+            y,
+            area.width.saturating_sub(indent),
+            height,
+        );
+        render_agent_row(buffer, rect, row, config);
+        record(rect, row);
+        y = y.saturating_add(height);
+    }
+    y
+}
+
 pub(super) fn agent_rows(
     snapshot: &ClientShellSnapshot,
     config: &ClientShellConfig,
@@ -241,7 +313,7 @@ pub(super) fn agent_rows(
 ) -> Vec<AgentRow> {
     ordered_agent_pane_ids(snapshot, config.agent_panel_sort)
         .into_iter()
-        .filter_map(|pane_id| agent_row(snapshot, &pane_id, config, machine))
+        .filter_map(|pane_id| agent_row(snapshot, &pane_id, config, machine, false))
         .collect()
 }
 
@@ -250,6 +322,7 @@ pub(super) fn agent_row(
     pane_id: &str,
     config: &ClientShellConfig,
     machine: Option<&str>,
+    nested: bool,
 ) -> Option<AgentRow> {
     let agent = snapshot
         .agents
@@ -307,6 +380,7 @@ pub(super) fn agent_row(
             terminal_title_stripped: agent.terminal_title_stripped.as_deref(),
             canonical_agent,
             tokens: &tokens,
+            nested,
         },
         state_text,
     );

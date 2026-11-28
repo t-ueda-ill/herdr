@@ -536,6 +536,7 @@ fn sidebar_toggle_remains_clickable_with_overflowing_agents() {
     for saved_machine in [false, true] {
         for scroll_to_bottom in [false, true] {
             let (mut state, _) = state_with_scrollable_agents();
+            state.config.agents.layout = crate::config::AgentsSidebarLayout::Panel;
             if !saved_machine {
                 state.set_endpoint_catalog(&[]);
             }
@@ -587,6 +588,8 @@ fn agent_navigation_reveals_offscreen_targets() {
         KeybindAction::FocusAgent(0),
     ] {
         let (mut state, remote) = state_with_scrollable_agents();
+        state.config.agents.layout = crate::config::AgentsSidebarLayout::Panel;
+        state.compose(100, 28).unwrap();
         let (endpoint_id, pane_id) = match action {
             KeybindAction::NextAgent => (ClientEndpointId::Local, "pane_2"),
             KeybindAction::PreviousAgent => (remote, "pane_8"),
@@ -629,6 +632,8 @@ fn agent_navigation_reveals_target_using_destination_sort() {
     };
 
     let (mut state, remote) = state_with_scrollable_agents();
+
+    state.config.agents.layout = crate::config::AgentsSidebarLayout::Panel;
     for (endpoint_id, base) in [(ClientEndpointId::Local, 0), (remote.clone(), 8)] {
         let mut projection = state
             .endpoints
@@ -799,6 +804,7 @@ fn local_agent_click_can_cancel_a_pending_remote_switch() {
 #[test]
 fn aggregate_agent_scroll_still_clamps_when_rows_shrink_on_activation() {
     let (mut state, remote) = state_with_scrollable_agents();
+    state.config.agents.layout = crate::config::AgentsSidebarLayout::Panel;
     for endpoint_id in [ClientEndpointId::Local, remote.clone()] {
         let mut projection = state
             .endpoints
@@ -1283,6 +1289,7 @@ fn expanded_machine_sidebar_reveals_newly_focused_workspace() {
 #[test]
 fn expanded_machine_sidebar_applies_space_row_gap_within_each_machine() {
     let (mut state, remote_id) = state_with_remote();
+    state.config.agents.layout = crate::config::AgentsSidebarLayout::Panel;
     state.config.spaces.row_gap = 1;
 
     let add_second_workspace = |snapshot: &mut ClientShellSnapshot| {
@@ -1443,7 +1450,7 @@ fn aggregate_agents_use_configured_rows_machine_token_and_status_colors() {
     use crate::api::schema::AgentStatus;
     use crate::config::{AgentSidebarToken, StatusIndicatorStyle};
 
-    let mut config = Config::default();
+    let mut config = panel_config();
     config.ui.status_indicators = StatusIndicatorStyle::Symbols;
     config.ui.sidebar.agents.rows = vec![vec![
         AgentSidebarToken::StateIcon,
@@ -1643,7 +1650,7 @@ fn selected_default_view_ignores_inactive_endpoint_projection() {
     };
     use crate::config::AgentSidebarToken;
 
-    let mut config = Config::default();
+    let mut config = panel_config();
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
@@ -1916,7 +1923,7 @@ fn aggregate_priority_uses_client_observed_recency_across_machines() {
     use crate::api::schema::AgentStatus;
     use crate::config::AgentSidebarToken;
 
-    let mut config = Config::default();
+    let mut config = panel_config();
     config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
     config.ui.sidebar.agents.rows =
         vec![vec![AgentSidebarToken::Machine, AgentSidebarToken::Agent]];
@@ -2382,6 +2389,8 @@ fn disconnected_active_endpoint_freezes_surface_and_marks_cached_ui_stale() {
     use crate::config::{AgentSidebarToken, StatusIndicatorStyle};
 
     let (mut state, endpoint_id) = state_with_remote();
+
+    state.config.agents.layout = crate::config::AgentsSidebarLayout::Panel;
     state.config.status_indicators = StatusIndicatorStyle::Symbols;
     state.config.agents.rows = vec![vec![
         AgentSidebarToken::StateIcon,
@@ -3019,4 +3028,75 @@ fn navigator_foreign_workspace_heading_keeps_the_workspace_target() {
             target: Some(ClientEndpointFocusTarget::Workspace(workspace_id)),
         }] if activated == &endpoint_id && workspace_id == "ws_1"
     ));
+}
+
+#[test]
+fn nested_machine_sidebar_lists_each_machine_agents_under_its_space() {
+    let (mut state, remote) = state_with_scrollable_agents();
+    state.workspace_scroll = 0;
+    state.compose(100, 60).unwrap();
+
+    let header_y = |endpoint_id: &ClientEndpointId| {
+        state
+            .hits
+            .machines
+            .iter()
+            .find(|hit| &hit.endpoint_id == endpoint_id)
+            .expect("machine header")
+            .rect
+            .y
+    };
+    let local_header = header_y(&ClientEndpointId::Local);
+    let remote_header = header_y(&remote);
+    assert_eq!(state.hits.endpoint_agents.len(), 16);
+    assert_eq!(state.hits.sidebar_section_divider, Rect::default());
+    for (rect, endpoint_id, _) in &state.hits.endpoint_agents {
+        if endpoint_id == &remote {
+            assert!(rect.y > remote_header);
+        } else {
+            assert!(rect.y > local_header && rect.y < remote_header);
+        }
+    }
+}
+
+#[test]
+fn nested_agent_navigation_scrolls_the_target_space_into_view() {
+    use crate::input::KeybindAction;
+
+    let (mut state, remote) = state_with_scrollable_agents();
+    state.workspace_scroll = 0;
+    state.compose(100, 16).unwrap();
+    let visible = |state: &ClientShellState| {
+        state
+            .hits
+            .endpoint_agents
+            .iter()
+            .any(|(_, endpoint, pane)| endpoint == &remote && pane == "pane_8")
+    };
+    assert!(!visible(&state), "the remote agent should start off screen");
+
+    let mut outcome = ClientShellInput::default();
+    assert!(state.handle_endpoint_navigation(KeybindAction::PreviousAgent, &mut outcome));
+    assert!(state.activate_endpoint_projection(&remote));
+    state.compose(100, 16).unwrap();
+    assert!(visible(&state), "navigation must reveal the agent's space");
+}
+
+#[test]
+fn nested_sidebar_keeps_the_menu_clear_of_the_collapse_toggle() {
+    let (mut state, _) = state_with_remote();
+    let frame = state.compose(100, 28).unwrap();
+    let rows = frame_rows(&frame);
+    let toggle = state.hits.sidebar_toggle;
+    let launcher = state.hits.global_launcher;
+    assert_eq!(launcher.y, toggle.y);
+    assert!(
+        launcher.right() <= toggle.x,
+        "{launcher:?} overlaps {toggle:?}"
+    );
+    assert!(
+        rows[toggle.y as usize].contains("menu"),
+        "row: {}",
+        rows[toggle.y as usize]
+    );
 }

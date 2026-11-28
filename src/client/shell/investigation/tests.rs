@@ -564,7 +564,7 @@ fn reopened_after_restore(saved: SavedInvestigation) -> ClientShellState {
 }
 
 #[test]
-fn saved_entries_without_a_placement_load_and_reopen_split_on_the_left() {
+fn saved_entries_without_a_placement_load_and_reopen_split_in_the_sidebar() {
     let old: SavedInvestigation = serde_json::from_str(
         r#"{"endpoint":"local","workspace":"ws_1","root":"/r","files":[],"active_file":null,"horizontal":false,"query":"","include":"","exclude":"","regex":false,"case_sensitive":false,"whole_word":false,"ignored":false,"content_search":false}"#,
     )
@@ -577,7 +577,7 @@ fn saved_entries_without_a_placement_load_and_reopen_split_on_the_left() {
         state.workbench.placement.presentation,
         FilesPresentation::Split
     );
-    assert_eq!(state.workbench.placement.dock, FilesDock::Left);
+    assert_eq!(state.workbench.placement.dock, FilesDock::Sidebar);
 }
 
 #[test]
@@ -3972,7 +3972,7 @@ mod hover {
 
         assert_eq!(
             shown_labels(&state),
-            MenuTarget::Tree.labels(false, FilesPresentation::Full, FilesDock::Left)
+            MenuTarget::Tree.labels(false, FilesPresentation::Full, FilesDock::Sidebar)
         );
     }
 
@@ -4701,6 +4701,7 @@ fn open_files_steps_from_hidden_to_focused_files_to_hidden_and_reshows_the_same_
     const ROWS: u16 = 32;
     let mut state = state();
     state.workbench.placement.presentation = FilesPresentation::Split;
+    state.workbench.placement.dock = FilesDock::Left;
     state.remember_files_placement();
     state.show_files(0);
     state.set_pane_surface(crate::client::shell::tests::surface());
@@ -4781,6 +4782,7 @@ mod split {
     fn composed() -> ClientShellState {
         let mut state = state();
         state.workbench.placement.presentation = FilesPresentation::Split;
+        state.workbench.placement.dock = FilesDock::Left;
         state.remember_files_placement();
         state.show_files(0);
         state.set_pane_surface(crate::client::shell::tests::surface());
@@ -4832,6 +4834,7 @@ mod split {
     fn split_docks_the_files_region_on_the_chosen_edge_at_its_ratio() {
         let mut state = state();
         state.workbench.placement.presentation = FilesPresentation::Split;
+        state.workbench.placement.dock = FilesDock::Left;
         let whole = whole_surface(&state, COLS, ROWS);
         let side = ((whole.width - 1) * 3 + 5) / 10;
 
@@ -4864,6 +4867,7 @@ mod split {
         let mut state = state();
         assert!(state.layout(COLS, ROWS).files_region.is_none());
         state.workbench.placement.presentation = FilesPresentation::Split;
+        state.workbench.placement.dock = FilesDock::Left;
         state.workbench.visible = false;
         assert!(state.layout(COLS, ROWS).files_region.is_none());
     }
@@ -4873,6 +4877,7 @@ mod split {
         let mut state = state();
         state.config.mobile_width_threshold = 0;
         state.workbench.placement.presentation = FilesPresentation::Split;
+        state.workbench.placement.dock = FilesDock::Left;
         let sidebar = whole_surface(&state, COLS, ROWS).x;
         let fits = sidebar + placement::MIN_TERMINAL_COLS + placement::MIN_FILES_COLS + 1;
 
@@ -4899,6 +4904,8 @@ mod split {
         assert_eq!(state.surface_size(COLS, ROWS).cols, whole.width);
 
         state.workbench.placement.presentation = FilesPresentation::Split;
+
+        state.workbench.placement.dock = FilesDock::Left;
         let terminal = state.layout(COLS, ROWS).pane_surface;
         let size = state.surface_size(COLS, ROWS);
         assert_eq!((size.cols, size.rows), (terminal.width, terminal.height));
@@ -5542,6 +5549,7 @@ mod split {
     fn split_never_pauses_the_terminal_stream_but_full_screen_does() {
         let mut state = state();
         state.workbench.placement.presentation = FilesPresentation::Split;
+        state.workbench.placement.dock = FilesDock::Left;
         let mut out = ClientShellInput::default();
         state.reconcile_investigation_surface(7, "boot-1", true, false, &mut out);
         assert!(state.file_surface_pause().is_none());
@@ -5556,6 +5564,7 @@ mod split {
         let mut state = state();
         state.config.mobile_width_threshold = 0;
         state.workbench.placement.presentation = FilesPresentation::Split;
+        state.workbench.placement.dock = FilesDock::Left;
         let sidebar = whole_surface(&state, COLS, ROWS).x;
         let fits = sidebar + placement::MIN_TERMINAL_COLS + placement::MIN_FILES_COLS + 1;
         state.compose(fits - 1, ROWS);
@@ -5603,6 +5612,7 @@ mod split_patches {
     fn terminal_output_beside_the_focused_files_keeps_the_files_cursor() {
         let mut state = state();
         state.workbench.placement.presentation = FilesPresentation::Split;
+        state.workbench.placement.dock = FilesDock::Left;
         state.remember_files_placement();
         state.show_files(0);
         state.investigation_mut().unwrap().focus = Focus::Paths;
@@ -5630,6 +5640,7 @@ mod split_patches {
     fn terminal_output_beside_unfocused_files_shows_the_terminal_cursor() {
         let mut state = state();
         state.workbench.placement.presentation = FilesPresentation::Split;
+        state.workbench.placement.dock = FilesDock::Left;
         state.set_pane_surface(docked_surface(&state));
         state.compose(160, 32).expect("composed split");
         let terminal = state.layout(160, 32).pane_surface;
@@ -5663,6 +5674,7 @@ mod files_menu {
     fn composed() -> ClientShellState {
         let mut state = state();
         state.workbench.placement.presentation = FilesPresentation::Split;
+        state.workbench.placement.dock = FilesDock::Left;
         state.remember_files_placement();
         state.show_files(0);
         state.set_pane_surface(crate::client::shell::tests::surface());
@@ -6378,4 +6390,274 @@ fn preview_menus_offer_the_item_on_files_folders_tree_and_details() {
     assert!(MenuTarget::File
         .labels(true, FilesPresentation::Full, FilesDock::Right)
         .contains(&PREVIEW_IN_BROWSER));
+}
+
+mod sidebar {
+    use super::*;
+    use crate::api::schema::AgentStatus;
+    use crossterm::event::{KeyModifiers as M, MouseButton, MouseEvent, MouseEventKind};
+
+    const COLS: u16 = 120;
+    const ROWS: u16 = 32;
+
+    /// The workbench shown in the sidebar dock, with files focused.
+    fn shown() -> ClientShellState {
+        let mut state = state();
+        state.workbench.placement = FilesPlacement::default();
+        state.remember_files_placement();
+        state.show_files(0);
+        state.set_pane_surface(crate::client::shell::tests::surface());
+        state.compose(COLS, ROWS).expect("composed sidebar files");
+        state
+    }
+
+    fn click(state: &mut ClientShellState, rect: Rect) -> ClientShellInput {
+        state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x,
+            row: rect.y,
+            modifiers: M::empty(),
+        })])
+    }
+
+    fn rows(state: &mut ClientShellState) -> Vec<String> {
+        let frame = state.compose(COLS, ROWS).expect("composed");
+        crate::client::shell::tests::frame_rows(&frame)
+    }
+
+    fn with_second_space(state: &mut ClientShellState, status: AgentStatus) {
+        let mut snapshot = state.snapshot.as_deref().expect("snapshot").clone();
+        let mut other = snapshot.workspaces[0].clone();
+        other.workspace_id = "ws_2".into();
+        other.label = "other-space".into();
+        other.number = 2;
+        other.focused = false;
+        other.active_tab_id = "tab_2".into();
+        snapshot.workspaces.push(other);
+        let mut tab = snapshot.tabs[0].clone();
+        tab.tab_id = "tab_2".into();
+        tab.workspace_id = "ws_2".into();
+        tab.focused = false;
+        snapshot.tabs.push(tab);
+        let mut pane = snapshot.panes[0].clone();
+        pane.pane_id = "pane_2".into();
+        pane.workspace_id = "ws_2".into();
+        pane.tab_id = "tab_2".into();
+        pane.focused = false;
+        snapshot.panes.push(pane);
+        snapshot.agents = vec![crate::protocol::ClientShellAgent {
+            pane_id: "pane_2".into(),
+            workspace_id: "ws_2".into(),
+            tab_id: "tab_2".into(),
+            name: Some("worker".into()),
+            display_agent: None,
+            agent: Some("pi".into()),
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: None,
+            agent_status: status,
+            state_change_seq: 1,
+            state_labels: Vec::new(),
+            tokens: Vec::new(),
+            focused: false,
+        }];
+        state.set_snapshot(Box::new(snapshot));
+    }
+
+    #[test]
+    fn the_sidebar_is_the_default_dock() {
+        assert_eq!(FilesPlacement::default().dock, FilesDock::Sidebar);
+        assert_eq!(
+            FilesPlacement::default().presentation,
+            FilesPresentation::Split
+        );
+    }
+
+    #[test]
+    fn sidebar_files_sit_inside_the_expanded_sidebar_and_leave_the_panes_their_width() {
+        let mut state = shown();
+        let shown = state.layout(COLS, ROWS);
+        state.hide_files();
+        let hidden = state.layout(COLS, ROWS);
+
+        let region = shown.files_region.expect("files region");
+        assert_eq!(
+            shown.pane_surface, hidden.pane_surface,
+            "showing files must not resize the panes"
+        );
+        assert_eq!(shown.files_divider, Rect::default());
+        assert!(region.x >= shown.sidebar.x && region.right() < shown.sidebar.right());
+        assert_eq!(
+            region.y,
+            shown.sidebar.y + 2,
+            "the layer switch and the space row sit above the files"
+        );
+    }
+
+    #[test]
+    fn a_collapsed_sidebar_falls_back_to_a_left_split() {
+        let mut state = shown();
+        state.sidebar_collapsed = true;
+        let layout = state.layout(COLS, ROWS);
+        let region = layout.files_region.expect("files region beside the panes");
+        assert!(region.x >= layout.sidebar.right());
+        assert!(region.right() <= layout.pane_surface.x);
+        assert_ne!(layout.files_divider, Rect::default());
+    }
+
+    #[test]
+    fn the_files_layer_shows_the_layer_switch_and_the_current_space_row() {
+        let mut state = shown();
+        let rows = rows(&mut state);
+        assert!(
+            rows[0].contains("spaces") && rows[0].contains("files"),
+            "header: {}",
+            rows[0]
+        );
+        assert!(rows[1].contains("client-shell"), "space row: {}", rows[1]);
+        assert!(rows[1].contains("main"), "space row: {}", rows[1]);
+        assert!(rows[2].contains("/repo"), "path row: {}", rows[2]);
+        assert_ne!(state.hits.files_space_row, Rect::default());
+    }
+
+    #[test]
+    fn an_off_host_space_row_names_its_location() {
+        let mut state = shown();
+        let mut snapshot = state.snapshot.as_deref().expect("snapshot").clone();
+        snapshot.panes[0].ssh_host = Some("buildbox".into());
+        state.set_snapshot(Box::new(snapshot));
+        let rows = rows(&mut state);
+        assert!(rows[1].contains("buildbox"), "space row: {}", rows[1]);
+    }
+
+    #[test]
+    fn the_spaces_label_counts_blocked_agents_of_other_spaces() {
+        let mut state = shown();
+        with_second_space(&mut state, AgentStatus::Blocked);
+        let rows = rows(&mut state);
+        let spaces = state.hits.sidebar_spaces_layer;
+        let label: String = rows[0]
+            .chars()
+            .skip(spaces.x as usize)
+            .take(spaces.width as usize)
+            .collect();
+        assert!(
+            label.contains("spaces") && label.contains('1'),
+            "label: {label}"
+        );
+
+        with_second_space(&mut state, AgentStatus::Idle);
+        let rows = super::sidebar::rows(&mut state);
+        let spaces = state.hits.sidebar_spaces_layer;
+        let label: String = rows[0]
+            .chars()
+            .skip(spaces.x as usize)
+            .take(spaces.width as usize)
+            .collect();
+        assert_eq!(label.trim(), "spaces", "header: {}", rows[0]);
+    }
+
+    #[test]
+    fn clicking_the_space_row_opens_the_space_picker() {
+        let mut state = shown();
+        let row = state.hits.files_space_row;
+        click(&mut state, row);
+        assert!(matches!(
+            state.overlay,
+            Some(ClientShellOverlay::Navigator(_))
+        ));
+    }
+
+    #[test]
+    fn clicking_spaces_returns_to_the_space_list_and_files_comes_back() {
+        let mut state = shown();
+        let spaces = state.hits.sidebar_spaces_layer;
+        click(&mut state, spaces);
+        assert!(!state.investigation_active());
+        state.compose(COLS, ROWS).expect("composed spaces");
+        assert!(!state.hits.workspaces.is_empty(), "the space list is back");
+
+        let files = state.hits.sidebar_files_layer;
+        assert_ne!(files, Rect::default());
+        click(&mut state, files);
+        assert!(state.investigation_active());
+        assert!(state.files_has_focus());
+    }
+
+    #[test]
+    fn moving_to_another_space_opens_its_files_in_the_files_layer() {
+        let mut state = shown();
+        with_second_space(&mut state, AgentStatus::Idle);
+        let mut snapshot = state.snapshot.as_deref().expect("snapshot").clone();
+        snapshot.focused_workspace_id = Some("ws_2".into());
+        snapshot.focused_tab_id = Some("tab_2".into());
+        snapshot.focused_pane_id = Some("pane_2".into());
+        for workspace in &mut snapshot.workspaces {
+            workspace.focused = workspace.workspace_id == "ws_2";
+        }
+        state.set_snapshot(Box::new(snapshot));
+
+        let mut outcome = ClientShellInput::default();
+        state.tick_investigation(std::time::Instant::now(), &mut outcome);
+        assert!(
+            sent_methods(&outcome).iter().any(|method| matches!(
+                method,
+                crate::api::schema::Method::DirectoryList(params) if params.workspace_id.as_deref() == Some("ws_2")
+            ) || matches!(method, crate::api::schema::Method::PaneDirectoryList(_))),
+            "the new space's files are listed: {:?}",
+            sent_methods(&outcome)
+        );
+        let mut again = ClientShellInput::default();
+        state.tick_investigation(std::time::Instant::now(), &mut again);
+        assert!(
+            sent_methods(&again).is_empty(),
+            "the listing is asked for once"
+        );
+    }
+
+    #[test]
+    fn hidden_files_do_not_follow_the_space() {
+        let mut state = shown();
+        state.hide_files();
+        with_second_space(&mut state, AgentStatus::Idle);
+        let mut snapshot = state.snapshot.as_deref().expect("snapshot").clone();
+        snapshot.focused_workspace_id = Some("ws_2".into());
+        state.set_snapshot(Box::new(snapshot));
+        let mut outcome = ClientShellInput::default();
+        state.tick_investigation(std::time::Instant::now(), &mut outcome);
+        assert!(sent_methods(&outcome).is_empty());
+    }
+
+    #[test]
+    fn resize_keys_on_sidebar_files_change_the_sidebar_width() {
+        let mut state = shown();
+        let before = state.sidebar_width;
+        let mut outcome = ClientShellInput::default();
+        assert!(
+            state.files_region_action(crate::input::KeybindAction::ResizePaneRight, &mut outcome)
+        );
+        assert!(
+            state.sidebar_width > before,
+            "{} -> {}",
+            before,
+            state.sidebar_width
+        );
+        assert!(outcome.resize);
+
+        let grown = state.sidebar_width;
+        let mut outcome = ClientShellInput::default();
+        assert!(
+            state.files_region_action(crate::input::KeybindAction::ResizePaneLeft, &mut outcome)
+        );
+        assert!(state.sidebar_width < grown);
+    }
+
+    #[test]
+    fn the_files_menu_offers_the_sidebar_dock_from_the_other_docks() {
+        let left = MenuTarget::Tree.labels(false, FilesPresentation::Split, FilesDock::Left);
+        assert!(left.contains(&DOCK_SIDEBAR));
+        let sidebar = MenuTarget::Tree.labels(false, FilesPresentation::Split, FilesDock::Sidebar);
+        assert!(!sidebar.contains(&DOCK_SIDEBAR));
+        assert!(sidebar.contains(&DOCK_LEFT));
+    }
 }

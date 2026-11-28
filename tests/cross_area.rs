@@ -814,6 +814,9 @@ fn cross_area_server_kill_then_restart_and_reconnect() {
                         || out.contains("workspace")
                         || out.contains("pane")
                         || out.contains("terminal")
+                        // The sidebar header, whichever way agents are laid out.
+                        || out.contains(" spaces")
+                        || out.contains(" machines")
                     {
                         observed = true;
                         break;

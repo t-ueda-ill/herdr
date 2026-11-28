@@ -93,6 +93,13 @@ fn worktree_list_result(open_workspace_id: Option<&str>) -> crate::api::schema::
     }
 }
 
+/// The default config with agents in their own panel, for tests of that panel.
+pub(super) fn panel_config() -> Config {
+    let mut config = Config::default();
+    config.ui.sidebar.agents.layout = crate::config::AgentsSidebarLayout::Panel;
+    config
+}
+
 pub(super) fn surface() -> PaneSurfaceFrame {
     let surface_buffer = Buffer::with_lines(["LIVE", "PANE"]);
     PaneSurfaceFrame {
@@ -273,6 +280,7 @@ mod keybindings_settings;
 mod link_hover;
 mod mobile;
 mod mouse_selection;
+mod nested_agents;
 mod offhost_inherit;
 mod open_picker_favorites;
 mod overlay_backdrop;

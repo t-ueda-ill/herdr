@@ -159,17 +159,18 @@ impl ClientShellState {
             _ => Vec::new(),
         };
         let tab = &mut self.workbench.tabs[index];
-        let head = format!(
-            " {}{} · {}",
-            tab.browser.location_prefix(),
+        let kind = if tab.content_search && !tab.search_ready {
+            "content search (updating / stale)"
+        } else if tab.content_search {
+            "content search"
+        } else {
+            "files"
+        };
+        let head = fit_head(
+            &tab.browser.location_prefix(),
             tab.browser.root.as_deref().unwrap_or("loading…"),
-            if tab.content_search && !tab.search_ready {
-                "content search (updating / stale)"
-            } else if tab.content_search {
-                "content search"
-            } else {
-                "files"
-            }
+            kind,
+            area.width.saturating_sub(4),
         );
         text(b, line(area, 0), &head, base.add_modifier(Modifier::BOLD));
         self.investigation_hits.title = line(area, 0);
@@ -696,6 +697,29 @@ fn render_dialog(
 
 /// Rows the details band takes: its lines, at most `max_lines` and a third
 /// of the body, and none when the list would keep fewer than five rows.
+/// The title line: location, root and kind. Why the root's end survives a
+/// narrow region: the folder being browsed is its last components, which a
+/// cut at the right edge would hide behind the shared parent path.
+fn fit_head(location: &str, root: &str, kind: &str, width: u16) -> String {
+    let full = format!(" {location}{root} · {kind}");
+    if display_width(&full) <= width {
+        return full;
+    }
+    let lead = format!(" {location}…");
+    let room = width.saturating_sub(display_width(&lead));
+    let mut tail = String::new();
+    for character in root.chars().rev() {
+        let mut next = String::with_capacity(tail.len() + character.len_utf8());
+        next.push(character);
+        next.push_str(&tail);
+        if display_width(&next) > room {
+            break;
+        }
+        tail = next;
+    }
+    format!("{lead}{tail}")
+}
+
 fn details_band_height(lines: usize, max_lines: u16, body: u16) -> u16 {
     const MIN_LIST_ROWS: u16 = 5;
     let wanted = u16::try_from(lines)
@@ -734,7 +758,26 @@ fn fit_footer(items: &[String], width: u16) -> String {
 
 #[cfg(test)]
 mod band_tests {
-    use super::details_band_height;
+    use super::{details_band_height, display_width, fit_head};
+
+    #[test]
+    fn a_title_that_fits_keeps_the_whole_root_and_the_kind() {
+        assert_eq!(fit_head("", "/repo", "files", 40), " /repo · files");
+    }
+
+    #[test]
+    fn a_narrow_title_keeps_the_end_of_the_root() {
+        let head = fit_head("", "/home/me/workspace/project", "files", 14);
+        assert_eq!(head, " …pace/project");
+        assert!(display_width(&head) <= 14);
+    }
+
+    #[test]
+    fn a_narrow_off_host_title_keeps_its_location() {
+        let head = fit_head("box:", "/srv/application", "files", 12);
+        assert!(head.starts_with(" box:…"), "{head}");
+        assert!(head.ends_with("tion"), "{head}");
+    }
 
     #[test]
     fn the_band_fits_its_lines_within_a_third_of_the_body_and_yields_to_a_short_list() {
