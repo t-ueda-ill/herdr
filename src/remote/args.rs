@@ -123,5 +123,18 @@ pub(crate) fn validate_remote_target(target: &str) -> Result<&str, String> {
     if target.starts_with('-') {
         return Err("--remote target must not start with '-'".to_string());
     }
+    super::validate_wsl_target(target)?;
     Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wsl_target_with_an_invalid_distribution_is_rejected() {
+        assert!(validate_remote_target("wsl:Ubuntu").is_ok());
+        assert!(validate_remote_target("wsl:").is_ok());
+        assert!(validate_remote_target("wsl:--help").is_err());
+    }
 }
