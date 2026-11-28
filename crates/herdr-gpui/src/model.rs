@@ -489,6 +489,9 @@ pub enum MainTab {
     Search,
     /// How a file differs from `HEAD`.
     Diff(String),
+    /// A file shown as it reads: a rendered Markdown file or an image, in
+    /// its own tab beside the document that edits it.
+    Preview(String),
 }
 
 /// A file's diff as last read.
@@ -886,6 +889,8 @@ pub struct Model {
     pub documents: Vec<Document>,
     pub main: Option<MainTab>,
     pub search: Search,
+    /// Files open in preview tabs, in the order they were opened.
+    pub previews: Vec<String>,
     /// A replacement of the search's matches being prepared.
     pub replace: Option<ReplacePlan>,
     /// What undoes the last applied replacement.
@@ -945,6 +950,33 @@ impl Model {
     }
 
     /// Closes a document tab and shows its neighbour.
+    /// Shows `path` in its preview tab, opening one when it has none.
+    pub fn open_preview(&mut self, path: &str) {
+        if !self.previews.iter().any(|open| open == path) {
+            self.previews.push(path.to_owned());
+        }
+        self.main = Some(MainTab::Preview(path.to_owned()));
+    }
+
+    /// Closes `path`'s preview tab, showing the neighbouring preview, or
+    /// the document it previewed, when it was the one shown.
+    pub fn close_preview(&mut self, path: &str) {
+        let Some(index) = self.previews.iter().position(|open| open == path) else {
+            return;
+        };
+        self.previews.remove(index);
+        if self.main == Some(MainTab::Preview(path.to_owned())) {
+            self.main = self
+                .previews
+                .get(index.min(self.previews.len().saturating_sub(1)))
+                .map(|open| MainTab::Preview(open.clone()))
+                .or_else(|| {
+                    self.document(path)
+                        .map(|document| MainTab::Document(document.path.clone()))
+                });
+        }
+    }
+
     pub fn close_document(&mut self, path: &str) {
         let Some(index) = self.documents.iter().position(|d| d.path == path) else {
             return;
@@ -1172,6 +1204,38 @@ mod tests {
         assert_eq!(labels("SPACE"), ["Space split-work", "New space"]);
         assert_eq!(labels("").len(), 3);
         assert!(labels("zzz").is_empty());
+    }
+
+    #[test]
+    fn a_preview_opens_once_in_its_own_tab_and_closing_shows_a_neighbour() {
+        let mut model = Model::default();
+        model.open_preview("/r/a.md");
+        model.open_preview("/r/b.png");
+        model.open_preview("/r/a.md");
+        assert_eq!(model.previews, ["/r/a.md", "/r/b.png"]);
+        assert_eq!(model.main_tab(), MainTab::Preview("/r/a.md".into()));
+
+        model.close_preview("/r/a.md");
+        assert_eq!(model.main_tab(), MainTab::Preview("/r/b.png".into()));
+        model.documents.push(Document::new(
+            "/r/b.png".into(),
+            String::new(),
+            String::new(),
+        ));
+        model.close_preview("/r/b.png");
+        assert_eq!(
+            model.main_tab(),
+            MainTab::Document("/r/b.png".into()),
+            "the last preview gives way to its document"
+        );
+        model.open_preview("/r/c.md");
+        model.main = Some(MainTab::Terminals);
+        model.close_preview("/r/c.md");
+        assert_eq!(
+            model.main_tab(),
+            MainTab::Terminals,
+            "a hidden preview leaves the view alone"
+        );
     }
 
     #[test]

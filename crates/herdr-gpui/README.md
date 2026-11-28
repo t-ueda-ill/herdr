@@ -22,7 +22,11 @@ on the server's host or in the space's ssh host or container; names already
 there ask whether to keep both or replace. Changed
 files are coloured in the tree from `git status`, and a folder that holds a
 change is marked even while closed; `diff` (or `Ctrl+Shift+D`) shows a
-document's changes against `HEAD`. Images open as images. Open documents,
+document's changes against `HEAD`. Images, and Markdown through `preview`
+in a document's header, open in their own preview tab beside the document;
+the Markdown preview follows unsaved edits. Images are read with
+`file.read_bytes`, or through the space's pane with `pane.download.*` on
+servers without it and in ssh and container spaces. Open documents,
 the tree and its Git state are read again every two seconds, so an agent's
 edit shows without asking; a document with unsaved edits keeps them and is
 marked as changed on disk instead.
@@ -86,9 +90,9 @@ to the pane; this has not yet been tried with a real IME.
 
 Files of an ssh or container space are listed, read and saved through that
 pane (`pane.file.write`, which also refuses a file changed since it was
-read), and dropped files are uploaded through it; search, replace, Git
-state, images and file operations are offered for spaces on the server's
-host.
+read), dropped files are uploaded and images read through it; search,
+replace, Git state and file operations are offered for spaces on the
+server's host.
 
 ## Building
 
@@ -136,6 +140,6 @@ interop.
 - The TUI's help, goto results, worktree, previews, assist, open picker and
   settings overlays, the files details band, notifications and the bell,
   images drawn inside terminals, and the tab bar's right-hand status.
-- Search, replace, Git state, images and file operations in ssh and
+- Search, replace, Git state and file operations in ssh and
   container spaces, which the TUI does not offer there either (uploads and
   saves work there).

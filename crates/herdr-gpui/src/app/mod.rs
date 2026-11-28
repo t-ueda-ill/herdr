@@ -198,6 +198,10 @@ enum Pending {
     GitStatus(String),
     Diff(String),
     Bytes(String),
+    /// An image download started for the path.
+    ImageBegin(String),
+    /// A part of an image download for the path.
+    ImageRead(String),
     /// A file read for the replacement following search `generation`.
     ReplaceRead(u64),
     /// A replacement written; `originals` undo it, empty when it was an undo.
@@ -256,7 +260,10 @@ pub struct HerdrApp {
     prompt: Option<Prompt>,
     prompt_input: Entity<InputState>,
     space_picker: bool,
-    preview: bool,
+    /// Why an image could not be read, shown in its preview tab.
+    image_errors: HashMap<String, String>,
+    /// Images being read through `pane.download.*`.
+    downloads: HashMap<String, crate::download::FileDownload>,
     close_guard: crate::model::CloseGuard,
     /// The drop being sent, one write at a time.
     upload: Option<crate::upload::Upload>,
@@ -352,7 +359,8 @@ impl HerdrApp {
             prompt: None,
             prompt_input,
             space_picker: false,
-            preview: false,
+            image_errors: HashMap::new(),
+            downloads: HashMap::new(),
             close_guard: Default::default(),
             upload: None,
             upload_collision: None,
@@ -525,6 +533,12 @@ impl HerdrApp {
                     self.not_git = Some(root);
                     return;
                 }
+                if let Pending::Bytes(path) | Pending::ImageBegin(path) | Pending::ImageRead(path) =
+                    pending
+                {
+                    self.fail_image(path, error);
+                    return;
+                }
                 if let Pending::SplitRatio = pending {
                     self.model.status = error;
                     self.send_split_ratio();
@@ -629,9 +643,12 @@ impl HerdrApp {
                             self.images
                                 .insert(path, Arc::new(gpui::Image::from_bytes(format, bytes)));
                         }
-                        Err(error) => self.model.status = format!("bad image data: {error}"),
+                        Err(error) => self.fail_image(path, format!("bad image data: {error}")),
                     }
                 }
+            }
+            Pending::ImageBegin(path) | Pending::ImageRead(path) => {
+                self.continue_image(path, result)
             }
             Pending::Search(generation) => {
                 if generation == self.model.search.generation {

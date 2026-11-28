@@ -96,20 +96,9 @@ impl HerdrApp {
     pub(super) fn open_file(&mut self, path: String, cx: &mut Context<Self>) {
         self.model.files.selected = Some(path.clone());
         if crate::model::is_image(&path) {
-            self.model.main = Some(MainTab::Document(path.clone()));
+            self.model.open_preview(&path);
             if !self.images.contains_key(&path) {
-                if self.supports("file.read_bytes") && !current_space_off_host(&self.model) {
-                    self.request(requests::read_bytes(&path), Pending::Bytes(path.clone()));
-                } else {
-                    self.model.status = "images of this space cannot be shown here".into();
-                }
-            }
-            if self.model.document(&path).is_none() {
-                self.model.documents.push(crate::model::Document::new(
-                    path,
-                    String::new(),
-                    String::new(),
-                ));
+                self.load_image(path);
             }
             cx.notify();
             return;
@@ -759,14 +748,15 @@ impl HerdrApp {
                 },
             )
             .when(markdown, |this| {
+                let path = path.to_owned();
                 this.child(
                     div()
-                        .id("preview-toggle")
+                        .id("open-preview")
                         .cursor_pointer()
                         .text_color(rgb(color::ACCENT))
-                        .child(if self.preview { "edit" } else { "preview" })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.preview = !this.preview;
+                        .child("preview")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.model.open_preview(&path);
                             cx.notify();
                         })),
                 )
@@ -778,9 +768,150 @@ impl HerdrApp {
                     "saved"
                 })
             });
+        let body: AnyElement = if let Some(editor) = self.editors.get(path) {
+            div()
+                .flex_1()
+                .key_context("Document")
+                .on_action(cx.listener(Self::save))
+                .child(Editor::new(editor).h_full().bordered(false))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(color::PANEL))
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+
+    /// Reads an image's bytes: with `file.read_bytes` on the server's host,
+    /// otherwise through the space's pane with `pane.download.*`, which
+    /// older servers and ssh hosts and containers offer.
+    pub(super) fn load_image(&mut self, path: String) {
+        self.image_errors.remove(&path);
+        if self.supports("file.read_bytes") && !current_space_off_host(&self.model) {
+            self.request(requests::read_bytes(&path), Pending::Bytes(path));
+            return;
+        }
+        let pane = self
+            .model
+            .files
+            .workspace_id
+            .as_deref()
+            .and_then(|workspace| {
+                self.model
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| requests::space_pane(snapshot, workspace))
+            });
+        match pane.filter(|_| self.supports("pane.download.begin")) {
+            Some(pane_id) => self.request(
+                Method::PaneDownloadBegin(herdr::api::schema::PaneDownloadBeginParams {
+                    pane_id: Some(pane_id),
+                    paths: vec![path.clone()],
+                    max_bytes: None,
+                }),
+                Pending::ImageBegin(path),
+            ),
+            None => {
+                self.image_errors
+                    .insert(path, "this server cannot send images".into());
+            }
+        }
+    }
+
+    /// Takes one answer of an image download, asking for the next part or
+    /// showing the image once every byte arrived.
+    pub(super) fn continue_image(&mut self, path: String, result: ResponseResult) {
+        let step = match result {
+            ResponseResult::PaneDownloadStarted(started) => {
+                match crate::download::FileDownload::new(started.download_id, started.bytes) {
+                    Ok(download) => {
+                        self.downloads.insert(path.clone(), download);
+                        Ok(crate::download::Step::More)
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            ResponseResult::PaneDownloadChunk(chunk) => match self.downloads.get_mut(&path) {
+                Some(download) => download.accept(chunk),
+                None => return,
+            },
+            _ => return,
+        };
+        match step {
+            Ok(crate::download::Step::More) => {
+                if let Some(download) = self.downloads.get(&path) {
+                    let read = herdr::api::schema::PaneDownloadReadParams {
+                        download_id: download.id.clone(),
+                        seq: download.seq,
+                    };
+                    self.request(Method::PaneDownloadRead(read), Pending::ImageRead(path));
+                }
+            }
+            Ok(crate::download::Step::Done(bytes)) => {
+                self.downloads.remove(&path);
+                let format = image_format(&path);
+                self.images
+                    .insert(path, Arc::new(gpui::Image::from_bytes(format, bytes)));
+            }
+            Err(error) => self.fail_image(path, error),
+        }
+    }
+
+    /// Shows why an image is not shown, ending its download if one runs.
+    pub(super) fn fail_image(&mut self, path: String, error: String) {
+        if let Some(download) = self.downloads.remove(&path) {
+            self.request(
+                Method::PaneDownloadCancel(herdr::api::schema::PaneDownloadCancelParams {
+                    download_id: download.id,
+                }),
+                Pending::Ignore,
+            );
+        }
+        self.image_errors.insert(path, error);
+    }
+
+    /// A preview tab: the image, or the Markdown rendered from the text the
+    /// document holds now, so edits show before they are saved.
+    pub(super) fn render_preview(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
+        let name = path.rsplit('/').next().unwrap_or(path).to_owned();
+        let edit_path = path.to_owned();
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_1()
+            .text_xs()
+            .text_color(rgb(color::MUTED))
+            .border_b_1()
+            .border_color(rgb(color::BORDER))
+            .child(
+                div()
+                    .text_color(rgb(color::TEXT))
+                    .child(self.shown_path(path)),
+            )
+            .when(!crate::model::is_image(path), |this| {
+                this.child(
+                    div()
+                        .id("preview-edit")
+                        .cursor_pointer()
+                        .text_color(rgb(color::ACCENT))
+                        .child("edit")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_file(edit_path.clone(), cx);
+                        })),
+                )
+            });
         let body: AnyElement = if crate::model::is_image(path) {
-            match self.images.get(path) {
-                Some(image) => div()
+            match (self.images.get(path), self.image_errors.get(path)) {
+                (Some(image), _) => div()
                     .id("image-view")
                     .flex_1()
                     .flex()
@@ -790,32 +921,38 @@ impl HerdrApp {
                     .overflow_hidden()
                     .child(gpui::img(image.clone()).max_w_full().max_h_full())
                     .into_any_element(),
-                None => div()
+                (None, Some(error)) => div()
+                    .p_4()
+                    .text_color(rgb(color::BLOCKED))
+                    .child(format!("{name} cannot be shown: {error}"))
+                    .into_any_element(),
+                (None, None) => div()
                     .p_4()
                     .text_color(rgb(color::MUTED))
                     .child("loading image…")
                     .into_any_element(),
             }
-        } else if markdown && self.preview {
+        } else {
+            let text = self
+                .editors
+                .get(path)
+                .map(|editor| editor.read(cx).value().to_string())
+                .or_else(|| {
+                    self.model
+                        .document(path)
+                        .map(|document| document.text.clone())
+                })
+                .unwrap_or_default();
             div()
                 .id("markdown-preview")
                 .flex_1()
                 .p_4()
                 .overflow_y_scroll()
                 .child(gpui_component::text::TextView::markdown(
-                    "preview",
-                    document.text.clone(),
+                    SharedString::from(format!("preview-{path}")),
+                    text,
                 ))
                 .into_any_element()
-        } else if let Some(editor) = self.editors.get(path) {
-            div()
-                .flex_1()
-                .key_context("Document")
-                .on_action(cx.listener(Self::save))
-                .child(Editor::new(editor).h_full().bordered(false))
-                .into_any_element()
-        } else {
-            div().into_any_element()
         };
         div()
             .flex()

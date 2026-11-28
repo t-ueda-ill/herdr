@@ -391,6 +391,36 @@ impl HerdrApp {
                 .into_any_element(),
             );
         }
+        for (index, path) in self.model.previews.iter().enumerate() {
+            let show = path.clone();
+            let close = path.clone();
+            tabs.push(
+                tab(
+                    format!("preview-{index}").into(),
+                    format!("◉ {}", path.rsplit('/').next().unwrap_or(path)),
+                    main == MainTab::Preview(path.clone()),
+                    false,
+                )
+                .child(
+                    div()
+                        .id(("close-preview", index))
+                        .px_1()
+                        .text_color(rgb(color::MUTED))
+                        .hover(|this| this.text_color(rgb(color::TEXT)))
+                        .child("×")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.model.close_preview(&close);
+                            cx.notify();
+                        })),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.model.main = Some(MainTab::Preview(show.clone()));
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+        }
         if let MainTab::Diff(path) = &main {
             tabs.push(
                 tab(
@@ -479,6 +509,7 @@ impl Render for HerdrApp {
             MainTab::Document(path) => Some(self.render_document(&path, cx)),
             MainTab::Search => Some(self.render_search(cx)),
             MainTab::Diff(path) => Some(self.render_diff(&path, cx)),
+            MainTab::Preview(path) => Some(self.render_preview(&path, cx)),
         };
         // Why the terminals stay on screen beside a document: the agent that
         // edits the file is the one the reader is checking it against.

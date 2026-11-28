@@ -35,6 +35,7 @@ impl HerdrApp {
                 self.editors.remove(&path);
             }
             MainTab::Search => self.model.main = None,
+            MainTab::Preview(path) => self.model.close_preview(&path),
             MainTab::Diff(path) => {
                 self.model.diffs.remove(&path);
                 self.model.main = Some(MainTab::Document(path));
