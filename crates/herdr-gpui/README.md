@@ -57,12 +57,20 @@ that supports endpoint generation 1. `--herdr <program>` (or
 | `Ctrl+Shift+N` | New space where the current one starts new spaces (also `+ New space`) |
 | `Ctrl+Shift+D` | Switch the shown document between its text and its changes against `HEAD` |
 | `↑` `↓` `←` `→` `Enter` | Walk the sidebar |
+| `Ctrl+Shift+C` | Copy the text selected in a terminal |
 | `Ctrl+Shift+V` | Paste into the terminal |
 
 `Ctrl+S` works while a document has focus. The tab and pane chords
 (`Ctrl+Shift+T`, `L`, `J`, `X`) work while a terminal has focus, and the
 others work anywhere outside a text field, so typing in the search or a
 document never triggers them.
+
+Dragging in a terminal selects its text, unless the program there takes
+the mouse; hold `Shift` to select over such a program. Drag the line between
+two panes to resize them. Double-click a terminal tab to rename it; the `×`
+on the shown tab closes it on a second click within two seconds. Pointing at
+a space shows `✎` to rename it and `×` to close it, which also asks for a
+second click, since closing ends its terminals.
 
 While the server shows the agent view, the Spaces layer lists its agents in
 the view's order under the view's name instead of grouping them by space.
@@ -104,8 +112,6 @@ running `zig lib`, and an `llvm-rc` on `PATH` running `zig rc` without the
 
 - A Windows build has been type-checked from Linux only; it has not been
   built, run, or tried with an IME on Windows.
-- Selecting and copying terminal text (`Ctrl+Shift+C` does nothing yet).
-- Dragging the split between panes.
-- Closing or renaming tabs and spaces.
 - Search, replace, Git state, images and file operations in ssh and
-  container spaces (uploads and saves work there).
+  container spaces, which the TUI does not offer there either (uploads and
+  saves work there).

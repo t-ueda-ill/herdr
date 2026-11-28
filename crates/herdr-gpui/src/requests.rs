@@ -215,6 +215,32 @@ pub fn close_pane(pane_id: &str) -> Option<Method> {
     method("pane.close", serde_json::json!({ "pane_id": pane_id }))
 }
 
+pub fn rename_tab(tab_id: &str, label: &str) -> Option<Method> {
+    method(
+        "tab.rename",
+        serde_json::json!({ "tab_id": tab_id, "label": label }),
+    )
+}
+
+pub fn close_tab(tab_id: &str) -> Option<Method> {
+    method("tab.close", serde_json::json!({ "tab_id": tab_id }))
+}
+
+pub fn rename_space(workspace_id: &str, label: &str) -> Option<Method> {
+    method(
+        "workspace.rename",
+        serde_json::json!({ "workspace_id": workspace_id, "label": label }),
+    )
+}
+
+/// Closes one space, never the group it may belong to.
+pub fn close_space(workspace_id: &str) -> Option<Method> {
+    method(
+        "workspace.close",
+        serde_json::json!({ "workspace_id": workspace_id }),
+    )
+}
+
 /// A new space in `cwd`, focused.
 pub fn new_space(cwd: &str) -> Option<Method> {
     method(
@@ -465,6 +491,20 @@ mod tests {
         );
         assert!(
             matches!(new_space("/repo"), Some(Method::WorkspaceCreate(params)) if params.cwd.as_deref() == Some("/repo") && params.focus)
+        );
+    }
+
+    #[test]
+    fn tabs_and_spaces_are_renamed_and_closed_by_id() {
+        assert!(
+            matches!(rename_tab("t1", "build"), Some(Method::TabRename(params)) if params.tab_id == "t1" && params.label == "build")
+        );
+        assert!(matches!(close_tab("t1"), Some(Method::TabClose(target)) if target.tab_id == "t1"));
+        assert!(
+            matches!(rename_space("w1", "api"), Some(Method::WorkspaceRename(params)) if params.workspace_id == "w1" && params.label == "api")
+        );
+        assert!(
+            matches!(close_space("w1"), Some(Method::WorkspaceClose(params)) if params.workspace_id == "w1" && !params.close_group)
         );
     }
 

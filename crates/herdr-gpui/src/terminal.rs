@@ -12,10 +12,25 @@ use gpui::{
     ParentElement, Pixels, Render, ScrollDelta, ScrollEvent, SharedString, Size, Styled,
     UTF16Selection, Window,
 };
-use herdr::protocol::{ClientMouseKind, ClientPaneInputEvent, PaneSurfaceFrame};
+use herdr::api::schema::PaneSelectionReadParams;
+use herdr::protocol::{ClientMouseKind, ClientPaneInputEvent, PaneSurfaceFrame, PaneSurfaceSplit};
 
 use crate::cells::{row_runs, Palette};
 use crate::input::{key_event, mouse_event, text_event, KeyPress, ALT, CONTROL, SHIFT, SUPER};
+use crate::selection::{self, Selection};
+
+/// What a press started, followed until the button is let go.
+enum Gesture {
+    /// Selecting text in a pane whose program does not take the mouse.
+    Select,
+    /// Moving the line between panes.
+    Split { split: PaneSurfaceSplit, grab: i32 },
+    /// Passing the press, drags and release to the pane's program.
+    Forward,
+}
+
+/// The selection's tint over the cells, translucent so the text shows.
+const SELECTION_TINT: u32 = 0x5b7bd6;
 
 /// What the pane surface asks the window to do.
 #[derive(Debug)]
@@ -34,6 +49,10 @@ pub enum TerminalEvent {
     Wheel { column: u16, row: u16, up: bool },
     /// The grid that fits the element changed; read it with `grid`.
     Resized,
+    /// A split line dragged to this share of its area.
+    SplitRatio { path: Vec<bool>, ratio: f32 },
+    /// Copy the selected text, read from the pane.
+    Copy(PaneSelectionReadParams),
 }
 
 pub struct TerminalPane {
@@ -49,6 +68,9 @@ pub struct TerminalPane {
     marked: Option<String>,
     /// The cell of the last press or drag, so a drag reports cells, not pixels.
     pressed: Option<(u16, u16)>,
+    gesture: Option<Gesture>,
+    /// Text selected with the mouse, kept until the next press.
+    selection: Option<Selection>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalPane {}
@@ -72,6 +94,8 @@ impl TerminalPane {
             grid: None,
             marked: None,
             pressed: None,
+            gesture: None,
+            selection: None,
         }
     }
 
@@ -142,6 +166,9 @@ impl TerminalPane {
                     cx.stop_propagation();
                 }
             } else if keystroke.key == "c" {
+                if let Some(selection) = self.selection.as_ref().filter(|s| !s.is_empty()) {
+                    cx.emit(TerminalEvent::Copy(selection.read_params()));
+                }
                 cx.stop_propagation();
             }
             return;
@@ -199,6 +226,34 @@ impl TerminalPane {
             return;
         };
         self.pressed = Some((column, row));
+        if self.selection.take().is_some() {
+            cx.notify();
+        }
+        if event.button == MouseButton::Left {
+            if let Some(surface) = self.surface.clone() {
+                if let Some(split) = selection::split_at(&surface.splits, column, row) {
+                    self.gesture = Some(Gesture::Split {
+                        grab: selection::split_grab(split, column, row),
+                        split: split.clone(),
+                    });
+                    return;
+                }
+                // Why Shift selects even over a program that takes the
+                // mouse: it is the usual terminal way to copy from one.
+                if let Some(pane) = crate::requests::pane_at(&surface.panes, column, row)
+                    .filter(|pane| !pane.mouse_reporting || event.modifiers.shift)
+                {
+                    self.selection = Some(Selection::new(
+                        pane.pane_id.clone(),
+                        selection::point_in(pane, column, row),
+                    ));
+                    self.gesture = Some(Gesture::Select);
+                    cx.emit(TerminalEvent::Pressed { column, row });
+                    return;
+                }
+            }
+        }
+        self.gesture = Some(Gesture::Forward);
         cx.emit(TerminalEvent::Pressed { column, row });
         let button = match event.button {
             MouseButton::Right => crate::input::button(2),
@@ -223,6 +278,27 @@ impl TerminalPane {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let gesture = self.gesture.take();
+        self.pressed = None;
+        match gesture {
+            Some(Gesture::Select) => {
+                if self.selection.as_ref().is_some_and(Selection::is_empty) {
+                    self.selection = None;
+                }
+                cx.notify();
+                return;
+            }
+            Some(Gesture::Split { split, grab }) => {
+                if let Some((column, row)) = self.cell_at(event.position) {
+                    cx.emit(TerminalEvent::SplitRatio {
+                        ratio: selection::split_ratio(&split, grab, column, row),
+                        path: split.path,
+                    });
+                }
+                return;
+            }
+            Some(Gesture::Forward) | None => {}
+        }
         let Some((column, row)) = self.cell_at(event.position) else {
             return;
         };
@@ -231,7 +307,6 @@ impl TerminalPane {
             MouseButton::Middle => crate::input::button(1),
             _ => crate::input::button(0),
         };
-        self.pressed = None;
         cx.emit(TerminalEvent::PointerInput {
             column,
             row,
@@ -252,6 +327,16 @@ impl TerminalPane {
         cx: &mut Context<Self>,
     ) {
         let Some(button) = event.pressed_button else {
+            // Why end it here: a release the element never saw, outside the
+            // window or lost by the platform, must not leave the gesture
+            // following the pointer.
+            if self.gesture.take().is_some() {
+                self.pressed = None;
+                if self.selection.as_ref().is_some_and(Selection::is_empty) {
+                    self.selection = None;
+                }
+                cx.notify();
+            }
             return;
         };
         let Some(cell) = self.cell_at(event.position) else {
@@ -261,6 +346,32 @@ impl TerminalPane {
             return;
         }
         self.pressed = Some(cell);
+        match &self.gesture {
+            Some(Gesture::Select) => {
+                let pane = self.selection.as_ref().and_then(|selection| {
+                    self.surface
+                        .as_ref()?
+                        .panes
+                        .iter()
+                        .find(|pane| pane.pane_id == selection.pane_id)
+                });
+                if let Some(point) = pane.map(|pane| selection::point_in(pane, cell.0, cell.1)) {
+                    if let Some(selection) = self.selection.as_mut() {
+                        selection.cursor = point;
+                    }
+                    cx.notify();
+                }
+                return;
+            }
+            Some(Gesture::Split { split, grab }) => {
+                cx.emit(TerminalEvent::SplitRatio {
+                    ratio: selection::split_ratio(split, *grab, cell.0, cell.1),
+                    path: split.path.clone(),
+                });
+                return;
+            }
+            Some(Gesture::Forward) | None => {}
+        }
         let button = match button {
             MouseButton::Right => crate::input::button(2),
             MouseButton::Middle => crate::input::button(1),
@@ -468,6 +579,7 @@ impl Render for TerminalPane {
         }
         let focused = self.focus.is_focused(window);
         let marked = self.marked.clone();
+        let highlight = self.selected_cells();
         div()
             .id("terminal")
             .key_context("Terminal")
@@ -485,6 +597,7 @@ impl Render for TerminalPane {
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll))
             .children(rows)
@@ -495,6 +608,16 @@ impl Render for TerminalPane {
                         bounds
                     },
                     move |bounds, _, window, cx| {
+                        let mut tint = rgb(SELECTION_TINT);
+                        tint.a = 0.45;
+                        for (column, row, width) in &highlight {
+                            let origin = point(
+                                bounds.origin.x + cell.width * f32::from(*column),
+                                bounds.origin.y + cell.height * f32::from(*row),
+                            );
+                            let extent = size(cell.width * f32::from(*width), cell.height);
+                            window.paint_quad(fill(Bounds::new(origin, extent), tint));
+                        }
                         if let Some(cursor) = cursor {
                             let origin = point(
                                 bounds.origin.x + cell.width * f32::from(cursor.x),
@@ -540,6 +663,29 @@ impl Render for TerminalPane {
 }
 
 impl TerminalPane {
+    /// The selected cells on screen, as (surface column, row, width) runs.
+    fn selected_cells(&self) -> Vec<(u16, u16, u16)> {
+        let Some(selection) = self.selection.as_ref().filter(|s| !s.is_empty()) else {
+            return Vec::new();
+        };
+        let Some(pane) = self.surface.as_ref().and_then(|surface| {
+            surface
+                .panes
+                .iter()
+                .find(|pane| pane.pane_id == selection.pane_id)
+        }) else {
+            return Vec::new();
+        };
+        let inner = pane.inner_rect;
+        (0..inner.height)
+            .filter_map(|row| {
+                let absolute = selection::absolute_row(pane.scroll.as_ref(), row);
+                let (first, last) = selection.columns(absolute, inner.width)?;
+                Some((inner.x + first, inner.y + row, last - first + 1))
+            })
+            .collect()
+    }
+
     fn cursor_offset(&self) -> Option<(u16, u16)> {
         let cursor = self.surface.as_ref()?.frame.cursor.as_ref()?;
         Some((cursor.x, cursor.y))

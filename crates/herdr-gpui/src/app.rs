@@ -15,8 +15,9 @@ use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::Sizable as _;
 use herdr::api::schema::{
-    AgentStatus, FileChange, FileOperation, FileReadParams, FilesReplaceParams, Method,
-    PaneUploadCancelParams, PaneUploadCollision, PaneUploadFinishParams, ResponseResult,
+    AgentStatus, FileChange, FileOperation, FileReadParams, FilesReplaceParams,
+    LayoutSetSplitRatioParams, Method, PaneUploadCancelParams, PaneUploadCollision,
+    PaneUploadFinishParams, ResponseResult,
 };
 use herdr::protocol::{ClientMessage, ClientMouseKind, ClientPaneInputEvent, ClientSurfaceSize};
 
@@ -193,6 +194,10 @@ enum Pending {
     ReplaceApply {
         originals: Vec<FileChange>,
     },
+    /// A dragged split ratio; the next one waits for it.
+    SplitRatio,
+    /// Selected text to put on the clipboard.
+    CopySelection,
     UploadBegin(Box<crate::upload::Plan>),
     UploadWrite,
     UploadFinish,
@@ -215,6 +220,10 @@ enum Prompt {
     NewFile(String),
     NewFolder(String),
     Rename(String),
+    /// A terminal tab's new name: its id and current name.
+    RenameTab(String, String),
+    /// A space's new name: its id and current name.
+    RenameSpace(String, String),
 }
 
 pub struct HerdrApp {
@@ -235,7 +244,7 @@ pub struct HerdrApp {
     prompt_input: Entity<InputState>,
     space_picker: bool,
     preview: bool,
-    close_armed: Option<std::time::Instant>,
+    close_guard: crate::model::CloseGuard,
     /// The drop being sent, one write at a time.
     upload: Option<crate::upload::Upload>,
     /// How the upload publishes names already in its folder, once chosen.
@@ -244,6 +253,8 @@ pub struct HerdrApp {
     not_git: Option<String>,
     /// Previews a replacement once the running search answers.
     preview_after_search: bool,
+    /// The split ratio to send once the one in flight is answered.
+    split_next: Option<(Vec<bool>, f32)>,
     startup: Option<Startup>,
     focus: FocusHandle,
     rail_focus: FocusHandle,
@@ -307,11 +318,12 @@ impl HerdrApp {
             prompt_input,
             space_picker: false,
             preview: false,
-            close_armed: None,
+            close_guard: Default::default(),
             upload: None,
             upload_collision: None,
             not_git: None,
             preview_after_search: false,
+            split_next: None,
             startup: None,
             focus: cx.focus_handle(),
             rail_focus: cx.focus_handle(),
@@ -478,6 +490,11 @@ impl HerdrApp {
                     self.not_git = Some(root);
                     return;
                 }
+                if let Pending::SplitRatio = pending {
+                    self.model.status = error;
+                    self.send_split_ratio();
+                    return;
+                }
                 if let Pending::ReplaceRead(generation) = pending {
                     if let Some(plan) = self
                         .model
@@ -627,6 +644,14 @@ impl HerdrApp {
                 }
             }
             Pending::UploadWrite => self.continue_upload(),
+            Pending::SplitRatio => self.send_split_ratio(),
+            Pending::CopySelection => {
+                if let ResponseResult::PaneSelection { text, .. } = result {
+                    let count = text.chars().count();
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    self.model.status = format!("copied {count} characters");
+                }
+            }
             Pending::ReplaceRead(generation) => self.apply_replace_read(generation, result),
             Pending::ReplaceApply { originals } => {
                 if let ResponseResult::FilesChanged { outcomes } = result {
@@ -1257,21 +1282,49 @@ impl HerdrApp {
     /// Why asked twice: closing ends the pane's process, and the chord sits
     /// beside the copy and paste chords.
     fn close_pane(&mut self, _: &ClosePane, _window: &mut Window, cx: &mut Context<Self>) {
-        let now = std::time::Instant::now();
-        if self
-            .close_armed
-            .is_none_or(|armed| now.duration_since(armed) > CLOSE_CONFIRM)
-        {
-            self.close_armed = Some(now);
-            self.model.status = "press Ctrl+Shift+X again to close the pane".into();
-            cx.notify();
+        let Some(pane) = self.focused_pane() else {
             return;
+        };
+        if self.confirm_close(
+            &format!("pane:{pane}"),
+            "press Ctrl+Shift+X again to close the pane",
+        ) {
+            self.layout_request(requests::close_pane(&pane), cx);
         }
-        self.close_armed = None;
-        let method = self
-            .focused_pane()
-            .and_then(|pane| requests::close_pane(&pane));
-        self.layout_request(method, cx);
+        cx.notify();
+    }
+
+    /// Whether this press confirms closing `target`; the first press only
+    /// says how to confirm.
+    fn confirm_close(&mut self, target: &str, ask: &str) -> bool {
+        let confirmed = self
+            .close_guard
+            .press(target, std::time::Instant::now(), CLOSE_CONFIRM);
+        self.model.status = if confirmed {
+            String::new()
+        } else {
+            ask.to_owned()
+        };
+        confirmed
+    }
+
+    fn close_terminal_tab(&mut self, tab_id: &str, cx: &mut Context<Self>) {
+        if self.confirm_close(&format!("tab:{tab_id}"), "click × again to close the tab") {
+            self.layout_request(requests::close_tab(tab_id), cx);
+        }
+        cx.notify();
+    }
+
+    fn close_space(&mut self, workspace_id: &str, cx: &mut Context<Self>) {
+        if self.confirm_close(
+            &format!("space:{workspace_id}"),
+            "click × again to close the space and its terminals",
+        ) {
+            if let Some(method) = requests::close_space(workspace_id) {
+                self.request(method, Pending::Ignore);
+            }
+        }
+        cx.notify();
     }
 
     fn new_space(&mut self, _: &NewSpace, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1332,6 +1385,7 @@ impl HerdrApp {
     fn start_prompt(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
         let initial = match &prompt {
             Prompt::Rename(path) => path.rsplit('/').next().unwrap_or_default().to_owned(),
+            Prompt::RenameTab(_, label) | Prompt::RenameSpace(_, label) => label.clone(),
             _ => String::new(),
         };
         self.prompt = Some(prompt);
@@ -1347,11 +1401,34 @@ impl HerdrApp {
             return;
         };
         let name = value.trim();
-        if name.is_empty() || name.contains('/') {
+        if name.is_empty() {
             cx.notify();
             return;
         }
+        // Why labels may hold a slash: they name tabs and spaces, not files.
+        match &prompt {
+            Prompt::RenameTab(tab_id, _) => {
+                if let Some(method) = requests::rename_tab(tab_id, name) {
+                    self.request(method, Pending::Ignore);
+                }
+                cx.notify();
+                return;
+            }
+            Prompt::RenameSpace(workspace_id, _) => {
+                if let Some(method) = requests::rename_space(workspace_id, name) {
+                    self.request(method, Pending::Ignore);
+                }
+                cx.notify();
+                return;
+            }
+            _ if name.contains('/') => {
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
         let method = match prompt {
+            Prompt::RenameTab(..) | Prompt::RenameSpace(..) => return,
             Prompt::NewFile(directory) => requests::operate(
                 FileOperation::CreateFile,
                 vec![join_path(&directory, name)],
@@ -1486,7 +1563,47 @@ impl HerdrApp {
                 }
             }
             TerminalEvent::Resized => self.send_resize(cx),
+            TerminalEvent::SplitRatio { path, ratio } => {
+                self.split_next = Some((path.clone(), *ratio));
+                self.send_split_ratio();
+            }
+            TerminalEvent::Copy(params) => {
+                self.request(
+                    Method::PaneSelectionRead(params.clone()),
+                    Pending::CopySelection,
+                );
+            }
         }
+    }
+
+    /// Sends the latest dragged split ratio once the previous one is
+    /// answered. Why not every step: a fast drag would queue dozens of
+    /// layout changes behind each other.
+    fn send_split_ratio(&mut self) {
+        if self
+            .pending
+            .values()
+            .any(|pending| matches!(pending, Pending::SplitRatio))
+        {
+            return;
+        }
+        let Some((path, ratio)) = self.split_next.take() else {
+            return;
+        };
+        let tab_id = self
+            .model
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.focused_tab_id.clone());
+        self.request(
+            Method::LayoutSetSplitRatio(LayoutSetSplitRatioParams {
+                tab_id,
+                pane_id: None,
+                path,
+                ratio,
+            }),
+            Pending::SplitRatio,
+        );
     }
 }
 
@@ -1612,47 +1729,90 @@ impl HerdrApp {
                         detail,
                         status,
                         focused,
-                    } => div()
-                        .id(("space", index))
-                        .flex()
-                        .flex_col()
-                        .px_2()
-                        .py_1()
-                        .mt_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .when(focused, |this| this.bg(rgb(color::SELECTED)))
-                        .hover(|this| this.bg(rgb(color::HOVER)))
-                        .child(
+                    } => {
+                        let rename_id = workspace_id.clone();
+                        let rename_label = label.clone();
+                        let close_id = workspace_id.clone();
+                        let action = |id: (&'static str, usize), mark: &'static str| {
                             div()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .child(dot(status))
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis()
-                                        .overflow_hidden()
-                                        .text_color(rgb(color::TEXT))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .child(label),
-                                ),
-                        )
-                        .children(detail.map(|detail| {
-                            div()
-                                .pl_4()
+                                .id(id)
+                                .px_1()
+                                .rounded_sm()
                                 .text_xs()
                                 .text_color(rgb(color::MUTED))
-                                .child(detail)
-                        }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.request(requests::focus_workspace(&workspace_id), Pending::Ignore);
-                            cx.notify();
-                        }))
-                        .into_any_element(),
+                                .invisible()
+                                .group_hover("space-row", |this| this.visible())
+                                .hover(|this| {
+                                    this.text_color(rgb(color::TEXT)).bg(rgb(color::SELECTED))
+                                })
+                                .child(mark)
+                        };
+                        div()
+                            .id(("space", index))
+                            .group("space-row")
+                            .flex()
+                            .flex_col()
+                            .px_2()
+                            .py_1()
+                            .mt_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .when(focused, |this| this.bg(rgb(color::SELECTED)))
+                            .hover(|this| this.bg(rgb(color::HOVER)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(dot(status))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .overflow_hidden()
+                                            .flex_1()
+                                            .text_color(rgb(color::TEXT))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .child(label),
+                                    )
+                                    .child(action(("rename-space", index), "✎").on_click(
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.start_prompt(
+                                                Prompt::RenameSpace(
+                                                    rename_id.clone(),
+                                                    rename_label.clone(),
+                                                ),
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                    ))
+                                    .child(action(("close-space", index), "×").on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.close_space(&close_id, cx);
+                                        }),
+                                    )),
+                            )
+                            .children(detail.map(|detail| {
+                                div()
+                                    .pl_4()
+                                    .text_xs()
+                                    .text_color(rgb(color::MUTED))
+                                    .child(detail)
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.request(
+                                    requests::focus_workspace(&workspace_id),
+                                    Pending::Ignore,
+                                );
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    }
                     SpaceRow::Agent {
                         pane_id,
                         label,
@@ -1862,19 +2022,22 @@ impl HerdrApp {
                     },
                 )))
             });
-        let prompt = self.prompt.as_ref().map(|prompt| {
+        let prompt = self.prompt.as_ref().and_then(|prompt| {
             let label = match prompt {
                 Prompt::NewFile(_) => "New file name",
                 Prompt::NewFolder(_) => "New folder name",
                 Prompt::Rename(_) => "Rename to",
+                Prompt::RenameTab(..) | Prompt::RenameSpace(..) => return None,
             };
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .px_2()
-                .child(div().text_xs().text_color(rgb(color::MUTED)).child(label))
-                .child(Input::new(&self.prompt_input).small())
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
+                    .child(div().text_xs().text_color(rgb(color::MUTED)).child(label))
+                    .child(Input::new(&self.prompt_input).small()),
+            )
         });
         let upload_choice = self
             .upload
@@ -2038,6 +2201,39 @@ impl HerdrApp {
             .into_any_element()
     }
 
+    /// The field naming a terminal tab or a space, over the top of the main
+    /// area. Why over it: pushing the terminals down would resize every
+    /// pane for a moment's typing.
+    fn render_label_prompt(&self) -> Option<impl IntoElement> {
+        let label = match self.prompt.as_ref()? {
+            Prompt::RenameTab(_, current) => format!("Rename tab {current} to"),
+            Prompt::RenameSpace(_, current) => format!("Rename space {current} to"),
+            _ => return None,
+        };
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .bg(rgb(color::PANEL))
+                .border_b_1()
+                .border_color(rgb(color::BORDER))
+                .child(div().text_xs().text_color(rgb(color::MUTED)).child(label))
+                .child(
+                    div()
+                        .w(px(280.))
+                        .child(Input::new(&self.prompt_input).small()),
+                ),
+        )
+    }
+
     fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let main = self.model.main_tab();
         let tab = |id: SharedString, label: String, active: bool, dirty: bool| {
@@ -2069,6 +2265,8 @@ impl HerdrApp {
                 .enumerate()
             {
                 let id = terminal_tab.tab_id.clone();
+                let close_id = terminal_tab.tab_id.clone();
+                let label = terminal_tab.label.clone();
                 let active = main == MainTab::Terminals && terminal_tab.focused;
                 tabs.push(
                     tab(
@@ -2078,14 +2276,38 @@ impl HerdrApp {
                         false,
                     )
                     .child(dot(terminal_tab.agent_status))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.model.main = Some(MainTab::Terminals);
-                        this.request(requests::focus_tab(&id), Pending::Ignore);
-                        this.terminal.update(cx, |terminal, cx| {
-                            terminal.focus_handle(cx).focus(window, cx)
-                        });
-                        cx.notify();
-                    }))
+                    .when(active, |this| {
+                        this.child(
+                            div()
+                                .id(("close-tab", index))
+                                .px_1()
+                                .text_color(rgb(color::MUTED))
+                                .hover(|this| this.text_color(rgb(color::TEXT)))
+                                .child("×")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.close_terminal_tab(&close_id, cx);
+                                })),
+                        )
+                    })
+                    .on_click(
+                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                            if event.click_count() >= 2 {
+                                this.start_prompt(
+                                    Prompt::RenameTab(id.clone(), label.clone()),
+                                    window,
+                                    cx,
+                                );
+                                return;
+                            }
+                            this.model.main = Some(MainTab::Terminals);
+                            this.request(requests::focus_tab(&id), Pending::Ignore);
+                            this.terminal.update(cx, |terminal, cx| {
+                                terminal.focus_handle(cx).focus(window, cx)
+                            });
+                            cx.notify();
+                        }),
+                    )
                     .into_any_element(),
                 );
             }
@@ -2772,7 +2994,14 @@ impl Render for HerdrApp {
                                     .size_full()
                                     .min_w_0()
                                     .child(self.render_tabs(cx))
-                                    .child(div().flex_1().min_h_0().child(main)),
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .child(main)
+                                            .children(self.render_label_prompt()),
+                                    ),
                             ),
                         ),
                 ),

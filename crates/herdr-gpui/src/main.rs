@@ -16,6 +16,7 @@ mod connection;
 mod input;
 mod model;
 mod requests;
+mod selection;
 mod terminal;
 mod upload;
 

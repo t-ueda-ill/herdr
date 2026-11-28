@@ -547,6 +547,35 @@ pub struct Search {
     pub generation: u64,
 }
 
+/// Closing that ends processes waits for a second press on the same thing
+/// within a short time, so one stray click or chord never ends them.
+#[derive(Clone, Debug, Default)]
+pub struct CloseGuard {
+    armed: Option<(String, std::time::Instant)>,
+}
+
+impl CloseGuard {
+    /// Whether this press on `target` confirms an earlier one; otherwise it
+    /// becomes the first press.
+    pub fn press(
+        &mut self,
+        target: &str,
+        now: std::time::Instant,
+        within: std::time::Duration,
+    ) -> bool {
+        let confirmed = self
+            .armed
+            .as_ref()
+            .is_some_and(|(armed, at)| armed == target && now.duration_since(*at) <= within);
+        self.armed = if confirmed {
+            None
+        } else {
+            Some((target.to_owned(), now))
+        };
+        confirmed
+    }
+}
+
 /// The most files one replacement may change, as `files.replace` allows.
 const MAX_REPLACE_FILES: usize = 1000;
 
@@ -925,6 +954,24 @@ mod tests {
             matches,
             ..Search::default()
         }
+    }
+
+    #[test]
+    fn closing_needs_a_second_press_on_the_same_target_in_time() {
+        let mut guard = CloseGuard::default();
+        let start = std::time::Instant::now();
+        let within = std::time::Duration::from_secs(2);
+        assert!(!guard.press("tab:t1", start, within));
+        assert!(
+            !guard.press("tab:t2", start, within),
+            "another target starts over"
+        );
+        assert!(guard.press("tab:t2", start + within / 2, within));
+        assert!(!guard.press("tab:t2", start + within, within), "used up");
+        assert!(
+            !guard.press("tab:t2", start + within * 3, within),
+            "too late"
+        );
     }
 
     #[test]
