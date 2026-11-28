@@ -2719,6 +2719,18 @@
           ],
           "type": "string"
         },
+        "FileDiffParams": {
+          "description": "`file.diff`: how a file differs from the commit it was checked out from.",
+          "properties": {
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
+        },
         "FileOperation": {
           "enum": [
             "copy",
@@ -2729,6 +2741,18 @@
             "delete"
           ],
           "type": "string"
+        },
+        "FileReadBytesParams": {
+          "description": "`file.read_bytes`: a file's bytes, for files that are not text.",
+          "properties": {
+            "path": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "path"
+          ],
+          "type": "object"
         },
         "FileReadParams": {
           "properties": {
@@ -2774,6 +2798,19 @@
           "required": [
             "search_id",
             "generation"
+          ],
+          "type": "object"
+        },
+        "FilesGitStatusParams": {
+          "description": "`files.git_status`: the Git state of the files below a directory.",
+          "properties": {
+            "root": {
+              "description": "Directory inside a Git work tree; the status covers the paths below it.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "root"
           ],
           "type": "object"
         },
@@ -3551,6 +3588,32 @@
           "required": [
             "pane_id",
             "path"
+          ],
+          "type": "object"
+        },
+        "PaneFileWriteParams": {
+          "description": "`pane.file.write`: replaces a file inside the pane's environment when it\nstill has the revision the text was edited from.",
+          "properties": {
+            "pane_id": {
+              "type": "string"
+            },
+            "path": {
+              "description": "Absolute path inside the pane's environment.",
+              "type": "string"
+            },
+            "revision": {
+              "description": "The revision `pane.file.read` returned for the text being replaced.",
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "path",
+            "revision",
+            "text"
           ],
           "type": "object"
         },
@@ -8380,6 +8443,70 @@
         {
           "properties": {
             "method": {
+              "const": "files.git_status",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/FilesGitStatusParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "file.diff",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/FileDiffParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "file.read_bytes",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/FileReadBytesParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.file.write",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneFileWriteParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "files.cancel",
               "type": "string"
             },
@@ -10295,6 +10422,24 @@
           ],
           "type": "object"
         },
+        "GitFileStatus": {
+          "description": "One changed path of `files.git_status`.",
+          "properties": {
+            "code": {
+              "description": "The two-letter `git status --porcelain` code: index state, then work tree state.",
+              "type": "string"
+            },
+            "path": {
+              "description": "Absolute path.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "path",
+            "code"
+          ],
+          "type": "object"
+        },
         "InstalledPluginInfo": {
           "properties": {
             "actions": {
@@ -10935,6 +11080,27 @@
           "required": [
             "location",
             "stat"
+          ],
+          "type": "object"
+        },
+        "PaneFileWritten": {
+          "description": "The answer of `pane.file.write`.",
+          "properties": {
+            "location": {
+              "$ref": "#/schemas/success_response/$defs/PaneLocation"
+            },
+            "path": {
+              "type": "string"
+            },
+            "revision": {
+              "description": "The file's revision after the write.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "location",
+            "path",
+            "revision"
           ],
           "type": "object"
         },
@@ -14170,6 +14336,96 @@
               "required": [
                 "type",
                 "stat"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "entries": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/GitFileStatus"
+                  },
+                  "type": "array"
+                },
+                "top": {
+                  "description": "The work tree's top directory.",
+                  "type": "string"
+                },
+                "type": {
+                  "const": "files_git_status",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "top",
+                "entries"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "diff": {
+                  "description": "Unified diff against `HEAD`; a file Git does not track is shown as added.",
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "truncated": {
+                  "description": "The diff was cut at the size limit.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "file_diff",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "path",
+                "diff",
+                "truncated"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "data": {
+                  "description": "The bytes, base64-encoded.",
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "size": {
+                  "format": "uint64",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": {
+                  "const": "file_bytes",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "path",
+                "size",
+                "data"
+              ],
+              "type": "object"
+            },
+            {
+              "$ref": "#/schemas/success_response/$defs/PaneFileWritten",
+              "properties": {
+                "type": {
+                  "const": "pane_file_written",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type"
               ],
               "type": "object"
             },

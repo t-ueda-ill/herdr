@@ -67,6 +67,27 @@ pub struct PaneFileReadParams {
     pub poll: bool,
 }
 
+/// `pane.file.write`: replaces a file inside the pane's environment when it
+/// still has the revision the text was edited from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneFileWriteParams {
+    pub pane_id: String,
+    /// Absolute path inside the pane's environment.
+    pub path: String,
+    /// The revision `pane.file.read` returned for the text being replaced.
+    pub revision: String,
+    pub text: String,
+}
+
+/// The answer of `pane.file.write`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneFileWritten {
+    pub location: PaneLocation,
+    pub path: String,
+    /// The file's revision after the write.
+    pub revision: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PaneDirectoryOpenEditorParams {
     pub pane_id: String,

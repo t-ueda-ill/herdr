@@ -352,6 +352,25 @@ pub enum ResponseResult {
     FileStat {
         stat: super::files::FileStat,
     },
+    FilesGitStatus {
+        /// The work tree's top directory.
+        top: String,
+        entries: Vec<super::files::GitFileStatus>,
+    },
+    FileDiff {
+        path: String,
+        /// Unified diff against `HEAD`; a file Git does not track is shown as added.
+        diff: String,
+        /// The diff was cut at the size limit.
+        truncated: bool,
+    },
+    FileBytes {
+        path: String,
+        size: u64,
+        /// The bytes, base64-encoded.
+        data: String,
+    },
+    PaneFileWritten(super::pane_directory::PaneFileWritten),
     PaneFileStat(super::pane_directory::PaneFileStatus),
     FileSearch {
         matches: Vec<super::files::FileMatch>,

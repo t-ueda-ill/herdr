@@ -39,6 +39,11 @@ enum PaneRead {
     Stat {
         path: String,
     },
+    Write {
+        path: String,
+        revision: String,
+        text: String,
+    },
 }
 
 impl PaneRead {
@@ -83,6 +88,12 @@ impl PaneReadJob {
             PaneRead::Stat { path } => {
                 ops::stat(&runner, location, path).map(ResponseResult::PaneFileStat)
             }
+            PaneRead::Write {
+                path,
+                revision,
+                text,
+            } => ops::write(&runner, location, path, revision, text)
+                .map(ResponseResult::PaneFileWritten),
         };
         match result {
             Ok(result) => encode_success(self.id.clone(), result),
@@ -179,6 +190,18 @@ impl App {
                     id,
                     &params.pane_id,
                     PaneRead::Stat { path: params.path },
+                    respond_to,
+                );
+            }
+            Method::PaneFileWrite(params) => {
+                self.start_pane_read(
+                    id,
+                    &params.pane_id,
+                    PaneRead::Write {
+                        path: params.path,
+                        revision: params.revision,
+                        text: params.text,
+                    },
                     respond_to,
                 );
             }

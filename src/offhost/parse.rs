@@ -417,6 +417,37 @@ pub(crate) fn parse_read(output: &[u8]) -> Result<ParsedRead, ParseFailure> {
     }
 }
 
+/// What `write_script` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ParsedWrite {
+    Written {
+        revision: String,
+    },
+    /// The file changed since the text was read; nothing was written.
+    Conflict {
+        revision: String,
+    },
+}
+
+pub(crate) fn parse_write(output: &[u8]) -> Result<ParsedWrite, ParseFailure> {
+    let all = tokens(after_marker(output)?);
+    let first = *all
+        .first()
+        .ok_or(ParseFailure::Malformed("empty script output"))?;
+    if let Some(status) = status_of(first) {
+        return Err(ParseFailure::Script(status));
+    }
+    let revision = all
+        .get(1)
+        .and_then(|token| text(token))
+        .ok_or(ParseFailure::Malformed("missing revision"))?;
+    match first {
+        b"ok" => Ok(ParsedWrite::Written { revision }),
+        b"conflict" => Ok(ParsedWrite::Conflict { revision }),
+        _ => Err(ParseFailure::Malformed("unknown write record")),
+    }
+}
+
 /// What `stat_script` found; every field the environment could not give is `None`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedStat {

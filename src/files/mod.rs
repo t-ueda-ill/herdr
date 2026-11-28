@@ -1,4 +1,5 @@
 //! Host filesystem service. All calls run on bounded workers, never in render/layout.
+mod git;
 mod mutations;
 mod search;
 mod stat;
@@ -79,6 +80,7 @@ pub(crate) fn read_document(params: FileReadParams) -> Result<ResponseResult> {
         },
     })
 }
+pub(crate) use git::{diff, git_status, read_bytes};
 pub(crate) use mutations::{operate, plan, replace};
 pub(crate) use search::search;
 pub(crate) use stat::{stat, CHILDREN_LIMIT};

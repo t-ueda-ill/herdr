@@ -1261,6 +1261,9 @@ impl App {
             | Method::FilesPlan(_)
             | Method::FileRead(_)
             | Method::FileStat(_)
+            | Method::FilesGitStatus(_)
+            | Method::FileDiff(_)
+            | Method::FileReadBytes(_)
             | Method::FilesSearch(_)
             | Method::FilesReplace(_)
             | Method::FilesOperate(_)
@@ -1271,7 +1274,8 @@ impl App {
             | Method::PaneDirectoryOpenEditor(_)
             | Method::PaneDirectoryOpenFile(_)
             | Method::PaneFileRead(_)
-            | Method::PaneFileStat(_) => {
+            | Method::PaneFileStat(_)
+            | Method::PaneFileWrite(_) => {
                 return responses::encode_error(
                     request.id,
                     "invalid_request",

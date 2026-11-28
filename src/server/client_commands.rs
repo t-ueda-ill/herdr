@@ -45,6 +45,14 @@ const OFFHOST_FILE_VIEWER_METHODS: [&str; 4] = [
 /// `OFFHOST_FILE_VIEWER_METHODS`: that list is also the frozen off-host shape set.
 const OFFHOST_DETAILS_METHODS: [&str; 2] = ["pane.directory.open_file", "pane.file.stat"];
 
+/// Advertised with the file viewer. Why not in `FILE_VIEWER_METHODS`: that
+/// list is also the frozen file viewer shape set.
+const FILE_INSIGHT_METHODS: [&str; 3] = ["file.diff", "file.read_bytes", "files.git_status"];
+
+/// Advertised with the off-host file viewer, for the same reason kept apart
+/// from `OFFHOST_FILE_VIEWER_METHODS`.
+const OFFHOST_WRITE_METHODS: [&str; 1] = ["pane.file.write"];
+
 /// What the endpoint welcome advertises. Why not shrink
 /// `supported_client_shell_method_names` instead: method shapes are frozen on
 /// every platform. A client treats an unadvertised method as missing and
@@ -68,11 +76,15 @@ fn advertised_method_names(
     supported_client_shell_method_names()
         .iter()
         .copied()
-        .filter(|method| file_viewer_supported || !FILE_VIEWER_METHODS.contains(method))
+        .filter(|method| {
+            file_viewer_supported
+                || !(FILE_VIEWER_METHODS.contains(method) || FILE_INSIGHT_METHODS.contains(method))
+        })
         .filter(|method| {
             offhost_supported
                 || !(OFFHOST_FILE_VIEWER_METHODS.contains(method)
-                    || OFFHOST_DETAILS_METHODS.contains(method))
+                    || OFFHOST_DETAILS_METHODS.contains(method)
+                    || OFFHOST_WRITE_METHODS.contains(method))
         })
         .filter(|method| open_at_line_supported || !FILE_OPEN_AT_LINE_METHODS.contains(method))
         .collect()
@@ -348,6 +360,19 @@ mod tests {
             actual.remove("pane.split_inherit").as_deref(),
             Some("c6e80d06334735f7d7fcfcb21bff1228b9b23c856a71ca6e3c40eedb8c09c374")
         );
+        let workbench: BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-method-shapes-files-workbench.json"
+        )))
+        .expect("files workbench endpoint method shape fixture");
+        let mut workbench_actual = BTreeMap::new();
+        for method in FILE_INSIGHT_METHODS.iter().chain(&OFFHOST_WRITE_METHODS) {
+            workbench_actual.insert(
+                (*method).to_owned(),
+                actual.remove(*method).expect("files workbench method"),
+            );
+        }
+        assert_eq!(workbench_actual, workbench, "files workbench method shapes");
         let details: BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/endpoint-method-shapes-files-details.json"
@@ -579,8 +604,11 @@ mod tests {
             [
                 "directory.index",
                 "directory.list",
+                "file.diff",
                 "file.read",
+                "file.read_bytes",
                 "files.cancel",
+                "files.git_status",
                 "files.operate",
                 "files.plan",
                 "files.replace",
@@ -610,7 +638,8 @@ mod tests {
                 "pane.directory.open_editor",
                 "pane.directory.open_file",
                 "pane.file.read",
-                "pane.file.stat"
+                "pane.file.stat",
+                "pane.file.write"
             ]
         );
         assert_eq!(
