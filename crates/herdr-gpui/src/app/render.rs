@@ -1,0 +1,577 @@
+//! The sidebar, tab bar and status line.
+
+use super::*;
+
+impl HerdrApp {
+    pub(super) fn render_layer_switch(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let layer = self.model.layer;
+        let blocked = self.model.snapshot.as_ref().map_or(0, blocked_elsewhere);
+        let segment = |id: &'static str, label: &'static str, active: bool| {
+            div()
+                .id(id)
+                .flex_1()
+                .flex()
+                .flex_row()
+                .items_center()
+                .justify_center()
+                .gap_1()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .text_color(rgb(if active { color::TEXT } else { color::MUTED }))
+                .when(active, |this| this.bg(rgb(color::SELECTED)))
+                .hover(|this| this.bg(rgb(color::HOVER)))
+                .child(label)
+        };
+        div()
+            .flex()
+            .flex_row()
+            .gap_1()
+            .p_1()
+            .mx_2()
+            .mt_2()
+            .rounded_lg()
+            .bg(rgb(color::PANEL))
+            .child(
+                segment("layer-spaces", "Spaces", layer == Layer::Spaces)
+                    .when(blocked > 0 && layer == Layer::Files, |this| {
+                        this.child(
+                            div()
+                                .px_1()
+                                .rounded_full()
+                                .bg(rgb(color::BLOCKED))
+                                .text_color(rgb(color::BG))
+                                .text_xs()
+                                .child(blocked.to_string()),
+                        )
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.model.layer = Layer::Spaces;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                segment("layer-files", "Files", layer == Layer::Files).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.model.layer = Layer::Files;
+                        cx.notify();
+                    },
+                )),
+            )
+    }
+
+    pub(super) fn render_spaces(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(snapshot) = self.model.snapshot.as_ref() else {
+            return div()
+                .p_3()
+                .text_color(rgb(color::MUTED))
+                .child("waiting for the server…")
+                .into_any_element();
+        };
+        let rows = space_rows(snapshot);
+        div()
+            .id("spaces")
+            .flex()
+            .flex_col()
+            .gap_px()
+            .px_2()
+            .py_2()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .id("new-space")
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(rgb(color::MUTED))
+                    .cursor_pointer()
+                    .hover(|this| this.text_color(rgb(color::TEXT)))
+                    .child("+ New space")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.new_space(&NewSpace, window, cx)),
+                    ),
+            )
+            .children(rows.into_iter().enumerate().map(|(index, row)| {
+                match row {
+                    SpaceRow::View { label } => div()
+                        .id(("view", index))
+                        .px_2()
+                        .pt_2()
+                        .pb_1()
+                        .text_xs()
+                        .text_color(rgb(color::ACCENT))
+                        .child(format!("agent view · {label}"))
+                        .into_any_element(),
+                    SpaceRow::Space {
+                        workspace_id,
+                        label,
+                        detail,
+                        status,
+                        focused,
+                    } => {
+                        let rename_id = workspace_id.clone();
+                        let rename_label = label.clone();
+                        let close_id = workspace_id.clone();
+                        let action = |id: (&'static str, usize), mark: &'static str| {
+                            div()
+                                .id(id)
+                                .px_1()
+                                .rounded_sm()
+                                .text_xs()
+                                .text_color(rgb(color::MUTED))
+                                .invisible()
+                                .group_hover("space-row", |this| this.visible())
+                                .hover(|this| {
+                                    this.text_color(rgb(color::TEXT)).bg(rgb(color::SELECTED))
+                                })
+                                .child(mark)
+                        };
+                        div()
+                            .id(("space", index))
+                            .group("space-row")
+                            .flex()
+                            .flex_col()
+                            .px_2()
+                            .py_1()
+                            .mt_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .when(focused, |this| this.bg(rgb(color::SELECTED)))
+                            .hover(|this| this.bg(rgb(color::HOVER)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(dot(status))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .whitespace_nowrap()
+                                            .text_ellipsis()
+                                            .overflow_hidden()
+                                            .flex_1()
+                                            .text_color(rgb(color::TEXT))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .child(label),
+                                    )
+                                    .child(action(("rename-space", index), "✎").on_click(
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.start_prompt(
+                                                Prompt::RenameSpace(
+                                                    rename_id.clone(),
+                                                    rename_label.clone(),
+                                                ),
+                                                window,
+                                                cx,
+                                            );
+                                        }),
+                                    ))
+                                    .child(action(("close-space", index), "×").on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.close_space(&close_id, cx);
+                                        }),
+                                    )),
+                            )
+                            .children(detail.map(|detail| {
+                                div()
+                                    .pl_4()
+                                    .text_xs()
+                                    .text_color(rgb(color::MUTED))
+                                    .child(detail)
+                            }))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.request(
+                                    requests::focus_workspace(&workspace_id),
+                                    Pending::Ignore,
+                                );
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    }
+                    SpaceRow::Agent {
+                        pane_id,
+                        label,
+                        tab,
+                        status,
+                        focused,
+                        ..
+                    } => div()
+                        .id(("agent", index))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .pl_6()
+                        .pr_2()
+                        .py_0p5()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_sm()
+                        .when(focused, |this| this.bg(rgb(color::HOVER)))
+                        .hover(|this| this.bg(rgb(color::HOVER)))
+                        .child(dot(status))
+                        .child(div().text_color(rgb(color::TEXT)).child(label))
+                        .children(tab.map(|tab| {
+                            div()
+                                .text_color(rgb(color::MUTED))
+                                .child(format!("· {tab}"))
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.request(requests::focus_pane(&pane_id), Pending::Ignore);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                }
+            }))
+            .into_any_element()
+    }
+
+    /// The field naming a terminal tab or a space, over the top of the main
+    /// area. Why over it: pushing the terminals down would resize every
+    /// pane for a moment's typing.
+    pub(super) fn render_label_prompt(&self) -> Option<impl IntoElement> {
+        let label = match self.prompt.as_ref()? {
+            Prompt::RenameTab(_, current) => format!("Rename tab {current} to"),
+            Prompt::RenameSpace(_, current) => format!("Rename space {current} to"),
+            _ => return None,
+        };
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_1()
+                .bg(rgb(color::PANEL))
+                .border_b_1()
+                .border_color(rgb(color::BORDER))
+                .child(div().text_xs().text_color(rgb(color::MUTED)).child(label))
+                .child(
+                    div()
+                        .w(px(280.))
+                        .child(Input::new(&self.prompt_input).small()),
+                ),
+        )
+    }
+
+    pub(super) fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let main = self.model.main_tab();
+        let tab = |id: SharedString, label: String, active: bool, dirty: bool| {
+            div()
+                .id(id)
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .px_3()
+                .py_1()
+                .rounded_t_md()
+                .cursor_pointer()
+                .text_sm()
+                .text_color(rgb(if active { color::TEXT } else { color::MUTED }))
+                .when(active, |this| this.bg(rgb(color::PANEL)))
+                .hover(|this| this.text_color(rgb(color::TEXT)))
+                .child(label)
+                .when(dirty, |this| {
+                    this.child(div().text_color(rgb(color::WORKING)).child("●"))
+                })
+        };
+        let mut tabs: Vec<AnyElement> = Vec::new();
+        if let Some(snapshot) = self.model.snapshot.as_ref() {
+            for (index, terminal_tab) in snapshot
+                .tabs
+                .iter()
+                .filter(|t| Some(&t.workspace_id) == snapshot.focused_workspace_id.as_ref())
+                .enumerate()
+            {
+                let id = terminal_tab.tab_id.clone();
+                let close_id = terminal_tab.tab_id.clone();
+                let label = terminal_tab.label.clone();
+                let active = main == MainTab::Terminals && terminal_tab.focused;
+                tabs.push(
+                    tab(
+                        format!("tab-{index}").into(),
+                        format!("▸ {}", terminal_tab.label),
+                        active,
+                        false,
+                    )
+                    .child(dot(terminal_tab.agent_status))
+                    .when(active, |this| {
+                        this.child(
+                            div()
+                                .id(("close-tab", index))
+                                .px_1()
+                                .text_color(rgb(color::MUTED))
+                                .hover(|this| this.text_color(rgb(color::TEXT)))
+                                .child("×")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.close_terminal_tab(&close_id, cx);
+                                })),
+                        )
+                    })
+                    .on_click(
+                        cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
+                            if event.click_count() >= 2 {
+                                this.start_prompt(
+                                    Prompt::RenameTab(id.clone(), label.clone()),
+                                    window,
+                                    cx,
+                                );
+                                return;
+                            }
+                            this.model.main = Some(MainTab::Terminals);
+                            this.request(requests::focus_tab(&id), Pending::Ignore);
+                            this.terminal.update(cx, |terminal, cx| {
+                                terminal.focus_handle(cx).focus(window, cx)
+                            });
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                );
+            }
+        }
+        if self.model.snapshot.is_some() {
+            tabs.push(
+                div()
+                    .id("new-tab")
+                    .px_2()
+                    .py_1()
+                    .text_sm()
+                    .text_color(rgb(color::MUTED))
+                    .cursor_pointer()
+                    .hover(|this| this.text_color(rgb(color::TEXT)))
+                    .child("+")
+                    .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx)))
+                    .into_any_element(),
+            );
+        }
+        for (index, document) in self.model.documents.iter().enumerate() {
+            let path = document.path.clone();
+            let close_path = document.path.clone();
+            let active = main == MainTab::Document(document.path.clone());
+            tabs.push(
+                tab(
+                    format!("doc-{index}").into(),
+                    document.name().to_owned(),
+                    active,
+                    document.dirty(),
+                )
+                .when(document.conflict, |this| {
+                    this.child(div().text_color(rgb(color::BLOCKED)).child("!"))
+                })
+                .child(
+                    div()
+                        .id(("close", index))
+                        .px_1()
+                        .text_color(rgb(color::MUTED))
+                        .hover(|this| this.text_color(rgb(color::TEXT)))
+                        .child("×")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.model.close_document(&close_path);
+                            this.editors.remove(&close_path);
+                            cx.notify();
+                        })),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.model.main = Some(MainTab::Document(path.clone()));
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+        }
+        if let MainTab::Diff(path) = &main {
+            tabs.push(
+                tab(
+                    "diff-tab".into(),
+                    format!("Δ {}", path.rsplit('/').next().unwrap_or(path)),
+                    true,
+                    false,
+                )
+                .into_any_element(),
+            );
+        }
+        if !self.model.search.query.is_empty() {
+            tabs.push(
+                tab(
+                    "search-tab".into(),
+                    format!("⌕ {}", self.model.search.query),
+                    main == MainTab::Search,
+                    false,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.model.main = Some(MainTab::Search);
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+        }
+        div()
+            .flex()
+            .flex_row()
+            .items_end()
+            .gap_1()
+            .px_2()
+            .pt_1()
+            .h(px(34.))
+            .border_b_1()
+            .border_color(rgb(color::BORDER))
+            .bg(rgb(color::BG))
+            .children(tabs)
+    }
+
+    pub(super) fn render_status(&self) -> impl IntoElement {
+        let connected = self.connection.is_some();
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .h(px(24.))
+            .text_xs()
+            .text_color(rgb(color::MUTED))
+            .bg(rgb(color::RAIL))
+            .border_t_1()
+            .border_color(rgb(color::BORDER))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(div().size(px(6.)).rounded_full().bg(rgb(if connected {
+                        color::DONE
+                    } else {
+                        color::BLOCKED
+                    })))
+                    .child(format!("{} · {}", self.target.label(), self.session)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(self.model.status.clone()),
+            )
+            .child("Ctrl+Shift+P commands · Ctrl+Shift+E files · Ctrl+Shift+F search · Ctrl+S save")
+    }
+}
+
+impl Render for HerdrApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let rail_body = match self.model.layer {
+            Layer::Spaces => self.render_spaces(cx),
+            Layer::Files => self.render_files(cx),
+        };
+        let side = match self.model.main_tab() {
+            MainTab::Terminals => None,
+            MainTab::Document(path) => Some(self.render_document(&path, cx)),
+            MainTab::Search => Some(self.render_search(cx)),
+            MainTab::Diff(path) => Some(self.render_diff(&path, cx)),
+        };
+        // Why the terminals stay on screen beside a document: the agent that
+        // edits the file is the one the reader is checking it against.
+        let main = match side {
+            None => div()
+                .size_full()
+                .child(self.terminal.clone())
+                .into_any_element(),
+            Some(side) => h_resizable("document-split")
+                .child(
+                    resizable_panel()
+                        .size_range(px(240.)..px(4000.))
+                        .child(side),
+                )
+                .child(
+                    resizable_panel()
+                        .size(px(520.))
+                        .size_range(px(240.)..px(4000.))
+                        .child(self.terminal.clone()),
+                )
+                .into_any_element(),
+        };
+        div()
+            .id("herdr")
+            .track_focus(&self.focus)
+            .key_context("Herdr")
+            .on_action(cx.listener(Self::toggle_layer))
+            .on_action(cx.listener(Self::focus_search))
+            .on_action(cx.listener(Self::close_tab))
+            .on_action(cx.listener(Self::refresh))
+            .on_action(cx.listener(Self::toggle_diff))
+            .on_action(cx.listener(Self::new_tab))
+            .on_action(cx.listener(Self::split_right))
+            .on_action(cx.listener(Self::split_down))
+            .on_action(cx.listener(Self::close_pane))
+            .on_action(cx.listener(Self::new_space))
+            .on_action(cx.listener(Self::open_palette))
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(color::BG))
+            .text_color(rgb(color::TEXT))
+            .child(
+                div().flex_1().min_h_0().child(
+                    h_resizable("window-split")
+                        .child(
+                            resizable_panel()
+                                .size(px(280.))
+                                .size_range(px(200.)..px(520.))
+                                .child(
+                                    div()
+                                        .id("rail")
+                                        .track_focus(&self.rail_focus)
+                                        .key_context("Rail")
+                                        .on_key_down(cx.listener(Self::rail_key))
+                                        .on_mouse_down(
+                                            gpui::MouseButton::Left,
+                                            cx.listener(|this, _, window, cx| {
+                                                window.focus(&this.rail_focus, cx);
+                                            }),
+                                        )
+                                        .flex()
+                                        .flex_col()
+                                        .size_full()
+                                        .bg(rgb(color::RAIL))
+                                        .border_r_1()
+                                        .border_color(rgb(color::BORDER))
+                                        .child(self.render_layer_switch(cx))
+                                        .child(rail_body),
+                                ),
+                        )
+                        .child(
+                            resizable_panel().child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .size_full()
+                                    .min_w_0()
+                                    .child(self.render_tabs(cx))
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .child(main)
+                                            .children(self.render_label_prompt()),
+                                    ),
+                            ),
+                        ),
+                ),
+            )
+            .child(self.render_status())
+            .children(self.render_palette(cx))
+    }
+}

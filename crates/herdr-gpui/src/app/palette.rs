@@ -1,0 +1,211 @@
+//! The command palette: every action, agent and space, filtered as typed.
+
+use super::*;
+
+impl HerdrApp {
+    pub(super) fn open_palette(
+        &mut self,
+        _: &OpenPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.palette = Some(0);
+        self.palette_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn palette_matches(&self, cx: &App) -> Vec<crate::model::PaletteEntry> {
+        let entries = crate::model::palette_entries(self.model.snapshot.as_ref());
+        let query = self.palette_input.read(cx).value().to_string();
+        crate::model::palette_filter(&query, &entries)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    pub(super) fn run_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.palette.take() else {
+            return;
+        };
+        let matches = self.palette_matches(cx);
+        let Some(entry) = matches.get(index.min(matches.len().saturating_sub(1))) else {
+            cx.notify();
+            return;
+        };
+        self.terminal.update(cx, |terminal, cx| {
+            terminal.focus_handle(cx).focus(window, cx)
+        });
+        self.run_command(entry.command.clone(), window, cx);
+    }
+
+    /// Does what a palette entry names, as its key or button would.
+    pub(super) fn run_command(
+        &mut self,
+        command: crate::model::PaletteCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::model::PaletteCommand as C;
+        let focused_tab = self.model.snapshot.as_ref().and_then(|snapshot| {
+            let tab_id = snapshot.focused_tab_id.clone()?;
+            let label = snapshot
+                .tabs
+                .iter()
+                .find(|tab| tab.tab_id == tab_id)
+                .map(|tab| tab.label.clone())?;
+            Some((tab_id, label))
+        });
+        let focused_space = self.model.snapshot.as_ref().and_then(|snapshot| {
+            let workspace_id = snapshot.focused_workspace_id.clone()?;
+            let label = snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.workspace_id == workspace_id)
+                .map(|workspace| workspace.label.clone())?;
+            Some((workspace_id, label))
+        });
+        match command {
+            C::ToggleLayer => self.toggle_layer(&ToggleLayer, window, cx),
+            C::Search => self.focus_search(&FocusSearch, window, cx),
+            C::Refresh => self.refresh(&RefreshFiles, window, cx),
+            C::NewTab => self.new_tab(&NewTab, window, cx),
+            C::SplitRight => self.split_right(&SplitRight, window, cx),
+            C::SplitDown => self.split_down(&SplitDown, window, cx),
+            C::ClosePane => self.close_pane(&ClosePane, window, cx),
+            C::NewSpace => self.new_space(&NewSpace, window, cx),
+            C::ShowDiff => self.toggle_diff(&ShowDiff, window, cx),
+            C::Save => self.save(&SaveFile, window, cx),
+            C::CloseDocument => self.close_tab(&CloseTab, window, cx),
+            C::OpenInEditor => {
+                let path = match self.model.main_tab() {
+                    MainTab::Document(path) => Some(path),
+                    _ => self.model.files.selected.clone(),
+                };
+                match path {
+                    Some(path) => self.open_in_editor(&path, None, cx),
+                    None => self.model.status = "select a file to open".into(),
+                }
+            }
+            C::CopySelection => match self.terminal.read(cx).selection_params() {
+                Some(params) => {
+                    self.request(Method::PaneSelectionRead(params), Pending::CopySelection)
+                }
+                None => self.model.status = "select terminal text first".into(),
+            },
+            C::RenameTab => {
+                if let Some((tab_id, label)) = focused_tab {
+                    self.start_prompt(Prompt::RenameTab(tab_id, label), window, cx);
+                }
+            }
+            C::CloseTab => {
+                if let Some((tab_id, _)) = focused_tab {
+                    // Why one step: choosing the entry already confirms.
+                    self.close_guard.press(
+                        &format!("tab:{tab_id}"),
+                        std::time::Instant::now(),
+                        CLOSE_CONFIRM,
+                    );
+                    self.close_terminal_tab(&tab_id, cx);
+                }
+            }
+            C::RenameSpace => {
+                if let Some((workspace_id, label)) = focused_space {
+                    self.start_prompt(Prompt::RenameSpace(workspace_id, label), window, cx);
+                }
+            }
+            C::CloseSpace => {
+                if let Some((workspace_id, _)) = focused_space {
+                    self.close_space(&workspace_id, cx);
+                }
+            }
+            C::FocusSpace(workspace_id) => {
+                self.request(requests::focus_workspace(&workspace_id), Pending::Ignore)
+            }
+            C::FocusAgent(pane_id) => {
+                self.model.main = Some(MainTab::Terminals);
+                self.request(requests::focus_pane(&pane_id), Pending::Ignore);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn palette_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.palette else {
+            return;
+        };
+        let count = self.palette_matches(cx).len();
+        match event.keystroke.key.as_str() {
+            "down" => self.palette = Some((index + 1).min(count.saturating_sub(1))),
+            "up" => self.palette = Some(index.saturating_sub(1)),
+            "escape" => self.palette = None,
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// The palette over the window's top while it is open.
+    pub(super) fn render_palette(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let selected = self.palette?;
+        let matches = self.palette_matches(cx);
+        Some(
+            div()
+                .absolute()
+                .top(px(48.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(560.))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(color::PANEL))
+                        .border_1()
+                        .border_color(rgb(color::BORDER))
+                        .capture_key_down(cx.listener(Self::palette_key))
+                        .child(Input::new(&self.palette_input))
+                        .children(matches.into_iter().take(14).enumerate().map(
+                            |(index, entry)| {
+                                div()
+                                    .id(("palette", index))
+                                    .flex()
+                                    .flex_row()
+                                    .justify_between()
+                                    .gap_3()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .text_sm()
+                                    .when(index == selected, |this| this.bg(rgb(color::SELECTED)))
+                                    .hover(|this| this.bg(rgb(color::HOVER)))
+                                    .child(div().text_color(rgb(color::TEXT)).child(entry.label))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(color::MUTED))
+                                            .child(entry.hint),
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.palette = Some(index);
+                                        this.run_palette(window, cx);
+                                    }))
+                            },
+                        )),
+                ),
+        )
+    }
+}

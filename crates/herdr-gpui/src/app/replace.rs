@@ -1,0 +1,336 @@
+//! Content search and the replacement of its matches.
+
+use super::*;
+
+impl HerdrApp {
+    /// Reads every file the search matched, to show what replacing its
+    /// matches changes before anything is written.
+    pub(super) fn preview_replace(&mut self, cx: &mut Context<Self>) {
+        let paths = match self.model.search.replace_paths() {
+            Ok(paths) => paths,
+            Err(error) => {
+                self.model.status = error;
+                return;
+            }
+        };
+        let generation = self.model.search.generation;
+        self.model.replace = Some(crate::model::ReplacePlan {
+            replacement: self.replace_input.read(cx).value().to_string(),
+            waiting: paths.iter().cloned().collect(),
+            generation,
+            ..Default::default()
+        });
+        for path in paths {
+            self.request(
+                Method::FileRead(FileReadParams {
+                    path,
+                    revision: None,
+                }),
+                Pending::ReplaceRead(generation),
+            );
+        }
+    }
+
+    pub(super) fn apply_replace_read(&mut self, generation: u64, result: ResponseResult) {
+        let Some((path, Some(text), revision)) = requests::document(result) else {
+            return;
+        };
+        let Some(plan) = self
+            .model
+            .replace
+            .as_mut()
+            .filter(|plan| plan.generation == generation)
+        else {
+            return;
+        };
+        plan.waiting.remove(&path);
+        match self
+            .model
+            .search
+            .plan_file(&plan.replacement, &path, &revision, &text)
+        {
+            Ok(Some(file)) => plan.files.push(file),
+            Ok(None) => {}
+            Err(error) => plan.error = Some(error),
+        }
+    }
+
+    /// Writes the previewed replacement in one `files.replace`, which
+    /// refuses each file changed since it was read.
+    pub(super) fn apply_replace(&mut self) {
+        let Some(plan) = self.model.replace.take() else {
+            return;
+        };
+        if !plan.ready() || plan.files.is_empty() {
+            self.model.status = "nothing to replace".into();
+            return;
+        }
+        let (originals, changes) = plan
+            .files
+            .into_iter()
+            .map(|file| (file.before, file.after))
+            .unzip();
+        self.request(
+            Method::FilesReplace(FilesReplaceParams { changes }),
+            Pending::ReplaceApply { originals },
+        );
+    }
+
+    pub(super) fn undo_replace(&mut self) {
+        let changes = std::mem::take(&mut self.model.replace_undo);
+        if changes.is_empty() {
+            return;
+        }
+        self.request(
+            Method::FilesReplace(FilesReplaceParams { changes }),
+            Pending::ReplaceApply {
+                originals: Vec::new(),
+            },
+        );
+    }
+
+    pub(super) fn run_search(&mut self, cx: &mut Context<Self>) {
+        let query = self.search_input.read(cx).value().to_string();
+        let Some(root) = self.model.files.root.clone() else {
+            return;
+        };
+        if query.trim().is_empty() || current_space_off_host(&self.model) {
+            return;
+        }
+        self.model.search.generation += 1;
+        let generation = self.model.search.generation;
+        self.model.search.query = query.clone();
+        self.model.search.searching = true;
+        self.model.search.matches.clear();
+        self.model.main = Some(MainTab::Search);
+        let method = requests::search(
+            &root,
+            &query,
+            &format!("gpui-{}", std::process::id()),
+            generation,
+        );
+        self.request(method, Pending::Search(generation));
+        cx.notify();
+    }
+
+    /// The replace row above the matches, and the preview of a prepared
+    /// replacement.
+    pub(super) fn render_replace(&self, root: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .text_xs()
+                .text_color(rgb(color::MUTED))
+                .cursor_pointer()
+                .hover(|this| this.bg(rgb(color::HOVER)).text_color(rgb(color::TEXT)))
+                .child(label)
+        };
+        let shown = |path: &str| {
+            path.strip_prefix(root)
+                .unwrap_or(path)
+                .trim_start_matches('/')
+                .to_owned()
+        };
+        let plan = self
+            .model
+            .replace
+            .as_ref()
+            .filter(|plan| plan.generation == self.model.search.generation);
+        let row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .w(px(260.))
+                    .child(Input::new(&self.replace_input).small()),
+            )
+            .child(
+                button("replace-preview", "Preview").on_click(cx.listener(|this, _, _, cx| {
+                    this.preview_replace(cx);
+                    cx.notify();
+                })),
+            )
+            .when(!self.model.replace_undo.is_empty(), |this| {
+                this.child(button("replace-undo", "Undo replace").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.undo_replace();
+                        cx.notify();
+                    },
+                )))
+            });
+        let preview = plan.map(|plan| {
+            let lines: usize = plan.files.iter().map(|file| file.lines.len()).sum();
+            let summary = if let Some(error) = &plan.error {
+                error.clone()
+            } else if !plan.waiting.is_empty() {
+                format!("reading {} files…", plan.waiting.len())
+            } else {
+                format!("{} lines in {} files change", lines, plan.files.len())
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(color::BORDER))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(if plan.error.is_some() {
+                                    color::BLOCKED
+                                } else {
+                                    color::TEXT
+                                }))
+                                .child(summary),
+                        )
+                        .when(plan.ready() && !plan.files.is_empty(), |this| {
+                            this.child(button("replace-apply", "Apply").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.apply_replace();
+                                    cx.notify();
+                                },
+                            )))
+                        })
+                        .child(button("replace-cancel", "Cancel").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.model.replace = None;
+                                cx.notify();
+                            },
+                        ))),
+                )
+                .children(plan.files.iter().take(SHOWN_MATCHES).map(|file| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(color::ACCENT))
+                                .child(shown(&file.after.path)),
+                        )
+                        .children(file.lines.iter().take(3).flat_map(|(line, old, new)| {
+                            let side = |mark: &str, text: &Option<String>, tone: u32| {
+                                text.as_ref().map(|text| {
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(tone))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .child(format!("{mark}{line} {}", text.trim()))
+                                })
+                            };
+                            side("-", old, color::BLOCKED).into_iter().chain(side(
+                                "+",
+                                new,
+                                color::DONE,
+                            ))
+                        }))
+                }))
+        });
+        div().flex().flex_col().gap_1().child(row).children(preview)
+    }
+
+    pub(super) fn render_search(&self, cx: &mut Context<Self>) -> AnyElement {
+        let search = &self.model.search;
+        let root = self.model.files.root.clone().unwrap_or_default();
+        let replace = self.render_replace(&root, cx);
+        div()
+            .id("search-results")
+            .flex()
+            .flex_col()
+            .size_full()
+            .p_3()
+            .gap_1()
+            .bg(rgb(color::PANEL))
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(color::MUTED))
+                    .child(if search.searching {
+                        "searching…".to_owned()
+                    } else {
+                        format!(
+                            "{} matches{}{}",
+                            search.matches.len(),
+                            if search.truncated { " (truncated)" } else { "" },
+                            if search.matches.len() > SHOWN_MATCHES {
+                                format!(", first {SHOWN_MATCHES} shown")
+                            } else {
+                                String::new()
+                            }
+                        )
+                    }),
+            )
+            .child(replace)
+            .children(search.matches.iter().take(SHOWN_MATCHES).enumerate().map(
+                |(index, found)| {
+                    let path = found.path.clone();
+                    let editor_path = found.path.clone();
+                    let line = found.line;
+                    let shown = found
+                        .path
+                        .strip_prefix(&root)
+                        .unwrap_or(&found.path)
+                        .trim_start_matches('/')
+                        .to_owned();
+                    div()
+                        .id(("match", index))
+                        .flex()
+                        .flex_col()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|this| this.bg(rgb(color::HOVER)))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(color::ACCENT))
+                                        .child(format!("{shown}:{}", found.line)),
+                                )
+                                .child(
+                                    div()
+                                        .id(("match-editor", index))
+                                        .text_xs()
+                                        .text_color(rgb(color::MUTED))
+                                        .hover(|this| this.text_color(rgb(color::TEXT)))
+                                        .child("↗ editor")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.open_in_editor(&editor_path, Some(line), cx);
+                                        })),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(color::TEXT))
+                                .child(found.text.trim().to_owned()),
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.open_file(path.clone(), cx)),
+                        )
+                },
+            ))
+            .into_any_element()
+    }
+}

@@ -1,0 +1,934 @@
+//! The files layer, open documents and their changes.
+
+use super::*;
+
+impl HerdrApp {
+    /// Opens `path` in `$EDITOR` in the space's pane, at `line` when given,
+    /// and shows the terminals so the editor is in view.
+    pub(super) fn open_in_editor(
+        &mut self,
+        path: &str,
+        line: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let method =
+            self.model
+                .files
+                .workspace_id
+                .as_deref()
+                .and_then(|workspace| {
+                    self.model.snapshot.as_ref().and_then(|snapshot| {
+                        requests::open_in_editor(snapshot, workspace, path, line)
+                    })
+                });
+        let Some(method) = method else {
+            self.model.status = "no pane to open the editor in".into();
+            return;
+        };
+        self.model.main = Some(MainTab::Terminals);
+        self.request(method, Pending::Ignore);
+        cx.notify();
+    }
+
+    /// Creates the editor of a newly read document, or follows the disk in
+    /// an unedited one.
+    pub(super) fn sync_editor(&mut self, path: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(document) = self.model.document(path) else {
+            return;
+        };
+        let text = document.text.clone();
+        if let Some(editor) = self.editors.get(path) {
+            if editor.read(cx).value().as_ref() != text {
+                editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+            }
+            return;
+        }
+        let language = language_for(path);
+        let editor = cx.new(|cx| {
+            // Why no soft wrap: code reads by its lines, and a wrapped line
+            // would no longer match the line numbers agents and tools report.
+            let mut state = EditorState::new(window, cx)
+                .language(language)
+                .soft_wrap(false);
+            state.set_value(text, window, cx);
+            state
+        });
+        let watched = path.to_owned();
+        let subscription = cx.subscribe_in(
+            &editor,
+            window,
+            move |this, editor, event: &InputEvent, _, cx| {
+                if let InputEvent::Change = event {
+                    let value = editor.read(cx).value().to_string();
+                    if let Some(document) = this.model.document_mut(&watched) {
+                        document.text = value;
+                    }
+                    cx.notify();
+                }
+            },
+        );
+        self._subscriptions.push(subscription);
+        self.editors.insert(path.to_owned(), editor);
+    }
+
+    pub(super) fn list(&mut self, workspace: String, path: Option<String>) {
+        let Some(snapshot) = self.model.snapshot.as_ref() else {
+            return;
+        };
+        let method = requests::list_directory(snapshot, &workspace, path);
+        self.request(method, Pending::List);
+    }
+
+    pub(super) fn refresh_files(&mut self) {
+        let Some(workspace) = self.model.files.workspace_id.clone() else {
+            return;
+        };
+        let directories = self.model.files.visible_directories();
+        if directories.is_empty() {
+            self.list(workspace, None);
+            return;
+        }
+        for directory in directories {
+            self.list(workspace.clone(), Some(directory));
+        }
+    }
+
+    pub(super) fn open_file(&mut self, path: String, cx: &mut Context<Self>) {
+        self.model.files.selected = Some(path.clone());
+        if crate::model::is_image(&path) {
+            self.model.main = Some(MainTab::Document(path.clone()));
+            if !self.images.contains_key(&path) {
+                if self.supports("file.read_bytes") && !current_space_off_host(&self.model) {
+                    self.request(requests::read_bytes(&path), Pending::Bytes(path.clone()));
+                } else {
+                    self.model.status = "images of this space cannot be shown here".into();
+                }
+            }
+            if self.model.document(&path).is_none() {
+                self.model.documents.push(crate::model::Document::new(
+                    path,
+                    String::new(),
+                    String::new(),
+                ));
+            }
+            cx.notify();
+            return;
+        }
+        if self.model.open_document(&path) {
+            let (Some(snapshot), Some(workspace)) = (
+                self.model.snapshot.as_ref(),
+                self.model.files.workspace_id.clone(),
+            ) else {
+                return;
+            };
+            let method = requests::read_file(snapshot, &workspace, &path, None);
+            self.request(method, Pending::Read(Some(workspace)));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn save(&mut self, _: &SaveFile, _window: &mut Window, cx: &mut Context<Self>) {
+        let MainTab::Document(path) = self.model.main_tab() else {
+            return;
+        };
+        let Some(document) = self.model.document(&path) else {
+            return;
+        };
+        // The space the file came from, not the one shown now.
+        let Some(workspace) = document
+            .workspace_id
+            .clone()
+            .or_else(|| self.model.files.workspace_id.clone())
+        else {
+            return;
+        };
+        let Some(snapshot) = self.model.snapshot.as_ref() else {
+            return;
+        };
+        let off_host = requests::off_host_pane(snapshot, &workspace).is_some();
+        let method_name = if off_host {
+            "pane.file.write"
+        } else {
+            "files.replace"
+        };
+        if !self.supports(method_name) {
+            self.model.status = "this server cannot save files of this space".into();
+            cx.notify();
+            return;
+        }
+        let method = requests::save_file(
+            snapshot,
+            &workspace,
+            &path,
+            &document.revision,
+            &document.text,
+        );
+        let text = document.text.clone();
+        self.request(method, Pending::Save { path, text });
+        self.model.status = "saving…".into();
+        cx.notify();
+    }
+
+    /// Reads open documents, the tree and its Git state again every
+    /// `POLL_INTERVAL`, so edits made on disk by agents show by themselves.
+    pub(super) fn start_polling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(POLL_INTERVAL).await;
+            if this.update(cx, |this, cx| this.poll(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn poll(&mut self, cx: &mut Context<Self>) {
+        if self.connection.is_none() || self.model.snapshot.is_none() {
+            return;
+        }
+        if let Some(lost) = self
+            .queue
+            .expire(std::time::Instant::now(), REQUEST_TIMEOUT)
+        {
+            self.pending.remove(&lost);
+            self.pump();
+        }
+        // Why only on an idle lane: a slow off-host link would otherwise pile
+        // up rereads behind the reader's own requests.
+        if !self.queue.is_idle() {
+            return;
+        }
+        if let Some(snapshot) = self.model.snapshot.as_ref() {
+            let current = self.model.files.workspace_id.clone();
+            let methods = self
+                .model
+                .documents_to_poll()
+                .into_iter()
+                .filter(|(path, ..)| !crate::model::is_image(path))
+                .filter_map(|(path, revision, workspace)| {
+                    let workspace = workspace.or_else(|| current.clone())?;
+                    Some(requests::read_file(
+                        snapshot,
+                        &workspace,
+                        &path,
+                        Some(revision),
+                    ))
+                })
+                .collect::<Vec<_>>();
+            for method in methods {
+                self.request(method, Pending::Poll);
+            }
+        }
+        self.refresh_files();
+        self.request_git_status();
+        if let MainTab::Diff(path) = self.model.main_tab() {
+            self.request(requests::diff(&path), Pending::Diff(path));
+        }
+        cx.notify();
+    }
+
+    pub(super) fn request_git_status(&mut self) {
+        if !self.supports("files.git_status") || current_space_off_host(&self.model) {
+            return;
+        }
+        if self
+            .pending
+            .values()
+            .any(|pending| matches!(pending, Pending::GitStatus(_)))
+        {
+            return;
+        }
+        if let Some(root) = self.model.files.root.clone() {
+            if self.not_git.as_deref() == Some(root.as_str()) {
+                return;
+            }
+            self.request(
+                requests::git_status(&root),
+                Pending::GitStatus(root.clone()),
+            );
+        }
+    }
+
+    pub(super) fn show_diff(&mut self, path: String, cx: &mut Context<Self>) {
+        self.request(requests::diff(&path), Pending::Diff(path.clone()));
+        self.model.main = Some(MainTab::Diff(path));
+        cx.notify();
+    }
+
+    /// Switches the shown document between its text and its diff.
+    pub(super) fn toggle_diff(
+        &mut self,
+        _: &ShowDiff,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.model.main_tab() {
+            MainTab::Document(path) => self.show_diff(path, cx),
+            MainTab::Diff(path) => {
+                self.model.main = Some(MainTab::Document(path));
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn refresh(
+        &mut self,
+        _: &RefreshFiles,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.not_git = None;
+        self.refresh_files();
+        cx.notify();
+    }
+
+    /// The folder new files go in: the selected folder, the selected file's
+    /// folder, or the root.
+    pub(super) fn target_directory(&self) -> Option<String> {
+        let rows = self.model.files.rows();
+        if let Some(selected) = &self.model.files.selected {
+            if let Some(row) = rows.iter().find(|row| &row.path == selected) {
+                if row.directory {
+                    return Some(row.path.clone());
+                }
+                return selected
+                    .rsplit_once('/')
+                    .map(|(parent, _)| parent.to_owned());
+            }
+        }
+        self.model.files.root.clone()
+    }
+
+    pub(super) fn render_files(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(snapshot) = self.model.snapshot.as_ref() else {
+            return div().into_any_element();
+        };
+        let space = current_space(snapshot);
+        let chip = div()
+            .id("current-space")
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .mx_2()
+            .mt_2()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .bg(rgb(color::SELECTED))
+            .cursor_pointer()
+            .children(space.as_ref().map(|space| dot(space.status)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .overflow_hidden()
+                            .text_color(rgb(color::TEXT))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(
+                                space
+                                    .as_ref()
+                                    .map_or("no space".to_owned(), |space| space.label.clone()),
+                            ),
+                    )
+                    .children(space.as_ref().and_then(|space| space.detail.clone()).map(
+                        |detail| {
+                            div()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .overflow_hidden()
+                                .text_xs()
+                                .text_color(rgb(color::MUTED))
+                                .child(detail)
+                        },
+                    )),
+            )
+            .child(div().text_color(rgb(color::ACCENT)).child("▾"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.space_picker = !this.space_picker;
+                cx.notify();
+            }));
+        let picker = self.space_picker.then(|| {
+            div()
+                .flex()
+                .flex_col()
+                .mx_2()
+                .p_1()
+                .rounded_md()
+                .bg(rgb(color::PANEL))
+                .border_1()
+                .border_color(rgb(color::BORDER))
+                .children(
+                    snapshot
+                        .workspaces
+                        .iter()
+                        .enumerate()
+                        .map(|(index, workspace)| {
+                            let id = workspace.workspace_id.clone();
+                            div()
+                                .id(("pick-space", index))
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .hover(|this| this.bg(rgb(color::HOVER)))
+                                .child(dot(workspace.agent_status))
+                                .child(
+                                    div()
+                                        .text_color(rgb(color::TEXT))
+                                        .child(workspace.label.clone()),
+                                )
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.space_picker = false;
+                                    this.request(requests::focus_workspace(&id), Pending::Ignore);
+                                    cx.notify();
+                                }))
+                        }),
+                )
+        });
+        let root = self
+            .model
+            .files
+            .root
+            .clone()
+            .unwrap_or_else(|| "loading…".into());
+        let toolbar_button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .text_xs()
+                .text_color(rgb(color::MUTED))
+                .cursor_pointer()
+                .hover(|this| this.bg(rgb(color::HOVER)).text_color(rgb(color::TEXT)))
+                .child(label)
+        };
+        let host_only = !space.as_ref().is_some_and(|space| space.off_host);
+        let toolbar = div()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap_1()
+            .px_2()
+            .child(
+                toolbar_button("files-refresh", "Refresh").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.not_git = None;
+                        this.refresh_files();
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                toolbar_button("files-editor", "Editor").on_click(cx.listener(|this, _, _, cx| {
+                    let file = this.model.files.selected.clone().filter(|path| {
+                        this.model
+                            .files
+                            .rows()
+                            .iter()
+                            .any(|row| &row.path == path && !row.directory)
+                    });
+                    match file {
+                        Some(path) => this.open_in_editor(&path, None, cx),
+                        None => {
+                            this.model.status = "select a file to open".into();
+                            cx.notify();
+                        }
+                    }
+                })),
+            )
+            .when(host_only, |this| {
+                this.child(
+                    toolbar_button("files-new-file", "New file").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            if let Some(directory) = this.target_directory() {
+                                this.start_prompt(Prompt::NewFile(directory), window, cx);
+                            }
+                        },
+                    )),
+                )
+                .child(
+                    toolbar_button("files-new-folder", "New folder").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            if let Some(directory) = this.target_directory() {
+                                this.start_prompt(Prompt::NewFolder(directory), window, cx);
+                            }
+                        },
+                    )),
+                )
+                .child(
+                    toolbar_button("files-rename", "Rename").on_click(cx.listener(
+                        |this, _, window, cx| {
+                            if let Some(path) = this.model.files.selected.clone() {
+                                this.start_prompt(Prompt::Rename(path), window, cx);
+                            }
+                        },
+                    )),
+                )
+                .child(toolbar_button("files-trash", "Trash").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if let Some(path) = this.model.files.selected.take() {
+                            this.request(
+                                requests::operate(FileOperation::Trash, vec![path], None),
+                                Pending::Operate,
+                            );
+                            cx.notify();
+                        }
+                    },
+                )))
+            });
+        let prompt = self.prompt.as_ref().and_then(|prompt| {
+            let label = match prompt {
+                Prompt::NewFile(_) => "New file name",
+                Prompt::NewFolder(_) => "New folder name",
+                Prompt::Rename(_) => "Rename to",
+                Prompt::RenameTab(..) | Prompt::RenameSpace(..) => return None,
+            };
+            Some(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
+                    .child(div().text_xs().text_color(rgb(color::MUTED)).child(label))
+                    .child(Input::new(&self.prompt_input).small()),
+            )
+        });
+        let upload_choice = self
+            .upload
+            .as_ref()
+            .filter(|_| self.upload_collision.is_none())
+            .map(|upload| {
+                let choice = |id: &'static str, label: &'static str, collision| {
+                    toolbar_button(id, label).on_click(cx.listener(move |this, _, _, cx| {
+                        this.choose_upload_collision(collision);
+                        cx.notify();
+                    }))
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(color::BLOCKED))
+                            .child(format!("{} already here", upload.conflicts.join(", "))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_1()
+                            .child(choice(
+                                "upload-keep-both",
+                                "Keep both",
+                                Some(PaneUploadCollision::Rename),
+                            ))
+                            .child(choice(
+                                "upload-replace",
+                                "Replace",
+                                Some(PaneUploadCollision::Replace),
+                            ))
+                            .child(choice("upload-cancel", "Cancel", None)),
+                    )
+            });
+        let rows = self.model.files.rows();
+        let selected = self.model.files.selected.clone();
+        let tree = div()
+            .id("files-tree")
+            .flex()
+            .flex_col()
+            .flex_1()
+            .px_2()
+            .pb_2()
+            .overflow_y_scroll()
+            .children(rows.into_iter().enumerate().map(|(index, row)| {
+                let path = row.path.clone();
+                let drop_path = row.path.clone();
+                let is_selected = selected.as_deref() == Some(row.path.as_str());
+                let directory = row.directory;
+                let change = self.model.files.row_change(&row);
+                let icon = if directory {
+                    if row.expanded {
+                        "▾"
+                    } else {
+                        "▸"
+                    }
+                } else {
+                    " "
+                };
+                div()
+                    .id(("file", index))
+                    .flex()
+                    .flex_row()
+                    .gap_1()
+                    .pl(px(8. + row.depth as f32 * 14.))
+                    .pr_2()
+                    .py_px()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(rgb(if row.ignored {
+                        color::MUTED
+                    } else {
+                        color::TEXT
+                    }))
+                    .when(is_selected, |this| this.bg(rgb(color::SELECTED)))
+                    .hover(|this| this.bg(rgb(color::HOVER)))
+                    .child(div().w(px(10.)).text_color(rgb(color::MUTED)).child(icon))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .overflow_hidden()
+                            .when_some(change.map(change_color), |this, color| {
+                                this.text_color(rgb(color))
+                            })
+                            .child(row.name.clone()),
+                    )
+                    .when_some(change.filter(|_| !directory), |this, change| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(change_color(change)))
+                                .child(change_mark(change)),
+                        )
+                    })
+                    .when(directory, |this| {
+                        this.drag_over::<ExternalPaths>(|style, _, _, _| {
+                            style.bg(rgb(color::SELECTED))
+                        })
+                        .on_drop(cx.listener(
+                            move |this, paths: &ExternalPaths, _, cx| {
+                                this.start_upload(paths.paths(), drop_path.clone());
+                                cx.notify();
+                            },
+                        ))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if directory {
+                            this.model.files.selected = Some(path.clone());
+                            if let Some(listing) = this.model.files.toggle(&path) {
+                                if let Some(workspace) = this.model.files.workspace_id.clone() {
+                                    this.list(workspace, Some(listing));
+                                }
+                            }
+                            cx.notify();
+                        } else {
+                            this.open_file(path.clone(), cx);
+                        }
+                    }))
+            }));
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .gap_2()
+            .overflow_hidden()
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(color::HOVER)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                if let Some(directory) = this.target_directory() {
+                    this.start_upload(paths.paths(), directory);
+                }
+                cx.notify();
+            }))
+            .child(chip)
+            .children(picker)
+            .child(
+                div()
+                    .px_3()
+                    .text_xs()
+                    .text_color(rgb(color::MUTED))
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .overflow_hidden()
+                    .child(root),
+            )
+            .child(div().px_2().child(Input::new(&self.search_input).small()))
+            .child(toolbar)
+            .children(prompt)
+            .children(upload_choice)
+            .child(tree)
+            .into_any_element()
+    }
+
+    pub(super) fn render_document(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
+        let Some(document) = self.model.document(path) else {
+            return div()
+                .p_4()
+                .text_color(rgb(color::MUTED))
+                .child("loading…")
+                .into_any_element();
+        };
+        let markdown = language_for(path) == "markdown";
+        let image = crate::model::is_image(path);
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .text_xs()
+            .text_color(rgb(color::MUTED))
+            .border_b_1()
+            .border_color(rgb(color::BORDER))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .overflow_hidden()
+                    .child(self.shown_path(path)),
+            )
+            .when(document.conflict, |this| {
+                this.child(
+                    div()
+                        .id("reload")
+                        .text_color(rgb(color::BLOCKED))
+                        .cursor_pointer()
+                        .child("changed on disk · reload")
+                        .on_click(cx.listener({
+                            let path = path.to_owned();
+                            move |this, _, window, cx| {
+                                if let Some(document) = this.model.document_mut(&path) {
+                                    document.text = document.saved.clone();
+                                    document.conflict = false;
+                                    document.revision.clear();
+                                }
+                                let workspace = this
+                                    .model
+                                    .document(&path)
+                                    .and_then(|document| document.workspace_id.clone())
+                                    .or_else(|| this.model.files.workspace_id.clone());
+                                if let (Some(snapshot), Some(workspace)) =
+                                    (this.model.snapshot.as_ref(), workspace)
+                                {
+                                    let method =
+                                        requests::read_file(snapshot, &workspace, &path, None);
+                                    this.request(method, Pending::Read(Some(workspace)));
+                                }
+                                if let Some(editor) = this.editors.get(&path) {
+                                    let saved = this
+                                        .model
+                                        .document(&path)
+                                        .map(|d| d.saved.clone())
+                                        .unwrap_or_default();
+                                    editor.update(cx, |editor, cx| {
+                                        editor.set_value(saved, window, cx)
+                                    });
+                                }
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
+            .when(
+                self.supports("file.diff")
+                    && !image
+                    && !current_space_off_host(&self.model)
+                    && self.model.files.git.contains_key(path),
+                |this| {
+                    let path = path.to_owned();
+                    this.child(
+                        div()
+                            .id("show-diff")
+                            .cursor_pointer()
+                            .text_color(rgb(color::ACCENT))
+                            .child("diff")
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.show_diff(path.clone(), cx)),
+                            ),
+                    )
+                },
+            )
+            .when(markdown, |this| {
+                this.child(
+                    div()
+                        .id("preview-toggle")
+                        .cursor_pointer()
+                        .text_color(rgb(color::ACCENT))
+                        .child(if self.preview { "edit" } else { "preview" })
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.preview = !this.preview;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(!image, |this| {
+                this.child(if document.dirty() {
+                    "unsaved · Ctrl+S"
+                } else {
+                    "saved"
+                })
+            });
+        let body: AnyElement = if crate::model::is_image(path) {
+            match self.images.get(path) {
+                Some(image) => div()
+                    .id("image-view")
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .overflow_hidden()
+                    .child(gpui::img(image.clone()).max_w_full().max_h_full())
+                    .into_any_element(),
+                None => div()
+                    .p_4()
+                    .text_color(rgb(color::MUTED))
+                    .child("loading image…")
+                    .into_any_element(),
+            }
+        } else if markdown && self.preview {
+            div()
+                .id("markdown-preview")
+                .flex_1()
+                .p_4()
+                .overflow_y_scroll()
+                .child(gpui_component::text::TextView::markdown(
+                    "preview",
+                    document.text.clone(),
+                ))
+                .into_any_element()
+        } else if let Some(editor) = self.editors.get(path) {
+            div()
+                .flex_1()
+                .key_context("Document")
+                .on_action(cx.listener(Self::save))
+                .child(Editor::new(editor).h_full().bordered(false))
+                .into_any_element()
+        } else {
+            div().into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(color::PANEL))
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+
+    /// `path` as the reader thinks of it: relative to the space's root.
+    pub(super) fn shown_path(&self, path: &str) -> String {
+        self.model
+            .files
+            .root
+            .as_deref()
+            .and_then(|root| path.strip_prefix(root))
+            .map(|rest| rest.trim_start_matches('/').to_owned())
+            .filter(|rest| !rest.is_empty())
+            .unwrap_or_else(|| path.to_owned())
+    }
+
+    pub(super) fn render_diff(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .text_xs()
+            .text_color(rgb(color::MUTED))
+            .border_b_1()
+            .border_color(rgb(color::BORDER))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .overflow_hidden()
+                    .child(format!("{} · changes against HEAD", self.shown_path(path))),
+            )
+            .child(
+                div()
+                    .id("diff-back")
+                    .cursor_pointer()
+                    .text_color(rgb(color::ACCENT))
+                    .child("edit")
+                    .on_click(cx.listener({
+                        let path = path.to_owned();
+                        move |this, _, _, cx| {
+                            this.model.main = Some(MainTab::Document(path.clone()));
+                            cx.notify();
+                        }
+                    })),
+            );
+        let body = match self.model.diffs.get(path) {
+            None => div()
+                .p_4()
+                .text_color(rgb(color::MUTED))
+                .child("reading the diff…")
+                .into_any_element(),
+            Some(view) if view.text.is_empty() => div()
+                .p_4()
+                .text_color(rgb(color::MUTED))
+                .child("no changes against HEAD")
+                .into_any_element(),
+            Some(view) => div()
+                .id("diff-lines")
+                .flex_1()
+                .flex()
+                .flex_col()
+                .px_3()
+                .py_2()
+                .overflow_y_scroll()
+                .font(self.terminal.read(cx).font())
+                .text_sm()
+                .children(view.text.lines().map(|line| {
+                    let (fg, bg) = match crate::model::diff_line(line) {
+                        crate::model::DiffLine::Added => (color::DONE, Some(0x16261c)),
+                        crate::model::DiffLine::Removed => (color::BLOCKED, Some(0x2a1a1a)),
+                        crate::model::DiffLine::Hunk => (color::ACCENT, None),
+                        crate::model::DiffLine::Header => (color::MUTED, None),
+                        crate::model::DiffLine::Context => (color::TEXT, None),
+                    };
+                    div()
+                        .whitespace_nowrap()
+                        .text_color(rgb(fg))
+                        .when_some(bg, |this, bg| this.bg(rgb(bg)))
+                        .child(if line.is_empty() {
+                            " ".to_owned()
+                        } else {
+                            line.to_owned()
+                        })
+                }))
+                .when(view.truncated, |this| {
+                    this.child(
+                        div()
+                            .text_color(rgb(color::MUTED))
+                            .child("… the diff is longer than 1 MiB"),
+                    )
+                })
+                .into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(color::PANEL))
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+}

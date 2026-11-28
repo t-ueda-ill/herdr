@@ -1,0 +1,928 @@
+//! The window: the sidebar with its spaces and files layers, the main area
+//! with terminal tabs and documents, and the status bar. It owns the link to
+//! the server and turns what the server says into the model.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use gpui::{
+    actions, div, prelude::FluentBuilder as _, px, rgb, AnyElement, App, AppContext as _, Context,
+    Entity, ExternalPaths, FocusHandle, Focusable, Font, InteractiveElement, IntoElement,
+    KeyBinding, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window,
+};
+use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState};
+use gpui_component::resizable::{h_resizable, resizable_panel};
+use gpui_component::Sizable as _;
+use herdr::api::schema::{
+    AgentStatus, FileChange, FileOperation, FileReadParams, FilesReplaceParams,
+    LayoutSetSplitRatioParams, Method, PaneUploadCancelParams, PaneUploadCollision,
+    PaneUploadFinishParams, ResponseResult,
+};
+use herdr::protocol::{ClientMessage, ClientMouseKind, ClientPaneInputEvent, ClientSurfaceSize};
+
+use crate::connection::{request_message, Connection, Event, Target};
+use crate::input::mouse_event;
+use crate::model::{
+    blocked_elsewhere, current_space, join_path, space_rows, Layer, MainTab, Model, SpaceRow,
+};
+use crate::requests;
+use crate::terminal::{TerminalEvent, TerminalPane};
+
+mod files;
+mod layout;
+mod palette;
+mod render;
+mod replace;
+mod upload;
+
+actions!(
+    herdr,
+    [
+        SaveFile,
+        ToggleLayer,
+        FocusSearch,
+        CloseTab,
+        RefreshFiles,
+        ShowDiff,
+        NewTab,
+        SplitRight,
+        SplitDown,
+        ClosePane,
+        NewSpace,
+        OpenPalette
+    ]
+);
+
+/// Keys the window handles itself. Why ctrl+shift: plain ctrl chords
+/// belong to the applications in the terminals.
+pub fn bind_keys(cx: &mut App) {
+    // Why the layout chords only from a terminal and the rest never from a
+    // text field: a chord typed while editing must not close a pane or move
+    // the reader away from the text.
+    cx.bind_keys([
+        KeyBinding::new("ctrl-s", SaveFile, Some("Document")),
+        KeyBinding::new("ctrl-shift-e", ToggleLayer, Some("!Input")),
+        KeyBinding::new("ctrl-shift-f", FocusSearch, Some("!Input")),
+        KeyBinding::new("ctrl-shift-w", CloseTab, Some("!Input")),
+        KeyBinding::new("ctrl-shift-r", RefreshFiles, Some("!Input")),
+        KeyBinding::new("ctrl-shift-d", ShowDiff, Some("!Input")),
+        KeyBinding::new("ctrl-shift-n", NewSpace, Some("!Input")),
+        KeyBinding::new("ctrl-shift-t", NewTab, Some("Terminal")),
+        KeyBinding::new("ctrl-shift-l", SplitRight, Some("Terminal")),
+        KeyBinding::new("ctrl-shift-j", SplitDown, Some("Terminal")),
+        KeyBinding::new("ctrl-shift-x", ClosePane, Some("Terminal")),
+        // Why from anywhere: the palette is how to find every other key.
+        KeyBinding::new("ctrl-shift-p", OpenPalette, None),
+    ]);
+}
+
+mod color {
+    pub const BG: u32 = 0x11151c;
+    pub const RAIL: u32 = 0x151a22;
+    pub const PANEL: u32 = 0x19202a;
+    pub const BORDER: u32 = 0x2a3340;
+    pub const TEXT: u32 = 0xe3e8f0;
+    pub const MUTED: u32 = 0x8b96a8;
+    pub const ACCENT: u32 = 0x8aa8ff;
+    pub const SELECTED: u32 = 0x23304d;
+    pub const HOVER: u32 = 0x1d2532;
+    pub const BLOCKED: u32 = 0xff7a6b;
+    pub const WORKING: u32 = 0xf0b43c;
+    pub const DONE: u32 = 0x5fcf8e;
+    pub const IDLE: u32 = 0x6b7686;
+}
+
+fn status_color(status: AgentStatus) -> u32 {
+    match status {
+        AgentStatus::Blocked => color::BLOCKED,
+        AgentStatus::Working => color::WORKING,
+        AgentStatus::Done => color::DONE,
+        AgentStatus::Idle | AgentStatus::Unknown => color::IDLE,
+    }
+}
+
+fn dot(status: AgentStatus) -> impl IntoElement {
+    div()
+        .flex_none()
+        .size(px(8.))
+        .rounded_full()
+        .bg(rgb(status_color(status)))
+}
+
+fn change_color(change: crate::model::Change) -> u32 {
+    match change {
+        crate::model::Change::Modified => color::WORKING,
+        crate::model::Change::Added => color::DONE,
+        crate::model::Change::Deleted | crate::model::Change::Conflicted => color::BLOCKED,
+    }
+}
+
+fn change_mark(change: crate::model::Change) -> &'static str {
+    match change {
+        crate::model::Change::Modified => "M",
+        crate::model::Change::Added => "A",
+        crate::model::Change::Deleted => "D",
+        crate::model::Change::Conflicted => "!",
+    }
+}
+
+fn image_format(path: &str) -> gpui::ImageFormat {
+    match path
+        .rsplit('.')
+        .next()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => gpui::ImageFormat::Jpeg,
+        Some("gif") => gpui::ImageFormat::Gif,
+        Some("webp") => gpui::ImageFormat::Webp,
+        Some("svg") => gpui::ImageFormat::Svg,
+        Some("bmp") => gpui::ImageFormat::Bmp,
+        Some("ico") => gpui::ImageFormat::Ico,
+        _ => gpui::ImageFormat::Png,
+    }
+}
+
+/// The language the editor highlights a file as.
+fn language_for(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or_default() {
+        "rs" => "rust",
+        "toml" => "toml",
+        "json" | "jsonc" => "json",
+        "md" | "markdown" => "markdown",
+        "yaml" | "yml" => "yaml",
+        "sh" | "bash" | "zsh" => "bash",
+        "py" => "python",
+        "js" | "mjs" | "cjs" | "jsx" => "javascript",
+        "ts" | "tsx" | "mts" => "typescript",
+        "go" => "go",
+        _ => "text",
+    }
+}
+
+/// What the window does once it knows the current space's files.
+#[derive(Clone, Debug, Default)]
+pub struct Startup {
+    pub layer: Layer,
+    /// Files to open, absolute or relative to the space's root.
+    pub open: Vec<String>,
+    pub search: Option<String>,
+    /// A file whose changes against `HEAD` to show.
+    pub diff: Option<String>,
+    /// Local files and folders to send into the space's root, as a drop
+    /// would.
+    pub upload: Vec<std::path::PathBuf>,
+    /// With `search`, previews replacing its matches with this text.
+    pub replace: Option<String>,
+}
+
+/// Matches drawn at once. Why a cap: every match is a row of the window,
+/// and a broad query can return the server's limit of 10,000.
+const SHOWN_MATCHES: usize = 500;
+
+/// What a request in flight was for.
+enum Pending {
+    List,
+    /// A file read for the space it was opened from.
+    Read(Option<String>),
+    /// A background reread of an open document.
+    Poll,
+    Save {
+        path: String,
+        text: String,
+    },
+    Search(u64),
+    Operate,
+    /// Git state for the root it names.
+    GitStatus(String),
+    Diff(String),
+    Bytes(String),
+    /// A file read for the replacement following search `generation`.
+    ReplaceRead(u64),
+    /// A replacement written; `originals` undo it, empty when it was an undo.
+    ReplaceApply {
+        originals: Vec<FileChange>,
+    },
+    /// A dragged split ratio; the next one waits for it.
+    SplitRatio,
+    /// Selected text to put on the clipboard.
+    CopySelection,
+    UploadBegin(Box<crate::upload::Plan>),
+    UploadWrite,
+    UploadFinish,
+    Ignore,
+}
+
+/// How long a first Ctrl+Shift+X waits for the second that closes the pane.
+const CLOSE_CONFIRM: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long an endpoint request may go unanswered before the next one goes.
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How often open documents, the tree and its Git state are read again, so
+/// an agent's edit shows without asking.
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// An inline prompt in the files layer.
+#[derive(Clone, Debug)]
+enum Prompt {
+    NewFile(String),
+    NewFolder(String),
+    Rename(String),
+    /// A terminal tab's new name: its id and current name.
+    RenameTab(String, String),
+    /// A space's new name: its id and current name.
+    RenameSpace(String, String),
+}
+
+pub struct HerdrApp {
+    target: Target,
+    session: String,
+    model: Model,
+    connection: Option<Connection>,
+    methods: Vec<String>,
+    pending: HashMap<String, Pending>,
+    queue: requests::RequestQueue,
+    next_request: u64,
+    terminal: Entity<TerminalPane>,
+    editors: HashMap<String, Entity<EditorState>>,
+    images: HashMap<String, Arc<gpui::Image>>,
+    search_input: Entity<InputState>,
+    replace_input: Entity<InputState>,
+    palette_input: Entity<InputState>,
+    /// The palette's highlighted entry while it is open.
+    palette: Option<usize>,
+    prompt: Option<Prompt>,
+    prompt_input: Entity<InputState>,
+    space_picker: bool,
+    preview: bool,
+    close_guard: crate::model::CloseGuard,
+    /// The drop being sent, one write at a time.
+    upload: Option<crate::upload::Upload>,
+    /// How the upload publishes names already in its folder, once chosen.
+    upload_collision: Option<PaneUploadCollision>,
+    /// A root Git refused, not asked again until the files are listed anew.
+    not_git: Option<String>,
+    /// Previews a replacement once the running search answers.
+    preview_after_search: bool,
+    /// The split ratio to send once the one in flight is answered.
+    split_next: Option<(Vec<bool>, f32)>,
+    startup: Option<Startup>,
+    focus: FocusHandle,
+    rail_focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl HerdrApp {
+    pub fn new(
+        target: Target,
+        session: String,
+        font: Font,
+        font_size: Pixels,
+        startup: Startup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let terminal = cx.new(|cx| TerminalPane::new(font, font_size, cx));
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search in files"));
+        let prompt_input = cx.new(|cx| InputState::new(window, cx));
+        let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace with"));
+        let palette_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Type a command, agent or space"));
+        let mut subscriptions = vec![cx.subscribe_in(&terminal, window, Self::on_terminal)];
+        subscriptions.push(cx.subscribe_in(
+            &palette_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.run_palette(window, cx),
+                InputEvent::Change => {
+                    if this.palette.is_some() {
+                        this.palette = Some(0);
+                        cx.notify();
+                    }
+                }
+                InputEvent::Blur => {
+                    this.palette = None;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &search_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.run_search(cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &prompt_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    let value = input.read(cx).value().to_string();
+                    this.finish_prompt(value, window, cx);
+                }
+                InputEvent::Blur => {
+                    this.prompt = None;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        ));
+        let mut app = Self {
+            target,
+            session,
+            model: Model::default(),
+            connection: None,
+            methods: Vec::new(),
+            pending: HashMap::new(),
+            queue: requests::RequestQueue::default(),
+            next_request: 0,
+            terminal,
+            editors: HashMap::new(),
+            images: HashMap::new(),
+            search_input,
+            replace_input,
+            palette_input: palette_input.clone(),
+            palette: None,
+            prompt: None,
+            prompt_input,
+            space_picker: false,
+            preview: false,
+            close_guard: Default::default(),
+            upload: None,
+            upload_collision: None,
+            not_git: None,
+            preview_after_search: false,
+            split_next: None,
+            startup: None,
+            focus: cx.focus_handle(),
+            rail_focus: cx.focus_handle(),
+            _subscriptions: subscriptions,
+        };
+        app.model.layer = startup.layer;
+        app.startup = Some(startup);
+        app.model.status = format!("connecting to {}…", app.target.label());
+        app.connect(window, cx);
+        app.start_polling(window, cx);
+        app
+    }
+
+    fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (sender, receiver) = smol::channel::unbounded::<Event>();
+        let target = self.target.clone();
+        let session = self.session.clone();
+        let (cols, rows) = self.terminal.read(cx).grid().unwrap_or((100, 30));
+        let cell_px = self.terminal.read(cx).cell_px();
+        let opening = cx.background_spawn(async move {
+            Connection::open(
+                &target,
+                &session,
+                ClientSurfaceSize { cols, rows },
+                cell_px,
+                move |event| sender.send_blocking(event).is_ok(),
+            )
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            match opening.await {
+                Ok(connection) => {
+                    log::info!("connection opened");
+                    let _ = this.update(cx, |this, cx| {
+                        this.connection = Some(connection);
+                        this.model.status = format!("connected to {}", this.target.label());
+                        this.send_resize(cx);
+                        cx.notify();
+                    });
+                }
+                Err(error) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.model.status = format!("could not connect: {error}");
+                        cx.notify();
+                    });
+                    return;
+                }
+            }
+            while let Ok(event) = receiver.recv().await {
+                if this
+                    .update_in(cx, |this, window, cx| this.on_event(event, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn send(&mut self, message: ClientMessage) {
+        if let Some(connection) = self.connection.as_mut() {
+            if let Err(error) = connection.send(&message) {
+                self.model.status = format!("send failed: {error}");
+                self.connection = None;
+            }
+        }
+    }
+
+    fn request(&mut self, method: Method, pending: Pending) {
+        let Some(boot_id) = self.model.snapshot.as_ref().map(|s| s.boot_id.clone()) else {
+            return;
+        };
+        let _ = boot_id;
+        self.next_request += 1;
+        let id = format!("gpui-{}", self.next_request);
+        self.pending.insert(id.clone(), pending);
+        self.queue.push(id, method);
+        self.pump();
+    }
+
+    /// Sends the next queued request when the lane is free.
+    fn pump(&mut self) {
+        let Some(boot_id) = self.model.snapshot.as_ref().map(|s| s.boot_id.clone()) else {
+            return;
+        };
+        if let Some((id, method)) = self.queue.next(std::time::Instant::now()) {
+            self.send(request_message(&boot_id, &id, method));
+        }
+    }
+
+    fn supports(&self, method: &str) -> bool {
+        self.methods.is_empty() || self.methods.iter().any(|m| m == method)
+    }
+
+    fn send_resize(&mut self, cx: &mut Context<Self>) {
+        let terminal = self.terminal.read(cx);
+        let Some((cols, rows)) = terminal.grid() else {
+            return;
+        };
+        let (width, height) = terminal.cell_px();
+        self.send(ClientMessage::ClientShellResize {
+            cell_width_px: width,
+            cell_height_px: height,
+            surface_size: ClientSurfaceSize { cols, rows },
+            pixel_mouse: false,
+        });
+    }
+
+    fn on_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        log::debug!(
+            "event {}",
+            format!("{event:?}").chars().take(60).collect::<String>()
+        );
+        match event {
+            Event::Connected { methods } => self.methods = methods,
+            Event::Snapshot(snapshot) => {
+                if let Some(workspace) = self.model.apply_snapshot(*snapshot) {
+                    self.list(workspace, None);
+                }
+            }
+            Event::Surface(surface) => {
+                let surface = Arc::new(*surface);
+                self.model.surface = Some((*surface).clone());
+                self.terminal
+                    .update(cx, |terminal, cx| terminal.set_surface(surface, cx));
+            }
+            Event::Response { request_id, result } => {
+                self.queue.finish(&request_id);
+                if let Some(pending) = self.pending.remove(&request_id) {
+                    self.on_response(pending, *result, window, cx);
+                }
+                self.pump();
+            }
+            Event::Notice(notice) => self.model.status = notice,
+            Event::Resync(reason) => {
+                log::debug!("surface resync: {reason}");
+                self.send_resize(cx);
+            }
+            Event::Closed(reason) => {
+                self.queue.clear();
+                self.pending.clear();
+                self.upload = None;
+                self.upload_collision = None;
+                self.model.status = reason;
+                self.connection = None;
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_response(
+        &mut self,
+        pending: Pending,
+        result: Result<ResponseResult, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                // Why quiet: a folder outside Git is ordinary, and the
+                // reread every two seconds would cover every other message.
+                if let Pending::GitStatus(root) = pending {
+                    self.not_git = Some(root);
+                    return;
+                }
+                if let Pending::SplitRatio = pending {
+                    self.model.status = error;
+                    self.send_split_ratio();
+                    return;
+                }
+                if let Pending::ReplaceRead(generation) = pending {
+                    if let Some(plan) = self
+                        .model
+                        .replace
+                        .as_mut()
+                        .filter(|plan| plan.generation == generation)
+                    {
+                        plan.error = Some(error);
+                    }
+                    return;
+                }
+                if matches!(
+                    pending,
+                    Pending::UploadBegin(_) | Pending::UploadWrite | Pending::UploadFinish
+                ) {
+                    self.cancel_upload(format!("upload failed: {error}"));
+                    return;
+                }
+                if let Pending::Save { path, .. } = &pending {
+                    if let Some(document) = self.model.document_mut(path) {
+                        document.conflict = true;
+                    }
+                    self.model.status = format!("not saved: {error}");
+                } else {
+                    self.model.status = error;
+                }
+                return;
+            }
+        };
+        match pending {
+            Pending::List => {
+                if let Some((root, path, entries)) = requests::listing(result) {
+                    let first = self.model.files.root.is_none();
+                    self.model.files.apply_listing(&root, &path, entries);
+                    if first {
+                        self.request_git_status();
+                    }
+                    self.run_startup(&root, window, cx);
+                }
+            }
+            Pending::Read(workspace) => {
+                if let Some((path, Some(text), revision)) = requests::document(result) {
+                    self.model
+                        .apply_document(path.clone(), text, revision, workspace);
+                    self.sync_editor(&path, window, cx);
+                }
+            }
+            Pending::Poll => {
+                if let Some((path, Some(text), revision)) = requests::document(result) {
+                    self.model
+                        .apply_document(path.clone(), text, revision, None);
+                    self.sync_editor(&path, window, cx);
+                }
+            }
+            Pending::Save { path, text } => match requests::saved_revision(&path, result) {
+                Ok(revision) => {
+                    if let Some(document) = self.model.document_mut(&path) {
+                        document.apply_saved(text, revision);
+                    }
+                    self.model.status = format!("saved {}", self.shown_path(&path));
+                    self.request_git_status();
+                }
+                Err(error) => {
+                    if let Some(document) = self.model.document_mut(&path) {
+                        document.conflict = true;
+                    }
+                    self.model.status = format!("not saved: {error}");
+                }
+            },
+            Pending::GitStatus(_) => {
+                if let ResponseResult::FilesGitStatus { entries, .. } = result {
+                    self.model
+                        .files
+                        .apply_git(entries.into_iter().map(|entry| (entry.path, entry.code)));
+                }
+            }
+            Pending::Diff(path) => {
+                if let ResponseResult::FileDiff {
+                    diff, truncated, ..
+                } = result
+                {
+                    self.model.diffs.insert(
+                        path,
+                        crate::model::DiffView {
+                            text: diff,
+                            truncated,
+                        },
+                    );
+                }
+            }
+            Pending::Bytes(path) => {
+                if let ResponseResult::FileBytes { data, .. } = result {
+                    use base64::Engine as _;
+                    match base64::engine::general_purpose::STANDARD.decode(data) {
+                        Ok(bytes) => {
+                            let format = image_format(&path);
+                            self.images
+                                .insert(path, Arc::new(gpui::Image::from_bytes(format, bytes)));
+                        }
+                        Err(error) => self.model.status = format!("bad image data: {error}"),
+                    }
+                }
+            }
+            Pending::Search(generation) => {
+                if generation == self.model.search.generation {
+                    if let ResponseResult::FileSearch {
+                        matches, truncated, ..
+                    } = result
+                    {
+                        self.model.search.matches = matches;
+                        self.model.search.truncated = truncated;
+                        self.model.search.searching = false;
+                        if std::mem::take(&mut self.preview_after_search) {
+                            self.preview_replace(cx);
+                        }
+                    }
+                }
+            }
+            Pending::Operate => {
+                if let ResponseResult::FilesChanged { outcomes } = result {
+                    if let Some(error) = outcomes.iter().find_map(|o| o.error.clone()) {
+                        self.model.status = error;
+                    }
+                }
+                self.refresh_files();
+            }
+            Pending::UploadBegin(plan) => {
+                if let ResponseResult::PaneUploadStarted(started) = result {
+                    let upload = crate::upload::Upload::new(
+                        *plan,
+                        started.upload_id,
+                        started.destination,
+                        started.conflicts,
+                        started.chunk_bytes,
+                    );
+                    if upload.conflicts.is_empty() {
+                        self.upload_collision = Some(PaneUploadCollision::Fail);
+                    } else {
+                        self.model.status = format!(
+                            "{} already in {}",
+                            upload.conflicts.join(", "),
+                            self.shown_path(&upload.destination)
+                        );
+                    }
+                    self.upload = Some(upload);
+                    self.continue_upload();
+                }
+            }
+            Pending::UploadWrite => self.continue_upload(),
+            Pending::SplitRatio => self.send_split_ratio(),
+            Pending::CopySelection => {
+                if let ResponseResult::PaneSelection { text, .. } = result {
+                    let count = text.chars().count();
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                    self.model.status = format!("copied {count} characters");
+                }
+            }
+            Pending::ReplaceRead(generation) => self.apply_replace_read(generation, result),
+            Pending::ReplaceApply { originals } => {
+                if let ResponseResult::FilesChanged { outcomes } = result {
+                    let failed = outcomes.iter().find_map(|outcome| outcome.error.clone());
+                    let written: Vec<_> = outcomes
+                        .into_iter()
+                        .filter(|outcome| outcome.error.is_none())
+                        .map(|outcome| (outcome.path, outcome.revision))
+                        .collect();
+                    let undo = originals.is_empty();
+                    self.model.replace_undo = crate::model::undo_changes(&originals, &written);
+                    self.model.status = match failed {
+                        Some(error) => format!("replaced in {} files; {error}", written.len()),
+                        None if undo => format!("restored {} files", written.len()),
+                        None => format!("replaced in {} files", written.len()),
+                    };
+                }
+                self.run_search(cx);
+            }
+            Pending::UploadFinish => {
+                let upload = self.upload.take();
+                self.upload_collision = None;
+                if let ResponseResult::PaneUploadFinished(finished) = result {
+                    let mut status = format!(
+                        "uploaded {} to {}",
+                        finished.paths.len(),
+                        self.shown_path(&finished.destination)
+                    );
+                    if let Some(warning) = finished.warnings.first() {
+                        status.push_str(&format!(" ({warning})"));
+                    }
+                    self.model.status = status;
+                } else if let Some(upload) = upload {
+                    self.model.status = format!("uploaded to {}", upload.destination);
+                }
+                self.refresh_files();
+            }
+            Pending::Ignore => {}
+        }
+    }
+
+    /// Opens the files and runs the search the command line asked for, once
+    /// the root they are relative to is known.
+    fn run_startup(&mut self, root: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(startup) = self.startup.take() else {
+            return;
+        };
+        for path in startup.open {
+            let path = if path.starts_with('/') {
+                path
+            } else {
+                join_path(root, path.trim_start_matches("./"))
+            };
+            self.open_file(path, cx);
+        }
+        if let Some(path) = startup.diff {
+            let path = if path.starts_with('/') {
+                path
+            } else {
+                join_path(root, path.trim_start_matches("./"))
+            };
+            self.open_file(path.clone(), cx);
+            self.show_diff(path, cx);
+        }
+        if !startup.upload.is_empty() {
+            self.start_upload(&startup.upload, root.to_owned());
+        }
+        if let Some(query) = startup.search {
+            self.search_input
+                .update(cx, |input, cx| input.set_value(query, window, cx));
+            if let Some(replacement) = startup.replace {
+                self.replace_input
+                    .update(cx, |input, cx| input.set_value(replacement, window, cx));
+                self.preview_after_search = true;
+            }
+            self.run_search(cx);
+        }
+    }
+
+    /// Arrow keys and Enter on the sidebar, so it works without a mouse.
+    fn rail_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        match self.model.layer {
+            Layer::Files => match key {
+                "down" => self.model.files.step(1),
+                "up" => self.model.files.step(-1),
+                "left" => self.model.files.collapse_or_parent(),
+                "right" | "enter" => {
+                    let Some(row) = self.model.files.selected_row() else {
+                        return;
+                    };
+                    if row.directory {
+                        if key == "right" && row.expanded {
+                            self.model.files.step(1);
+                        } else if let Some(listing) = self.model.files.toggle(&row.path) {
+                            if let Some(workspace) = self.model.files.workspace_id.clone() {
+                                self.list(workspace, Some(listing));
+                            }
+                        }
+                    } else if key == "enter" {
+                        self.open_file(row.path, cx);
+                        if let Some(editor) = self
+                            .editors
+                            .get(&self.model.files.selected.clone().unwrap_or_default())
+                        {
+                            editor.update(cx, |editor, cx| editor.focus(window, cx));
+                        }
+                    }
+                }
+                _ => return,
+            },
+            Layer::Spaces => {
+                let Some(snapshot) = self.model.snapshot.as_ref() else {
+                    return;
+                };
+                let rows = space_rows(snapshot);
+                let spaces = rows
+                    .iter()
+                    .filter_map(|row| match row {
+                        SpaceRow::Space { workspace_id, .. } => Some(workspace_id.clone()),
+                        SpaceRow::Agent { .. } | SpaceRow::View { .. } => None,
+                    })
+                    .collect::<Vec<_>>();
+                let current = snapshot
+                    .focused_workspace_id
+                    .as_ref()
+                    .and_then(|id| spaces.iter().position(|space| space == id))
+                    .unwrap_or(0);
+                let next = match key {
+                    "down" => (current + 1).min(spaces.len().saturating_sub(1)),
+                    "up" => current.saturating_sub(1),
+                    "enter" | "right" => {
+                        self.model.layer = Layer::Files;
+                        cx.notify();
+                        return;
+                    }
+                    _ => return,
+                };
+                if let Some(workspace) = spaces.get(next).filter(|_| next != current) {
+                    self.request(requests::focus_workspace(workspace), Pending::Ignore);
+                }
+            }
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn start_prompt(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
+        let initial = match &prompt {
+            Prompt::Rename(path) => path.rsplit('/').next().unwrap_or_default().to_owned(),
+            Prompt::RenameTab(_, label) | Prompt::RenameSpace(_, label) => label.clone(),
+            _ => String::new(),
+        };
+        self.prompt = Some(prompt);
+        self.prompt_input.update(cx, |input, cx| {
+            input.set_value(initial, window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn finish_prompt(&mut self, value: String, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = self.prompt.take() else {
+            return;
+        };
+        let name = value.trim();
+        if name.is_empty() {
+            cx.notify();
+            return;
+        }
+        // Why labels may hold a slash: they name tabs and spaces, not files.
+        match &prompt {
+            Prompt::RenameTab(tab_id, _) => {
+                if let Some(method) = requests::rename_tab(tab_id, name) {
+                    self.request(method, Pending::Ignore);
+                }
+                cx.notify();
+                return;
+            }
+            Prompt::RenameSpace(workspace_id, _) => {
+                if let Some(method) = requests::rename_space(workspace_id, name) {
+                    self.request(method, Pending::Ignore);
+                }
+                cx.notify();
+                return;
+            }
+            _ if name.contains('/') => {
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+        let method = match prompt {
+            Prompt::RenameTab(..) | Prompt::RenameSpace(..) => return,
+            Prompt::NewFile(directory) => requests::operate(
+                FileOperation::CreateFile,
+                vec![join_path(&directory, name)],
+                None,
+            ),
+            Prompt::NewFolder(directory) => requests::operate(
+                FileOperation::CreateDirectory,
+                vec![join_path(&directory, name)],
+                None,
+            ),
+            Prompt::Rename(path) => {
+                let parent = path.rsplit_once('/').map_or("/", |(parent, _)| parent);
+                let parent = if parent.is_empty() { "/" } else { parent };
+                requests::operate(
+                    FileOperation::Move,
+                    vec![path.clone()],
+                    Some(join_path(parent, name)),
+                )
+            }
+        };
+        self.request(method, Pending::Operate);
+        cx.notify();
+    }
+}
+
+fn current_space_off_host(model: &Model) -> bool {
+    model
+        .snapshot
+        .as_ref()
+        .and_then(current_space)
+        .is_some_and(|space| space.off_host)
+}
+
+impl Focusable for HerdrApp {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+// --- rendering --------------------------------------------------------------
