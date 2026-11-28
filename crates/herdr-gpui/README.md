@@ -106,12 +106,22 @@ resource compiler point at Zig: `CC_x86_64_pc_windows_msvc` running
 `zig cc -target x86_64-windows-msvc` (with `ZIG_LIBC` set to the SDK's
 `libc.txt` and cc's own `--target=` dropped), `AR_x86_64_pc_windows_msvc`
 running `zig lib`, and an `llvm-rc` on `PATH` running `zig rc` without the
-`/no-preprocess` flag. That checks the code; it does not link or run.
+`/no-preprocess` flag, with `CFLAGS_x86_64_pc_windows_msvc=-fno-sanitize=undefined`
+because Zig's debug C builds call the UBSan runtime. Linking also works:
+set `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld` and pass the SDK's
+`crt/lib/x86_64`, `sdk/lib/um/x86_64` and `sdk/lib/ucrt/x86_64` with
+`-Lnative` in `CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS`. Build with
+`--release`: a debug build asks Direct3D for its debug layer, which a
+Windows without the Graphics Tools feature refuses. The release build needs
+GPUI's shaders compiled by the Windows SDK's `fxc.exe` into
+`shaders_bytes.rs` in the `gpui-pre-windows` build directory, which its
+build script does only on a Windows host; from WSL, `fxc.exe` runs through
+interop.
 
 ## Not yet
 
-- A Windows build has been type-checked from Linux only; it has not been
-  built, run, or tried with an IME on Windows.
+- The Windows build has been cross-built from WSL and run on Windows against
+  the WSL server; typing through a Japanese IME there has not been tried.
 - Search, replace, Git state, images and file operations in ssh and
   container spaces, which the TUI does not offer there either (uploads and
   saves work there).
