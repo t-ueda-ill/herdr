@@ -6521,6 +6521,23 @@ mod sidebar {
     }
 
     #[test]
+    fn a_narrow_space_row_drops_the_branch_before_cutting_the_name() {
+        let mut state = shown();
+        let mut snapshot = state.snapshot.as_deref().expect("snapshot").clone();
+        snapshot.workspaces[0].label = "a-long-space-name".into();
+        snapshot.workspaces[0].branch = Some("feature/very-long-branch".into());
+        state.set_snapshot(Box::new(snapshot));
+        state.sidebar_width = 24;
+        let rows = rows(&mut state);
+        assert!(
+            rows[1].contains("a-long-space-name"),
+            "space row: {}",
+            rows[1]
+        );
+        assert!(!rows[1].contains("feature"), "space row: {}", rows[1]);
+    }
+
+    #[test]
     fn an_off_host_space_row_names_its_location() {
         let mut state = shown();
         let mut snapshot = state.snapshot.as_deref().expect("snapshot").clone();

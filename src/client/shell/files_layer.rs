@@ -213,6 +213,29 @@ fn render_current_space_row(
         row.width.saturating_sub(1 + marker_width),
         1,
     );
+    // Why the branch goes first: the name says which space this is, and a
+    // row cut in both reads as neither.
+    let texts = tokens
+        .iter()
+        .filter_map(|token| match &token.kind {
+            crate::ui::ResolvedTokenKind::Workspace(text)
+            | crate::ui::ResolvedTokenKind::Branch(text) => Some(display_width(text)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let icon = if tokens
+        .iter()
+        .any(|token| matches!(token.kind, crate::ui::ResolvedTokenKind::StateIcon))
+    {
+        2
+    } else {
+        0
+    };
+    let separators = 3 * texts.len().saturating_sub(1) as u16;
+    let needed = icon + texts.iter().sum::<u16>() + separators;
+    if needed > text_area.width {
+        tokens.retain(|token| !matches!(token.kind, crate::ui::ResolvedTokenKind::Branch(_)));
+    }
     let status = workspace.agent_status;
     let spans = crate::ui::resolved_token_spans(
         &tokens,
