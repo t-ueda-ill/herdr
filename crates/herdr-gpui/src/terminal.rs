@@ -104,6 +104,14 @@ impl TerminalPane {
         cx.notify();
     }
 
+    /// What copying the current selection reads, if text is selected.
+    pub fn selection_params(&self) -> Option<PaneSelectionReadParams> {
+        self.selection
+            .as_ref()
+            .filter(|selection| !selection.is_empty())
+            .map(Selection::read_params)
+    }
+
     pub fn font(&self) -> Font {
         self.font.clone()
     }

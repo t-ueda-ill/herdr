@@ -46,6 +46,7 @@ that supports endpoint generation 1. `--herdr <program>` (or
 
 | Key | Action |
 | --- | --- |
+| `Ctrl+Shift+P` | Command palette: every action below, every agent most urgent first, and every space |
 | `Ctrl+Shift+E` | Switch between Spaces and Files |
 | `Ctrl+Shift+F` | Search the files of the current space |
 | `Ctrl+S` | Save the shown document |
@@ -65,6 +66,10 @@ that supports endpoint generation 1. `--herdr <program>` (or
 others work anywhere outside a text field, so typing in the search or a
 document never triggers them.
 
+`Editor` in the files toolbar opens the selected file in `$EDITOR` over the
+space's terminal, on the host or in its ssh host or container, and
+`↗ editor` beside a match opens it at that line.
+
 Dragging in a terminal selects its text, unless the program there takes
 the mouse; hold `Shift` to select over such a program. Drag the line between
 two panes to resize them. Double-click a terminal tab to rename it; the `×`
@@ -75,8 +80,9 @@ second click, since closing ends its terminals.
 While the server shows the agent view, the Spaces layer lists its agents in
 the view's order under the view's name instead of grouping them by space.
 
-Typing in the terminal goes through the window's input method, so IME
-composition is shown at the cursor and committed text is sent to the pane.
+Typing in the terminal goes through the window's input method handler, so
+an IME's composition is drawn at the cursor and its committed text is sent
+to the pane; this has not yet been tried with a real IME.
 
 Files of an ssh or container space are listed, read and saved through that
 pane (`pane.file.write`, which also refuses a file changed since it was
@@ -121,7 +127,15 @@ interop.
 ## Not yet
 
 - The Windows build has been cross-built from WSL and run on Windows against
-  the WSL server; typing through a Japanese IME there has not been tried.
+  the WSL server; typing through a Japanese IME there, dropping from
+  Explorer, and selecting or dragging splits with a real mouse have not been
+  tried.
+- One server at a time: the TUI's grouping of spaces by machine, and its
+  Navigator across machines, have no counterpart; the palette lists the
+  agents of the one server.
+- The TUI's help, goto results, worktree, previews, assist, open picker and
+  settings overlays, the files details band, notifications and the bell,
+  images drawn inside terminals, and the tab bar's right-hand status.
 - Search, replace, Git state, images and file operations in ssh and
   container spaces, which the TUI does not offer there either (uploads and
   saves work there).

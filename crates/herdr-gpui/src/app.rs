@@ -42,7 +42,8 @@ actions!(
         SplitRight,
         SplitDown,
         ClosePane,
-        NewSpace
+        NewSpace,
+        OpenPalette
     ]
 );
 
@@ -64,6 +65,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-l", SplitRight, Some("Terminal")),
         KeyBinding::new("ctrl-shift-j", SplitDown, Some("Terminal")),
         KeyBinding::new("ctrl-shift-x", ClosePane, Some("Terminal")),
+        // Why from anywhere: the palette is how to find every other key.
+        KeyBinding::new("ctrl-shift-p", OpenPalette, None),
     ]);
 }
 
@@ -240,6 +243,9 @@ pub struct HerdrApp {
     images: HashMap<String, Arc<gpui::Image>>,
     search_input: Entity<InputState>,
     replace_input: Entity<InputState>,
+    palette_input: Entity<InputState>,
+    /// The palette's highlighted entry while it is open.
+    palette: Option<usize>,
     prompt: Option<Prompt>,
     prompt_input: Entity<InputState>,
     space_picker: bool,
@@ -275,7 +281,27 @@ impl HerdrApp {
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search in files"));
         let prompt_input = cx.new(|cx| InputState::new(window, cx));
         let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace with"));
+        let palette_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Type a command, agent or space"));
         let mut subscriptions = vec![cx.subscribe_in(&terminal, window, Self::on_terminal)];
+        subscriptions.push(cx.subscribe_in(
+            &palette_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.run_palette(window, cx),
+                InputEvent::Change => {
+                    if this.palette.is_some() {
+                        this.palette = Some(0);
+                        cx.notify();
+                    }
+                }
+                InputEvent::Blur => {
+                    this.palette = None;
+                    cx.notify();
+                }
+                _ => {}
+            },
+        ));
         subscriptions.push(cx.subscribe_in(
             &search_input,
             window,
@@ -314,6 +340,8 @@ impl HerdrApp {
             images: HashMap::new(),
             search_input,
             replace_input,
+            palette_input: palette_input.clone(),
+            palette: None,
             prompt: None,
             prompt_input,
             space_picker: false,
@@ -691,6 +719,224 @@ impl HerdrApp {
             }
             Pending::Ignore => {}
         }
+    }
+
+    fn open_palette(&mut self, _: &OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = Some(0);
+        self.palette_input.update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    fn palette_matches(&self, cx: &App) -> Vec<crate::model::PaletteEntry> {
+        let entries = crate::model::palette_entries(self.model.snapshot.as_ref());
+        let query = self.palette_input.read(cx).value().to_string();
+        crate::model::palette_filter(&query, &entries)
+            .into_iter()
+            .cloned()
+            .collect()
+    }
+
+    fn run_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.palette.take() else {
+            return;
+        };
+        let matches = self.palette_matches(cx);
+        let Some(entry) = matches.get(index.min(matches.len().saturating_sub(1))) else {
+            cx.notify();
+            return;
+        };
+        self.terminal.update(cx, |terminal, cx| {
+            terminal.focus_handle(cx).focus(window, cx)
+        });
+        self.run_command(entry.command.clone(), window, cx);
+    }
+
+    /// Does what a palette entry names, as its key or button would.
+    fn run_command(
+        &mut self,
+        command: crate::model::PaletteCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::model::PaletteCommand as C;
+        let focused_tab = self.model.snapshot.as_ref().and_then(|snapshot| {
+            let tab_id = snapshot.focused_tab_id.clone()?;
+            let label = snapshot
+                .tabs
+                .iter()
+                .find(|tab| tab.tab_id == tab_id)
+                .map(|tab| tab.label.clone())?;
+            Some((tab_id, label))
+        });
+        let focused_space = self.model.snapshot.as_ref().and_then(|snapshot| {
+            let workspace_id = snapshot.focused_workspace_id.clone()?;
+            let label = snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.workspace_id == workspace_id)
+                .map(|workspace| workspace.label.clone())?;
+            Some((workspace_id, label))
+        });
+        match command {
+            C::ToggleLayer => self.toggle_layer(&ToggleLayer, window, cx),
+            C::Search => self.focus_search(&FocusSearch, window, cx),
+            C::Refresh => self.refresh(&RefreshFiles, window, cx),
+            C::NewTab => self.new_tab(&NewTab, window, cx),
+            C::SplitRight => self.split_right(&SplitRight, window, cx),
+            C::SplitDown => self.split_down(&SplitDown, window, cx),
+            C::ClosePane => self.close_pane(&ClosePane, window, cx),
+            C::NewSpace => self.new_space(&NewSpace, window, cx),
+            C::ShowDiff => self.toggle_diff(&ShowDiff, window, cx),
+            C::Save => self.save(&SaveFile, window, cx),
+            C::CloseDocument => self.close_tab(&CloseTab, window, cx),
+            C::OpenInEditor => {
+                let path = match self.model.main_tab() {
+                    MainTab::Document(path) => Some(path),
+                    _ => self.model.files.selected.clone(),
+                };
+                match path {
+                    Some(path) => self.open_in_editor(&path, None, cx),
+                    None => self.model.status = "select a file to open".into(),
+                }
+            }
+            C::CopySelection => match self.terminal.read(cx).selection_params() {
+                Some(params) => {
+                    self.request(Method::PaneSelectionRead(params), Pending::CopySelection)
+                }
+                None => self.model.status = "select terminal text first".into(),
+            },
+            C::RenameTab => {
+                if let Some((tab_id, label)) = focused_tab {
+                    self.start_prompt(Prompt::RenameTab(tab_id, label), window, cx);
+                }
+            }
+            C::CloseTab => {
+                if let Some((tab_id, _)) = focused_tab {
+                    // Why one step: choosing the entry already confirms.
+                    self.close_guard.press(
+                        &format!("tab:{tab_id}"),
+                        std::time::Instant::now(),
+                        CLOSE_CONFIRM,
+                    );
+                    self.close_terminal_tab(&tab_id, cx);
+                }
+            }
+            C::RenameSpace => {
+                if let Some((workspace_id, label)) = focused_space {
+                    self.start_prompt(Prompt::RenameSpace(workspace_id, label), window, cx);
+                }
+            }
+            C::CloseSpace => {
+                if let Some((workspace_id, _)) = focused_space {
+                    self.close_space(&workspace_id, cx);
+                }
+            }
+            C::FocusSpace(workspace_id) => {
+                self.request(requests::focus_workspace(&workspace_id), Pending::Ignore)
+            }
+            C::FocusAgent(pane_id) => {
+                self.model.main = Some(MainTab::Terminals);
+                self.request(requests::focus_pane(&pane_id), Pending::Ignore);
+            }
+        }
+        cx.notify();
+    }
+
+    fn palette_key(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.palette else {
+            return;
+        };
+        let count = self.palette_matches(cx).len();
+        match event.keystroke.key.as_str() {
+            "down" => self.palette = Some((index + 1).min(count.saturating_sub(1))),
+            "up" => self.palette = Some(index.saturating_sub(1)),
+            "escape" => self.palette = None,
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// The palette over the window's top while it is open.
+    fn render_palette(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let selected = self.palette?;
+        let matches = self.palette_matches(cx);
+        Some(
+            div()
+                .absolute()
+                .top(px(48.))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w(px(560.))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .rounded_md()
+                        .bg(rgb(color::PANEL))
+                        .border_1()
+                        .border_color(rgb(color::BORDER))
+                        .capture_key_down(cx.listener(Self::palette_key))
+                        .child(Input::new(&self.palette_input))
+                        .children(matches.into_iter().take(14).enumerate().map(
+                            |(index, entry)| {
+                                div()
+                                    .id(("palette", index))
+                                    .flex()
+                                    .flex_row()
+                                    .justify_between()
+                                    .gap_3()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_sm()
+                                    .cursor_pointer()
+                                    .text_sm()
+                                    .when(index == selected, |this| this.bg(rgb(color::SELECTED)))
+                                    .hover(|this| this.bg(rgb(color::HOVER)))
+                                    .child(div().text_color(rgb(color::TEXT)).child(entry.label))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(color::MUTED))
+                                            .child(entry.hint),
+                                    )
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.palette = Some(index);
+                                        this.run_palette(window, cx);
+                                    }))
+                            },
+                        )),
+                ),
+        )
+    }
+
+    /// Opens `path` in `$EDITOR` in the space's pane, at `line` when given,
+    /// and shows the terminals so the editor is in view.
+    fn open_in_editor(&mut self, path: &str, line: Option<usize>, cx: &mut Context<Self>) {
+        let method =
+            self.model
+                .files
+                .workspace_id
+                .as_deref()
+                .and_then(|workspace| {
+                    self.model.snapshot.as_ref().and_then(|snapshot| {
+                        requests::open_in_editor(snapshot, workspace, path, line)
+                    })
+                });
+        let Some(method) = method else {
+            self.model.status = "no pane to open the editor in".into();
+            return;
+        };
+        self.model.main = Some(MainTab::Terminals);
+        self.request(method, Pending::Ignore);
+        cx.notify();
     }
 
     /// Reads every file the search matched, to show what replacing its
@@ -1982,6 +2228,24 @@ impl HerdrApp {
                     },
                 )),
             )
+            .child(
+                toolbar_button("files-editor", "Editor").on_click(cx.listener(|this, _, _, cx| {
+                    let file = this.model.files.selected.clone().filter(|path| {
+                        this.model
+                            .files
+                            .rows()
+                            .iter()
+                            .any(|row| &row.path == path && !row.directory)
+                    });
+                    match file {
+                        Some(path) => this.open_in_editor(&path, None, cx),
+                        None => {
+                            this.model.status = "select a file to open".into();
+                            cx.notify();
+                        }
+                    }
+                })),
+            )
             .when(host_only, |this| {
                 this.child(
                     toolbar_button("files-new-file", "New file").on_click(cx.listener(
@@ -2833,6 +3097,8 @@ impl HerdrApp {
             .children(search.matches.iter().take(SHOWN_MATCHES).enumerate().map(
                 |(index, found)| {
                     let path = found.path.clone();
+                    let editor_path = found.path.clone();
+                    let line = found.line;
                     let shown = found
                         .path
                         .strip_prefix(&root)
@@ -2850,9 +3116,27 @@ impl HerdrApp {
                         .hover(|this| this.bg(rgb(color::HOVER)))
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(rgb(color::ACCENT))
-                                .child(format!("{shown}:{}", found.line)),
+                                .flex()
+                                .flex_row()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(color::ACCENT))
+                                        .child(format!("{shown}:{}", found.line)),
+                                )
+                                .child(
+                                    div()
+                                        .id(("match-editor", index))
+                                        .text_xs()
+                                        .text_color(rgb(color::MUTED))
+                                        .hover(|this| this.text_color(rgb(color::TEXT)))
+                                        .child("↗ editor")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.open_in_editor(&editor_path, Some(line), cx);
+                                        })),
+                                ),
                         )
                         .child(
                             div()
@@ -2901,7 +3185,7 @@ impl HerdrApp {
                     .overflow_hidden()
                     .child(self.model.status.clone()),
             )
-            .child("Ctrl+Shift+E files · Ctrl+Shift+F search · Ctrl+Shift+D diff · Ctrl+S save")
+            .child("Ctrl+Shift+P commands · Ctrl+Shift+E files · Ctrl+Shift+F search · Ctrl+S save")
     }
 }
 
@@ -2952,6 +3236,8 @@ impl Render for HerdrApp {
             .on_action(cx.listener(Self::split_down))
             .on_action(cx.listener(Self::close_pane))
             .on_action(cx.listener(Self::new_space))
+            .on_action(cx.listener(Self::open_palette))
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -3007,5 +3293,6 @@ impl Render for HerdrApp {
                 ),
             )
             .child(self.render_status())
+            .children(self.render_palette(cx))
     }
 }

@@ -547,6 +547,175 @@ pub struct Search {
     pub generation: u64,
 }
 
+/// What a command palette entry does when chosen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaletteCommand {
+    ToggleLayer,
+    Search,
+    Refresh,
+    NewTab,
+    SplitRight,
+    SplitDown,
+    ClosePane,
+    NewSpace,
+    ShowDiff,
+    Save,
+    CloseDocument,
+    OpenInEditor,
+    CopySelection,
+    RenameTab,
+    RenameSpace,
+    CloseTab,
+    CloseSpace,
+    FocusSpace(String),
+    FocusAgent(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaletteEntry {
+    pub label: String,
+    /// The key, or where the agent or space is.
+    pub hint: String,
+    pub command: PaletteCommand,
+}
+
+fn action(label: &str, hint: &str, command: PaletteCommand) -> PaletteEntry {
+    PaletteEntry {
+        label: label.to_owned(),
+        hint: hint.to_owned(),
+        command,
+    }
+}
+
+/// Every palette entry: the window's actions with their keys, then the
+/// agents of every space most urgent first, then the spaces. Why agents
+/// across spaces here: it is the one list that ranks them all together.
+pub fn palette_entries(snapshot: Option<&ClientShellSnapshot>) -> Vec<PaletteEntry> {
+    use PaletteCommand::*;
+    let mut entries = vec![
+        action(
+            "Switch between Spaces and Files",
+            "Ctrl+Shift+E",
+            ToggleLayer,
+        ),
+        action("Search the files of this space", "Ctrl+Shift+F", Search),
+        action("Save the shown document", "Ctrl+S", Save),
+        action(
+            "Close the shown document or search",
+            "Ctrl+Shift+W",
+            CloseDocument,
+        ),
+        action(
+            "Show the document's changes against HEAD",
+            "Ctrl+Shift+D",
+            ShowDiff,
+        ),
+        action("List the files again", "Ctrl+Shift+R", Refresh),
+        action(
+            "Open the selected file in the terminal's editor",
+            "",
+            OpenInEditor,
+        ),
+        action("New terminal tab", "Ctrl+Shift+T", NewTab),
+        action("Split the focused pane right", "Ctrl+Shift+L", SplitRight),
+        action("Split the focused pane down", "Ctrl+Shift+J", SplitDown),
+        action("Close the focused pane", "Ctrl+Shift+X twice", ClosePane),
+        action(
+            "Copy the selected terminal text",
+            "Ctrl+Shift+C",
+            CopySelection,
+        ),
+        action("Rename the shown tab", "double-click the tab", RenameTab),
+        action("Close the shown tab", "× on the tab", CloseTab),
+        action("New space", "Ctrl+Shift+N", NewSpace),
+        action("Rename this space", "✎ on the space", RenameSpace),
+        action("Close this space", "× on the space", CloseSpace),
+    ];
+    let Some(snapshot) = snapshot else {
+        return entries;
+    };
+    let space_label = |workspace_id: &str| {
+        snapshot
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.workspace_id == workspace_id)
+            .map(|workspace| workspace.label.clone())
+            .unwrap_or_default()
+    };
+    let mut agents = snapshot.agents.iter().collect::<Vec<_>>();
+    agents.sort_by_key(|agent| {
+        (
+            std::cmp::Reverse(status_rank(agent.agent_status)),
+            std::cmp::Reverse(agent.state_change_seq),
+        )
+    });
+    entries.extend(agents.into_iter().map(|agent| {
+        PaletteEntry {
+            label: format!("Agent {}", agent_label(agent)),
+            hint: format!(
+                "{:?} · {}",
+                agent.agent_status,
+                space_label(&agent.workspace_id)
+            )
+            .to_lowercase(),
+            command: FocusAgent(agent.pane_id.clone()),
+        }
+    }));
+    entries.extend(snapshot.workspaces.iter().map(|workspace| PaletteEntry {
+        label: format!("Space {}", workspace.label),
+        hint: workspace.branch.clone().unwrap_or_default(),
+        command: FocusSpace(workspace.workspace_id.clone()),
+    }));
+    entries
+}
+
+/// How well `query` matches `text`, ignoring case: its characters must
+/// appear in order. A match at the start ranks first, then every typed word
+/// starting a word of the text, then a match at a word's start, then any
+/// other; `None` when they do not all appear.
+fn palette_score(query: &str, text: &str) -> Option<u8> {
+    let text = text.to_lowercase();
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Some(0);
+    }
+    if text.starts_with(&query) {
+        return Some(4);
+    }
+    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).collect();
+    if query
+        .split_whitespace()
+        .all(|typed| words.iter().any(|word| word.starts_with(typed)))
+    {
+        return Some(3);
+    }
+    if text
+        .match_indices(&query)
+        .any(|(at, _)| text[..at].ends_with(|c: char| !c.is_alphanumeric()))
+    {
+        return Some(2);
+    }
+    let mut chars = text.chars();
+    query
+        .chars()
+        .all(|wanted| chars.any(|c| c == wanted))
+        .then_some(1)
+}
+
+/// The entries matching `query`, best first, keeping their order within a
+/// rank.
+pub fn palette_filter<'a>(query: &str, entries: &'a [PaletteEntry]) -> Vec<&'a PaletteEntry> {
+    let mut ranked = entries
+        .iter()
+        .filter_map(|entry| {
+            let text = format!("{} {}", entry.label, entry.hint);
+            palette_score(query, &text).map(|score| (score, entry))
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    ranked.into_iter().map(|(_, entry)| entry).collect()
+}
+
 /// Closing that ends processes waits for a second press on the same thing
 /// within a short time, so one stray click or chord never ends them.
 #[derive(Clone, Debug, Default)]
@@ -954,6 +1123,55 @@ mod tests {
             matches,
             ..Search::default()
         }
+    }
+
+    #[test]
+    fn the_palette_ranks_agents_across_spaces_after_the_actions() {
+        let entries = palette_entries(Some(&snapshot()));
+        let agents = entries
+            .iter()
+            .filter_map(|entry| match &entry.command {
+                PaletteCommand::FocusAgent(pane) => Some(pane.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(agents, ["p3", "p2", "p1"], "blocked first, newest first");
+        assert!(entries
+            .iter()
+            .any(|entry| entry.command == PaletteCommand::FocusSpace("b".into())));
+        assert!(matches!(entries[0].command, PaletteCommand::ToggleLayer));
+    }
+
+    #[test]
+    fn the_palette_matches_in_order_and_ranks_starts_first() {
+        let entries = vec![
+            action(
+                "Split the focused pane down",
+                "Ctrl+Shift+J",
+                PaletteCommand::SplitDown,
+            ),
+            action(
+                "Space split-work",
+                "",
+                PaletteCommand::FocusSpace("w".into()),
+            ),
+            action("New space", "", PaletteCommand::NewSpace),
+        ];
+        let labels = |query: &str| {
+            palette_filter(query, &entries)
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels("split"),
+            ["Split the focused pane down", "Space split-work"]
+        );
+        assert_eq!(labels("nsp"), ["New space"]);
+        assert_eq!(labels("split d")[0], "Split the focused pane down");
+        assert_eq!(labels("SPACE"), ["Space split-work", "New space"]);
+        assert_eq!(labels("").len(), 3);
+        assert!(labels("zzz").is_empty());
     }
 
     #[test]

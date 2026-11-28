@@ -11,9 +11,10 @@ use herdr::api::schema::{
 };
 use herdr::protocol::{ClientShellSnapshot, PaneSurfacePane};
 
-/// The pane whose environment holds a space's files when that is not the
-/// server's host: the focused pane of the space's active tab.
-pub fn off_host_pane(snapshot: &ClientShellSnapshot, workspace_id: &str) -> Option<String> {
+fn active_pane<'a>(
+    snapshot: &'a ClientShellSnapshot,
+    workspace_id: &str,
+) -> Option<&'a herdr::protocol::ClientShellPane> {
     let workspace = snapshot
         .workspaces
         .iter()
@@ -23,6 +24,17 @@ pub fn off_host_pane(snapshot: &ClientShellSnapshot, workspace_id: &str) -> Opti
         .iter()
         .filter(|pane| pane.workspace_id == workspace_id && pane.tab_id == workspace.active_tab_id)
         .max_by_key(|pane| pane.focused)
+}
+
+/// The pane a space acts through: the focused pane of its active tab.
+pub fn space_pane(snapshot: &ClientShellSnapshot, workspace_id: &str) -> Option<String> {
+    active_pane(snapshot, workspace_id).map(|pane| pane.pane_id.clone())
+}
+
+/// The pane whose environment holds a space's files when that is not the
+/// server's host.
+pub fn off_host_pane(snapshot: &ClientShellSnapshot, workspace_id: &str) -> Option<String> {
+    active_pane(snapshot, workspace_id)
         .filter(|pane| pane.ssh_host.is_some() || pane.container.is_some())
         .map(|pane| pane.pane_id.clone())
 }
@@ -241,6 +253,28 @@ pub fn close_space(workspace_id: &str) -> Option<Method> {
     )
 }
 
+/// Opens a file in `$EDITOR` over a space's active pane. Why two methods:
+/// the server opens host files itself, and reaches into an ssh host or a
+/// container only through the pane's own shell.
+pub fn open_in_editor(
+    snapshot: &ClientShellSnapshot,
+    workspace_id: &str,
+    path: &str,
+    line: Option<usize>,
+) -> Option<Method> {
+    let pane_id = space_pane(snapshot, workspace_id)?;
+    let mut params = serde_json::json!({ "pane_id": pane_id, "path": path, "mode": "editor" });
+    if let Some(line) = line.filter(|line| *line > 0) {
+        params["line"] = serde_json::json!(line);
+    }
+    let name = if off_host_pane(snapshot, workspace_id).is_some() {
+        "pane.directory.open_file"
+    } else {
+        "pane.open_file"
+    };
+    method(name, params)
+}
+
 /// A new space in `cwd`, focused.
 pub fn new_space(cwd: &str) -> Option<Method> {
     method(
@@ -441,6 +475,16 @@ mod tests {
     }
 
     #[test]
+    fn a_space_acts_through_its_active_pane_wherever_it_runs() {
+        let mut snapshot = crate::model::tests_support::snapshot();
+        assert_eq!(space_pane(&snapshot, "a").as_deref(), Some("pa"));
+        assert_eq!(off_host_pane(&snapshot, "a"), None);
+        snapshot.panes[0].container = Some("app".into());
+        assert_eq!(off_host_pane(&snapshot, "a").as_deref(), Some("pa"));
+        assert_eq!(space_pane(&snapshot, "missing"), None);
+    }
+
+    #[test]
     fn a_save_names_the_revision_it_was_edited_from_and_goes_through_an_off_host_pane() {
         let mut snapshot = crate::model::tests_support::snapshot();
         let Method::FilesReplace(params) = save_file(&snapshot, "a", "/r/a", "rev7", "text") else {
@@ -506,6 +550,30 @@ mod tests {
         assert!(
             matches!(close_space("w1"), Some(Method::WorkspaceClose(params)) if params.workspace_id == "w1" && !params.close_group)
         );
+    }
+
+    #[test]
+    fn a_file_opens_in_the_spaces_editor_through_the_host_or_its_pane() {
+        let mut snapshot = crate::model::tests_support::snapshot();
+        let Some(Method::PaneOpenFile(params)) =
+            open_in_editor(&snapshot, "a", "/repo/src/main.rs", Some(12))
+        else {
+            panic!("a host space opens through pane.open_file");
+        };
+        assert_eq!(params.pane_id.as_deref(), Some("pa"));
+        assert_eq!(params.path, "/repo/src/main.rs");
+        assert_eq!(params.line.map(|line| line.get()), Some(12));
+        assert_eq!(params.mode, herdr::api::schema::OpenFileMode::Editor);
+
+        snapshot.panes[0].ssh_host = Some("buildbox".into());
+        let Some(Method::PaneDirectoryOpenFile(params)) =
+            open_in_editor(&snapshot, "a", "/srv/a", None)
+        else {
+            panic!("an ssh space opens through its pane");
+        };
+        assert_eq!(params.pane_id, "pa");
+        assert_eq!(params.line, None);
+        assert!(open_in_editor(&snapshot, "missing", "/a", None).is_none());
     }
 
     #[test]
