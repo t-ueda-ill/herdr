@@ -17,6 +17,7 @@ mod input;
 mod model;
 mod requests;
 mod terminal;
+mod upload;
 
 use gpui::{px, size, AppContext as _, Bounds, WindowBounds, WindowOptions};
 
@@ -39,7 +40,7 @@ fn default_font_family() -> &'static str {
     }
 }
 
-const USAGE: &str = "usage: herdr-gpui [--target local|wsl:<distribution>|<ssh destination>] [--session <name>] [--herdr <program>] [--layer spaces|files] [--open <path>]... [--diff <path>] [--search <text>] [--font <family>] [--font-size <px>]";
+const USAGE: &str = "usage: herdr-gpui [--target local|wsl:<distribution>|<ssh destination>] [--session <name>] [--herdr <program>] [--layer spaces|files] [--open <path>]... [--diff <path>] [--search <text> [--replace <text>]] [--upload <local path>]... [--font <family>] [--font-size <px>]";
 
 fn parse_options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut options = Options {
@@ -81,6 +82,11 @@ fn parse_options(mut args: impl Iterator<Item = String>) -> Result<Options, Stri
             "--open" => options.startup.open.push(value("--open")?),
             "--search" => options.startup.search = Some(value("--search")?),
             "--diff" => options.startup.diff = Some(value("--diff")?),
+            "--replace" => options.startup.replace = Some(value("--replace")?),
+            "--upload" => options
+                .startup
+                .upload
+                .push(std::path::PathBuf::from(value("--upload")?)),
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
         }
@@ -198,7 +204,22 @@ mod tests {
         assert_eq!(options.startup.layer, model::Layer::Files);
         assert_eq!(options.startup.open, ["src/main.rs", "/etc/hosts"]);
         assert_eq!(options.startup.search.as_deref(), Some("todo"));
+        let options = parse(&["--search", "a", "--replace", "b"]).unwrap();
+        assert_eq!(options.startup.replace.as_deref(), Some("b"));
         assert!(parse(&["--layer", "sideways"]).is_err());
+    }
+
+    #[test]
+    fn upload_options_collect_local_paths_in_order() {
+        let options = parse(&["--upload", "a.png", "--upload", "/tmp/dir"]).unwrap();
+        assert_eq!(
+            options.startup.upload,
+            [
+                std::path::PathBuf::from("a.png"),
+                std::path::PathBuf::from("/tmp/dir")
+            ]
+        );
+        assert!(parse(&["--upload"]).is_err());
     }
 
     #[test]

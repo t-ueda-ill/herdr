@@ -13,7 +13,13 @@ Files open as documents in the main area, beside the terminals of the space,
 so an agent's edit can be read next to the agent. Documents are edited in
 place and saved with `Ctrl+S`; the server refuses a save when the file
 changed on disk since it was read, so an agent's edit is never overwritten.
-Content search (`Ctrl+Shift+F`) lists matches in the main area. Changed
+Content search (`Ctrl+Shift+F`) lists matches in the main area; type a
+replacement above them and `Preview` shows each changed line before `Apply`
+writes them all, refusing any file edited since it was read, and
+`Undo replace` puts the files back. Files and folders dropped on the files
+layer are sent into the folder they are dropped on, or the selected folder,
+on the server's host or in the space's ssh host or container; names already
+there ask whether to keep both or replace. Changed
 files are coloured in the tree from `git status`, and a folder that holds a
 change is marked even while closed; `diff` (or `Ctrl+Shift+D`) shows a
 document's changes against `HEAD`. Images open as images. Open documents,
@@ -29,6 +35,8 @@ herdr-gpui --target wsl:Ubuntu          # a WSL distribution, through wsl.exe
 herdr-gpui --target devbox              # an ssh destination
 herdr-gpui --session work --layer files --open src/main.rs --search TODO
 herdr-gpui --diff src/main.rs             # open with a file's changes shown
+herdr-gpui --search TODO --replace DONE   # preview a replacement
+herdr-gpui --upload ./report.pdf          # send a file into the space's root
 ```
 
 The window starts `herdr remote-client-bridge` on the target and speaks the
@@ -64,8 +72,9 @@ composition is shown at the cursor and committed text is sent to the pane.
 
 Files of an ssh or container space are listed, read and saved through that
 pane (`pane.file.write`, which also refuses a file changed since it was
-read); search, Git state, images and file operations are offered for spaces
-on the server's host.
+read), and dropped files are uploaded through it; search, replace, Git
+state, images and file operations are offered for spaces on the server's
+host.
 
 ## Building
 
@@ -81,7 +90,7 @@ fontconfig and freetype (Debian/Ubuntu: `libxkbcommon-dev libxkbcommon-x11-dev
 libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev`).
 On Windows it builds with the MSVC toolchain and the Zig version herdr's
 `ghostty-vt` needs. The window has no console; the bridge process it starts
-runs without one either.
+runs without one either, and `--help` and argument errors print nowhere.
 
 From Linux, `cargo check --target x86_64-pc-windows-msvc` works with the SDK
 from `scripts/windows_cross.py setup` once the C compiler, librarian and
@@ -96,7 +105,7 @@ running `zig lib`, and an `llvm-rc` on `PATH` running `zig rc` without the
 - A Windows build has been type-checked from Linux only; it has not been
   built, run, or tried with an IME on Windows.
 - Selecting and copying terminal text (`Ctrl+Shift+C` does nothing yet).
-- Dragging the split between panes, and dropping files from the desktop.
+- Dragging the split between panes.
 - Closing or renaming tabs and spaces.
-- Search, Git state, images and file operations in ssh and container
-  spaces.
+- Search, replace, Git state, images and file operations in ssh and
+  container spaces (uploads and saves work there).

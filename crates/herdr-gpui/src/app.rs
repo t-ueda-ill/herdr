@@ -7,14 +7,17 @@ use std::sync::Arc;
 
 use gpui::{
     actions, div, prelude::FluentBuilder as _, px, rgb, AnyElement, App, AppContext as _, Context,
-    Entity, FocusHandle, Focusable, Font, InteractiveElement, IntoElement, KeyBinding,
-    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    Window,
+    Entity, ExternalPaths, FocusHandle, Focusable, Font, InteractiveElement, IntoElement,
+    KeyBinding, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window,
 };
 use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_component::resizable::{h_resizable, resizable_panel};
 use gpui_component::Sizable as _;
-use herdr::api::schema::{AgentStatus, FileOperation, Method, ResponseResult};
+use herdr::api::schema::{
+    AgentStatus, FileChange, FileOperation, FileReadParams, FilesReplaceParams, Method,
+    PaneUploadCancelParams, PaneUploadCollision, PaneUploadFinishParams, ResponseResult,
+};
 use herdr::protocol::{ClientMessage, ClientMouseKind, ClientPaneInputEvent, ClientSurfaceSize};
 
 use crate::connection::{request_message, Connection, Event, Target};
@@ -156,6 +159,11 @@ pub struct Startup {
     pub search: Option<String>,
     /// A file whose changes against `HEAD` to show.
     pub diff: Option<String>,
+    /// Local files and folders to send into the space's root, as a drop
+    /// would.
+    pub upload: Vec<std::path::PathBuf>,
+    /// With `search`, previews replacing its matches with this text.
+    pub replace: Option<String>,
 }
 
 /// Matches drawn at once. Why a cap: every match is a row of the window,
@@ -175,9 +183,19 @@ enum Pending {
     },
     Search(u64),
     Operate,
-    GitStatus,
+    /// Git state for the root it names.
+    GitStatus(String),
     Diff(String),
     Bytes(String),
+    /// A file read for the replacement following search `generation`.
+    ReplaceRead(u64),
+    /// A replacement written; `originals` undo it, empty when it was an undo.
+    ReplaceApply {
+        originals: Vec<FileChange>,
+    },
+    UploadBegin(Box<crate::upload::Plan>),
+    UploadWrite,
+    UploadFinish,
     Ignore,
 }
 
@@ -212,11 +230,20 @@ pub struct HerdrApp {
     editors: HashMap<String, Entity<EditorState>>,
     images: HashMap<String, Arc<gpui::Image>>,
     search_input: Entity<InputState>,
+    replace_input: Entity<InputState>,
     prompt: Option<Prompt>,
     prompt_input: Entity<InputState>,
     space_picker: bool,
     preview: bool,
     close_armed: Option<std::time::Instant>,
+    /// The drop being sent, one write at a time.
+    upload: Option<crate::upload::Upload>,
+    /// How the upload publishes names already in its folder, once chosen.
+    upload_collision: Option<PaneUploadCollision>,
+    /// A root Git refused, not asked again until the files are listed anew.
+    not_git: Option<String>,
+    /// Previews a replacement once the running search answers.
+    preview_after_search: bool,
     startup: Option<Startup>,
     focus: FocusHandle,
     rail_focus: FocusHandle,
@@ -236,6 +263,7 @@ impl HerdrApp {
         let terminal = cx.new(|cx| TerminalPane::new(font, font_size, cx));
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search in files"));
         let prompt_input = cx.new(|cx| InputState::new(window, cx));
+        let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace with"));
         let mut subscriptions = vec![cx.subscribe_in(&terminal, window, Self::on_terminal)];
         subscriptions.push(cx.subscribe_in(
             &search_input,
@@ -274,11 +302,16 @@ impl HerdrApp {
             editors: HashMap::new(),
             images: HashMap::new(),
             search_input,
+            replace_input,
             prompt: None,
             prompt_input,
             space_picker: false,
             preview: false,
             close_armed: None,
+            upload: None,
+            upload_collision: None,
+            not_git: None,
+            preview_after_search: false,
             startup: None,
             focus: cx.focus_handle(),
             rail_focus: cx.focus_handle(),
@@ -420,6 +453,8 @@ impl HerdrApp {
             Event::Closed(reason) => {
                 self.queue.clear();
                 self.pending.clear();
+                self.upload = None;
+                self.upload_collision = None;
                 self.model.status = reason;
                 self.connection = None;
             }
@@ -437,6 +472,30 @@ impl HerdrApp {
         let result = match result {
             Ok(result) => result,
             Err(error) => {
+                // Why quiet: a folder outside Git is ordinary, and the
+                // reread every two seconds would cover every other message.
+                if let Pending::GitStatus(root) = pending {
+                    self.not_git = Some(root);
+                    return;
+                }
+                if let Pending::ReplaceRead(generation) = pending {
+                    if let Some(plan) = self
+                        .model
+                        .replace
+                        .as_mut()
+                        .filter(|plan| plan.generation == generation)
+                    {
+                        plan.error = Some(error);
+                    }
+                    return;
+                }
+                if matches!(
+                    pending,
+                    Pending::UploadBegin(_) | Pending::UploadWrite | Pending::UploadFinish
+                ) {
+                    self.cancel_upload(format!("upload failed: {error}"));
+                    return;
+                }
                 if let Pending::Save { path, .. } = &pending {
                     if let Some(document) = self.model.document_mut(path) {
                         document.conflict = true;
@@ -488,7 +547,7 @@ impl HerdrApp {
                     self.model.status = format!("not saved: {error}");
                 }
             },
-            Pending::GitStatus => {
+            Pending::GitStatus(_) => {
                 if let ResponseResult::FilesGitStatus { entries, .. } = result {
                     self.model
                         .files
@@ -531,6 +590,9 @@ impl HerdrApp {
                         self.model.search.matches = matches;
                         self.model.search.truncated = truncated;
                         self.model.search.searching = false;
+                        if std::mem::take(&mut self.preview_after_search) {
+                            self.preview_replace(cx);
+                        }
                     }
                 }
             }
@@ -542,8 +604,251 @@ impl HerdrApp {
                 }
                 self.refresh_files();
             }
+            Pending::UploadBegin(plan) => {
+                if let ResponseResult::PaneUploadStarted(started) = result {
+                    let upload = crate::upload::Upload::new(
+                        *plan,
+                        started.upload_id,
+                        started.destination,
+                        started.conflicts,
+                        started.chunk_bytes,
+                    );
+                    if upload.conflicts.is_empty() {
+                        self.upload_collision = Some(PaneUploadCollision::Fail);
+                    } else {
+                        self.model.status = format!(
+                            "{} already in {}",
+                            upload.conflicts.join(", "),
+                            self.shown_path(&upload.destination)
+                        );
+                    }
+                    self.upload = Some(upload);
+                    self.continue_upload();
+                }
+            }
+            Pending::UploadWrite => self.continue_upload(),
+            Pending::ReplaceRead(generation) => self.apply_replace_read(generation, result),
+            Pending::ReplaceApply { originals } => {
+                if let ResponseResult::FilesChanged { outcomes } = result {
+                    let failed = outcomes.iter().find_map(|outcome| outcome.error.clone());
+                    let written: Vec<_> = outcomes
+                        .into_iter()
+                        .filter(|outcome| outcome.error.is_none())
+                        .map(|outcome| (outcome.path, outcome.revision))
+                        .collect();
+                    let undo = originals.is_empty();
+                    self.model.replace_undo = crate::model::undo_changes(&originals, &written);
+                    self.model.status = match failed {
+                        Some(error) => format!("replaced in {} files; {error}", written.len()),
+                        None if undo => format!("restored {} files", written.len()),
+                        None => format!("replaced in {} files", written.len()),
+                    };
+                }
+                self.run_search(cx);
+            }
+            Pending::UploadFinish => {
+                let upload = self.upload.take();
+                self.upload_collision = None;
+                if let ResponseResult::PaneUploadFinished(finished) = result {
+                    let mut status = format!(
+                        "uploaded {} to {}",
+                        finished.paths.len(),
+                        self.shown_path(&finished.destination)
+                    );
+                    if let Some(warning) = finished.warnings.first() {
+                        status.push_str(&format!(" ({warning})"));
+                    }
+                    self.model.status = status;
+                } else if let Some(upload) = upload {
+                    self.model.status = format!("uploaded to {}", upload.destination);
+                }
+                self.refresh_files();
+            }
             Pending::Ignore => {}
         }
+    }
+
+    /// Reads every file the search matched, to show what replacing its
+    /// matches changes before anything is written.
+    fn preview_replace(&mut self, cx: &mut Context<Self>) {
+        let paths = match self.model.search.replace_paths() {
+            Ok(paths) => paths,
+            Err(error) => {
+                self.model.status = error;
+                return;
+            }
+        };
+        let generation = self.model.search.generation;
+        self.model.replace = Some(crate::model::ReplacePlan {
+            replacement: self.replace_input.read(cx).value().to_string(),
+            waiting: paths.iter().cloned().collect(),
+            generation,
+            ..Default::default()
+        });
+        for path in paths {
+            self.request(
+                Method::FileRead(FileReadParams {
+                    path,
+                    revision: None,
+                }),
+                Pending::ReplaceRead(generation),
+            );
+        }
+    }
+
+    fn apply_replace_read(&mut self, generation: u64, result: ResponseResult) {
+        let Some((path, Some(text), revision)) = requests::document(result) else {
+            return;
+        };
+        let Some(plan) = self
+            .model
+            .replace
+            .as_mut()
+            .filter(|plan| plan.generation == generation)
+        else {
+            return;
+        };
+        plan.waiting.remove(&path);
+        match self
+            .model
+            .search
+            .plan_file(&plan.replacement, &path, &revision, &text)
+        {
+            Ok(Some(file)) => plan.files.push(file),
+            Ok(None) => {}
+            Err(error) => plan.error = Some(error),
+        }
+    }
+
+    /// Writes the previewed replacement in one `files.replace`, which
+    /// refuses each file changed since it was read.
+    fn apply_replace(&mut self) {
+        let Some(plan) = self.model.replace.take() else {
+            return;
+        };
+        if !plan.ready() || plan.files.is_empty() {
+            self.model.status = "nothing to replace".into();
+            return;
+        }
+        let (originals, changes) = plan
+            .files
+            .into_iter()
+            .map(|file| (file.before, file.after))
+            .unzip();
+        self.request(
+            Method::FilesReplace(FilesReplaceParams { changes }),
+            Pending::ReplaceApply { originals },
+        );
+    }
+
+    fn undo_replace(&mut self) {
+        let changes = std::mem::take(&mut self.model.replace_undo);
+        if changes.is_empty() {
+            return;
+        }
+        self.request(
+            Method::FilesReplace(FilesReplaceParams { changes }),
+            Pending::ReplaceApply {
+                originals: Vec::new(),
+            },
+        );
+    }
+
+    /// Sends files dropped on the files layer into `destination`, through
+    /// the space's pane when its files are not on the server's host.
+    fn start_upload(&mut self, paths: &[std::path::PathBuf], destination: String) {
+        if self.upload.is_some() {
+            self.model.status = "an upload is still running".into();
+            return;
+        }
+        if !self.supports("pane.upload.begin") {
+            self.model.status = "this server cannot receive files".into();
+            return;
+        }
+        let plan = match crate::upload::plan(paths) {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.model.status = format!("cannot upload: {error}");
+                return;
+            }
+        };
+        let pane_id = self
+            .model
+            .files
+            .workspace_id
+            .as_deref()
+            .and_then(|workspace| {
+                self.model
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| requests::off_host_pane(snapshot, workspace))
+            });
+        self.model.status = format!(
+            "uploading {} to {}",
+            plan.names.join(", "),
+            self.shown_path(&destination)
+        );
+        let begin = plan.begin(pane_id, destination);
+        self.request(
+            Method::PaneUploadBegin(begin),
+            Pending::UploadBegin(Box::new(plan)),
+        );
+    }
+
+    /// Sends the next write, or publishes once every write is sent. Waits
+    /// while names already in the folder have no answer yet.
+    fn continue_upload(&mut self) {
+        let Some(collision) = self.upload_collision else {
+            return;
+        };
+        let Some(upload) = self.upload.as_mut() else {
+            return;
+        };
+        match upload.next_write() {
+            Ok(Some(write)) => {
+                if upload.total_bytes() > 0 {
+                    self.model.status = format!(
+                        "uploading {}%",
+                        upload.sent_bytes * 100 / upload.total_bytes()
+                    );
+                }
+                self.request(Method::PaneUploadWrite(write), Pending::UploadWrite);
+            }
+            Ok(None) => {
+                let finish = PaneUploadFinishParams {
+                    upload_id: upload.id.clone(),
+                    collision,
+                };
+                self.request(Method::PaneUploadFinish(finish), Pending::UploadFinish);
+            }
+            Err(error) => self.cancel_upload(format!("upload stopped: {error}")),
+        }
+    }
+
+    /// Answers the question about names already in the folder.
+    fn choose_upload_collision(&mut self, collision: Option<PaneUploadCollision>) {
+        match collision {
+            Some(collision) => {
+                self.upload_collision = Some(collision);
+                self.continue_upload();
+            }
+            None => self.cancel_upload("upload cancelled".into()),
+        }
+    }
+
+    /// Drops the running upload, telling the server so it removes what it
+    /// staged.
+    fn cancel_upload(&mut self, status: String) {
+        self.upload_collision = None;
+        if let Some(upload) = self.upload.take() {
+            self.request(
+                Method::PaneUploadCancel(PaneUploadCancelParams {
+                    upload_id: upload.id,
+                }),
+                Pending::Ignore,
+            );
+        }
+        self.model.status = status;
     }
 
     /// Creates the editor of a newly read document, or follows the disk in
@@ -610,9 +915,17 @@ impl HerdrApp {
             self.open_file(path.clone(), cx);
             self.show_diff(path, cx);
         }
+        if !startup.upload.is_empty() {
+            self.start_upload(&startup.upload, root.to_owned());
+        }
         if let Some(query) = startup.search {
             self.search_input
                 .update(cx, |input, cx| input.set_value(query, window, cx));
+            if let Some(replacement) = startup.replace {
+                self.replace_input
+                    .update(cx, |input, cx| input.set_value(replacement, window, cx));
+                self.preview_after_search = true;
+            }
             self.run_search(cx);
         }
     }
@@ -883,12 +1196,18 @@ impl HerdrApp {
         if self
             .pending
             .values()
-            .any(|pending| matches!(pending, Pending::GitStatus))
+            .any(|pending| matches!(pending, Pending::GitStatus(_)))
         {
             return;
         }
         if let Some(root) = self.model.files.root.clone() {
-            self.request(requests::git_status(&root), Pending::GitStatus);
+            if self.not_git.as_deref() == Some(root.as_str()) {
+                return;
+            }
+            self.request(
+                requests::git_status(&root),
+                Pending::GitStatus(root.clone()),
+            );
         }
     }
 
@@ -981,6 +1300,7 @@ impl HerdrApp {
     }
 
     fn refresh(&mut self, _: &RefreshFiles, _window: &mut Window, cx: &mut Context<Self>) {
+        self.not_git = None;
         self.refresh_files();
         cx.notify();
     }
@@ -1496,6 +1816,7 @@ impl HerdrApp {
             .child(
                 toolbar_button("files-refresh", "Refresh").on_click(cx.listener(
                     |this, _, _, cx| {
+                        this.not_git = None;
                         this.refresh_files();
                         cx.notify();
                     },
@@ -1555,6 +1876,46 @@ impl HerdrApp {
                 .child(div().text_xs().text_color(rgb(color::MUTED)).child(label))
                 .child(Input::new(&self.prompt_input).small())
         });
+        let upload_choice = self
+            .upload
+            .as_ref()
+            .filter(|_| self.upload_collision.is_none())
+            .map(|upload| {
+                let choice = |id: &'static str, label: &'static str, collision| {
+                    toolbar_button(id, label).on_click(cx.listener(move |this, _, _, cx| {
+                        this.choose_upload_collision(collision);
+                        cx.notify();
+                    }))
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .px_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(color::BLOCKED))
+                            .child(format!("{} already here", upload.conflicts.join(", "))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .gap_1()
+                            .child(choice(
+                                "upload-keep-both",
+                                "Keep both",
+                                Some(PaneUploadCollision::Rename),
+                            ))
+                            .child(choice(
+                                "upload-replace",
+                                "Replace",
+                                Some(PaneUploadCollision::Replace),
+                            ))
+                            .child(choice("upload-cancel", "Cancel", None)),
+                    )
+            });
         let rows = self.model.files.rows();
         let selected = self.model.files.selected.clone();
         let tree = div()
@@ -1567,6 +1928,7 @@ impl HerdrApp {
             .overflow_y_scroll()
             .children(rows.into_iter().enumerate().map(|(index, row)| {
                 let path = row.path.clone();
+                let drop_path = row.path.clone();
                 let is_selected = selected.as_deref() == Some(row.path.as_str());
                 let directory = row.directory;
                 let change = self.model.files.row_change(&row);
@@ -1618,6 +1980,17 @@ impl HerdrApp {
                                 .child(change_mark(change)),
                         )
                     })
+                    .when(directory, |this| {
+                        this.drag_over::<ExternalPaths>(|style, _, _, _| {
+                            style.bg(rgb(color::SELECTED))
+                        })
+                        .on_drop(cx.listener(
+                            move |this, paths: &ExternalPaths, _, cx| {
+                                this.start_upload(paths.paths(), drop_path.clone());
+                                cx.notify();
+                            },
+                        ))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if directory {
                             this.model.files.selected = Some(path.clone());
@@ -1638,6 +2011,13 @@ impl HerdrApp {
             .flex_1()
             .gap_2()
             .overflow_hidden()
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(color::HOVER)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
+                if let Some(directory) = this.target_directory() {
+                    this.start_upload(paths.paths(), directory);
+                }
+                cx.notify();
+            }))
             .child(chip)
             .children(picker)
             .child(
@@ -1653,6 +2033,7 @@ impl HerdrApp {
             .child(div().px_2().child(Input::new(&self.search_input).small()))
             .child(toolbar)
             .children(prompt)
+            .children(upload_choice)
             .child(tree)
             .into_any_element()
     }
@@ -2064,9 +2445,140 @@ impl HerdrApp {
             .into_any_element()
     }
 
+    /// The replace row above the matches, and the preview of a prepared
+    /// replacement.
+    fn render_replace(&self, root: &str, cx: &mut Context<Self>) -> impl IntoElement {
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .text_xs()
+                .text_color(rgb(color::MUTED))
+                .cursor_pointer()
+                .hover(|this| this.bg(rgb(color::HOVER)).text_color(rgb(color::TEXT)))
+                .child(label)
+        };
+        let shown = |path: &str| {
+            path.strip_prefix(root)
+                .unwrap_or(path)
+                .trim_start_matches('/')
+                .to_owned()
+        };
+        let plan = self
+            .model
+            .replace
+            .as_ref()
+            .filter(|plan| plan.generation == self.model.search.generation);
+        let row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .w(px(260.))
+                    .child(Input::new(&self.replace_input).small()),
+            )
+            .child(
+                button("replace-preview", "Preview").on_click(cx.listener(|this, _, _, cx| {
+                    this.preview_replace(cx);
+                    cx.notify();
+                })),
+            )
+            .when(!self.model.replace_undo.is_empty(), |this| {
+                this.child(button("replace-undo", "Undo replace").on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.undo_replace();
+                        cx.notify();
+                    },
+                )))
+            });
+        let preview = plan.map(|plan| {
+            let lines: usize = plan.files.iter().map(|file| file.lines.len()).sum();
+            let summary = if let Some(error) = &plan.error {
+                error.clone()
+            } else if !plan.waiting.is_empty() {
+                format!("reading {} files…", plan.waiting.len())
+            } else {
+                format!("{} lines in {} files change", lines, plan.files.len())
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(color::BORDER))
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(if plan.error.is_some() {
+                                    color::BLOCKED
+                                } else {
+                                    color::TEXT
+                                }))
+                                .child(summary),
+                        )
+                        .when(plan.ready() && !plan.files.is_empty(), |this| {
+                            this.child(button("replace-apply", "Apply").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.apply_replace();
+                                    cx.notify();
+                                },
+                            )))
+                        })
+                        .child(button("replace-cancel", "Cancel").on_click(cx.listener(
+                            |this, _, _, cx| {
+                                this.model.replace = None;
+                                cx.notify();
+                            },
+                        ))),
+                )
+                .children(plan.files.iter().take(SHOWN_MATCHES).map(|file| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(color::ACCENT))
+                                .child(shown(&file.after.path)),
+                        )
+                        .children(file.lines.iter().take(3).flat_map(|(line, old, new)| {
+                            let side = |mark: &str, text: &Option<String>, tone: u32| {
+                                text.as_ref().map(|text| {
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(tone))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .child(format!("{mark}{line} {}", text.trim()))
+                                })
+                            };
+                            side("-", old, color::BLOCKED).into_iter().chain(side(
+                                "+",
+                                new,
+                                color::DONE,
+                            ))
+                        }))
+                }))
+        });
+        div().flex().flex_col().gap_1().child(row).children(preview)
+    }
+
     fn render_search(&self, cx: &mut Context<Self>) -> AnyElement {
         let search = &self.model.search;
         let root = self.model.files.root.clone().unwrap_or_default();
+        let replace = self.render_replace(&root, cx);
         div()
             .id("search-results")
             .flex()
@@ -2095,6 +2607,7 @@ impl HerdrApp {
                         )
                     }),
             )
+            .child(replace)
             .children(search.matches.iter().take(SHOWN_MATCHES).enumerate().map(
                 |(index, found)| {
                     let path = found.path.clone();

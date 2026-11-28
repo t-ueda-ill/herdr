@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use herdr::api::schema::{AgentStatus, DirectoryEntry, DirectoryEntryKind, FileMatch};
+use herdr::api::schema::{AgentStatus, DirectoryEntry, DirectoryEntryKind, FileChange, FileMatch};
 use herdr::protocol::{
     ClientShellAgent, ClientShellSnapshot, ClientShellWorkspace, PaneSurfaceFrame,
 };
@@ -547,6 +547,137 @@ pub struct Search {
     pub generation: u64,
 }
 
+/// The most files one replacement may change, as `files.replace` allows.
+const MAX_REPLACE_FILES: usize = 1000;
+
+impl Search {
+    /// The files a replacement of every match reads, each once. Why refused
+    /// when truncated: the matches past the limit would stay as they were.
+    pub fn replace_paths(&self) -> Result<Vec<String>, String> {
+        if self.searching {
+            return Err("wait for the search to finish".into());
+        }
+        if self.truncated {
+            return Err("narrow the search; it stopped at the match limit".into());
+        }
+        let paths: BTreeSet<_> = self.matches.iter().map(|m| m.path.clone()).collect();
+        if paths.is_empty() {
+            return Err("nothing to replace".into());
+        }
+        if paths.len() > MAX_REPLACE_FILES {
+            return Err(format!(
+                "narrow the search to at most {MAX_REPLACE_FILES} files"
+            ));
+        }
+        Ok(paths.into_iter().collect())
+    }
+
+    /// One file's change, `None` when the replacement leaves it as it is.
+    /// The window searches literally and ignores case, so the replacement
+    /// does too.
+    pub fn plan_file(
+        &self,
+        replacement: &str,
+        path: &str,
+        revision: &str,
+        text: &str,
+    ) -> Result<Option<Replacement>, String> {
+        let found: Vec<_> = self.matches.iter().filter(|m| m.path == path).collect();
+        if found.iter().any(|m| m.revision != revision) {
+            return Err(format!("{path} changed; search again before replacing"));
+        }
+        let offsets: Vec<_> = found.iter().map(|m| (m.start, m.end)).collect();
+        let after = herdr::api::replace::replaced_text(
+            &herdr::api::replace::ReplaceQuery {
+                query: &self.query,
+                regex: false,
+                case_sensitive: false,
+                whole_word: false,
+                replacement,
+            },
+            text,
+            &offsets,
+        )?;
+        if after == text {
+            return Ok(None);
+        }
+        let change = |text: String| FileChange {
+            path: path.to_owned(),
+            revision: revision.to_owned(),
+            text,
+        };
+        Ok(Some(Replacement {
+            lines: changed_lines(text, &after),
+            before: change(text.to_owned()),
+            after: change(after),
+        }))
+    }
+}
+
+/// One file of a replacement, as read and as it will be written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replacement {
+    pub before: FileChange,
+    pub after: FileChange,
+    /// (line number, old line, new line) for each line that differs.
+    pub lines: Vec<(usize, Option<String>, Option<String>)>,
+}
+
+/// A replacement being prepared from the files it reads, then applied.
+#[derive(Clone, Debug, Default)]
+pub struct ReplacePlan {
+    pub replacement: String,
+    /// Files still being read.
+    pub waiting: BTreeSet<String>,
+    pub files: Vec<Replacement>,
+    pub error: Option<String>,
+    /// The search generation the plan follows; a newer search drops it.
+    pub generation: u64,
+}
+
+impl ReplacePlan {
+    pub fn ready(&self) -> bool {
+        self.waiting.is_empty() && self.error.is_none()
+    }
+}
+
+/// Lines that differ between two versions, compared by position as the
+/// replacement keeps the line count unless the replacement holds newlines.
+pub fn changed_lines(before: &str, after: &str) -> Vec<(usize, Option<String>, Option<String>)> {
+    let old: Vec<_> = before.lines().collect();
+    let new: Vec<_> = after.lines().collect();
+    (0..old.len().max(new.len()))
+        .filter(|&index| old.get(index) != new.get(index))
+        .map(|index| {
+            (
+                index + 1,
+                old.get(index).map(|line| (*line).to_owned()),
+                new.get(index).map(|line| (*line).to_owned()),
+            )
+        })
+        .collect()
+}
+
+/// What undoing an applied replacement writes: each original text against
+/// the revision the replacement left, for the files it changed.
+pub fn undo_changes(
+    originals: &[FileChange],
+    written: &[(String, Option<String>)],
+) -> Vec<FileChange> {
+    written
+        .iter()
+        .filter_map(|(path, revision)| {
+            let revision = revision.clone()?;
+            let original = originals.iter().find(|change| &change.path == path)?;
+            Some(FileChange {
+                path: path.clone(),
+                revision,
+                text: original.text.clone(),
+            })
+        })
+        .collect()
+}
+
 /// The window's whole state.
 #[derive(Default)]
 pub struct Model {
@@ -557,6 +688,10 @@ pub struct Model {
     pub documents: Vec<Document>,
     pub main: Option<MainTab>,
     pub search: Search,
+    /// A replacement of the search's matches being prepared.
+    pub replace: Option<ReplacePlan>,
+    /// What undoes the last applied replacement.
+    pub replace_undo: Vec<FileChange>,
     pub diffs: std::collections::HashMap<String, DiffView>,
     pub status: String,
 }
@@ -769,6 +904,93 @@ pub(crate) mod tests_support {
 mod tests {
     use super::tests_support::*;
     use super::*;
+
+    fn found(path: &str, revision: &str, start: usize, end: usize) -> FileMatch {
+        FileMatch {
+            path: path.into(),
+            revision: revision.into(),
+            start,
+            end,
+            line: 1,
+            text: String::new(),
+            matched: String::new(),
+            replacement: None,
+            context: None,
+        }
+    }
+
+    fn searched(matches: Vec<FileMatch>) -> Search {
+        Search {
+            query: "foo".into(),
+            matches,
+            ..Search::default()
+        }
+    }
+
+    #[test]
+    fn a_replacement_reads_each_matched_file_once() {
+        let search = searched(vec![
+            found("/r/b", "1", 0, 3),
+            found("/r/a", "1", 0, 3),
+            found("/r/b", "1", 8, 11),
+        ]);
+        assert_eq!(search.replace_paths().unwrap(), ["/r/a", "/r/b"]);
+    }
+
+    #[test]
+    fn a_truncated_or_running_search_cannot_be_replaced() {
+        let mut search = searched(vec![found("/r/a", "1", 0, 3)]);
+        search.truncated = true;
+        assert!(search.replace_paths().is_err());
+        search.truncated = false;
+        search.searching = true;
+        assert!(search.replace_paths().is_err());
+        assert!(searched(Vec::new()).replace_paths().is_err());
+    }
+
+    #[test]
+    fn a_file_plan_replaces_its_matches_and_lists_the_changed_lines() {
+        let search = searched(vec![found("/r/a", "7", 4, 7)]);
+        let plan = search
+            .plan_file("bar", "/r/a", "7", "one\nfoo\nthree\n")
+            .unwrap()
+            .expect("a change");
+        assert_eq!(plan.after.text, "one\nbar\nthree\n");
+        assert_eq!(plan.after.revision, "7");
+        assert_eq!(plan.before.text, "one\nfoo\nthree\n");
+        assert_eq!(
+            plan.lines,
+            [(2, Some("foo".to_owned()), Some("bar".to_owned()))]
+        );
+    }
+
+    #[test]
+    fn a_file_changed_since_the_search_is_refused() {
+        let search = searched(vec![found("/r/a", "7", 0, 3)]);
+        assert!(search.plan_file("x", "/r/a", "8", "foo").is_err());
+        assert_eq!(search.plan_file("foo", "/r/a", "7", "foo").unwrap(), None);
+    }
+
+    #[test]
+    fn undo_writes_the_originals_against_the_new_revisions() {
+        let originals = vec![FileChange {
+            path: "/r/a".into(),
+            revision: "1".into(),
+            text: "old".into(),
+        }];
+        let undo = undo_changes(
+            &originals,
+            &[("/r/a".into(), Some("2".into())), ("/r/b".into(), None)],
+        );
+        assert_eq!(
+            undo,
+            [FileChange {
+                path: "/r/a".into(),
+                revision: "2".into(),
+                text: "old".into(),
+            }]
+        );
+    }
 
     #[test]
     fn agents_are_listed_under_their_space_most_urgent_first() {
