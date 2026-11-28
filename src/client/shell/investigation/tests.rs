@@ -6506,6 +6506,31 @@ mod sidebar {
     }
 
     #[test]
+    fn content_search_from_the_sidebar_takes_the_whole_pane_surface() {
+        let mut state = shown();
+        state.investigation_mut().expect("files tab").content_search = true;
+        let layout = state.layout(COLS, ROWS);
+        assert_eq!(layout.files_region, None);
+        assert!(state.investigation_full_screen());
+        assert!(!state.files_in_sidebar(&layout));
+
+        state.investigation_mut().expect("files tab").content_search = false;
+        let back = state.layout(COLS, ROWS);
+        assert!(
+            state.files_in_sidebar(&back),
+            "leaving search returns to the sidebar"
+        );
+    }
+
+    #[test]
+    fn content_search_with_a_collapsed_sidebar_stays_in_the_split() {
+        let mut state = shown();
+        state.sidebar_collapsed = true;
+        state.investigation_mut().expect("files tab").content_search = true;
+        assert!(state.layout(COLS, ROWS).files_region.is_some());
+    }
+
+    #[test]
     fn the_files_layer_shows_the_layer_switch_and_the_current_space_row() {
         let mut state = shown();
         let rows = rows(&mut state);

@@ -1815,7 +1815,14 @@ impl ClientShellState {
             && layout.mobile_header.is_empty()
             && self.investigation_active()
         {
+            // Why the whole surface for content search from the sidebar: the
+            // query, filters and match lines do not fit the sidebar's width.
+            // Why not the split instead: it would resize the panes the
+            // sidebar dock exists to leave alone, for a short-lived view.
             if let Some(region) = self.sidebar_files_region(&layout) {
+                if self.investigation().is_some_and(|tab| tab.content_search) {
+                    return layout;
+                }
                 layout.files_region = Some(region);
                 return layout;
             }
