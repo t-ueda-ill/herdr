@@ -1,0 +1,475 @@
+//! The pane surface: the server's cells drawn as text runs, keys and IME
+//! text sent to the focused pane, and the grid size reported back so the
+//! server sizes its terminals to the window.
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use gpui::{
+    canvas, div, fill, point, px, rgb, size, App, Bounds, ClipboardItem, Context,
+    ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
+    FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    ParentElement, Pixels, Render, ScrollDelta, ScrollEvent, SharedString, Size, Styled,
+    UTF16Selection, Window,
+};
+use herdr::protocol::{ClientMouseKind, ClientPaneInputEvent, PaneSurfaceFrame};
+
+use crate::cells::{row_runs, Palette};
+use crate::input::{key_event, mouse_event, text_event, KeyPress, ALT, CONTROL, SHIFT, SUPER};
+
+/// What the pane surface asks the window to do.
+#[derive(Debug)]
+pub enum TerminalEvent {
+    /// Input for the focused pane.
+    Input(ClientPaneInputEvent),
+    /// Input for the pane under the pointer, focusing it first.
+    PointerInput {
+        column: u16,
+        row: u16,
+        event: ClientPaneInputEvent,
+    },
+    /// A press on a cell: focus the pane there.
+    Pressed { column: u16, row: u16 },
+    /// A wheel step over a cell.
+    Wheel { column: u16, row: u16, up: bool },
+    /// The grid that fits the element changed; read it with `grid`.
+    Resized,
+}
+
+pub struct TerminalPane {
+    focus: FocusHandle,
+    surface: Option<Arc<PaneSurfaceFrame>>,
+    palette: Palette,
+    font: Font,
+    font_size: Pixels,
+    cell: Size<Pixels>,
+    bounds: Option<Bounds<Pixels>>,
+    grid: Option<(u16, u16)>,
+    /// IME text being composed, drawn at the cursor until committed.
+    marked: Option<String>,
+}
+
+impl EventEmitter<TerminalEvent> for TerminalPane {}
+
+impl Focusable for TerminalPane {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl TerminalPane {
+    pub fn new(font: Font, font_size: Pixels, cx: &mut Context<Self>) -> Self {
+        Self {
+            focus: cx.focus_handle(),
+            surface: None,
+            palette: Palette::default(),
+            font,
+            font_size,
+            cell: size(px(8.), px(16.)),
+            bounds: None,
+            grid: None,
+            marked: None,
+        }
+    }
+
+    pub fn set_surface(&mut self, surface: Arc<PaneSurfaceFrame>, cx: &mut Context<Self>) {
+        self.surface = Some(surface);
+        cx.notify();
+    }
+
+    pub fn grid(&self) -> Option<(u16, u16)> {
+        self.grid
+    }
+
+    pub fn cell_px(&self) -> (u32, u32) {
+        (
+            f32::from(self.cell.width).round() as u32,
+            f32::from(self.cell.height).round() as u32,
+        )
+    }
+
+    fn measure(&mut self, window: &mut Window) {
+        let text_system = window.text_system();
+        let font_id = text_system.resolve_font(&self.font);
+        let width = text_system
+            .advance(font_id, self.font_size, 'M')
+            .map(|advance| advance.width)
+            .unwrap_or(px(f32::from(self.font_size) * 0.6));
+        self.cell = size(width, px((f32::from(self.font_size) * 1.3).round()));
+    }
+
+    fn cell_at(&self, position: gpui::Point<Pixels>) -> Option<(u16, u16)> {
+        let bounds = self.bounds?;
+        let local = position - bounds.origin;
+        if local.x < px(0.) || local.y < px(0.) {
+            return None;
+        }
+        let column = (f32::from(local.x) / f32::from(self.cell.width)).floor() as u16;
+        let row = (f32::from(local.y) / f32::from(self.cell.height)).floor() as u16;
+        Some((column, row))
+    }
+
+    /// Records the element's bounds and reports a new grid size.
+    fn layout(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        self.bounds = Some(bounds);
+        let cols = (f32::from(bounds.size.width) / f32::from(self.cell.width))
+            .floor()
+            .max(1.0) as u16;
+        let rows = (f32::from(bounds.size.height) / f32::from(self.cell.height))
+            .floor()
+            .max(1.0) as u16;
+        if self.grid != Some((cols, rows)) {
+            self.grid = Some((cols, rows));
+            cx.emit(TerminalEvent::Resized);
+        }
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        // Why left alone: ctrl+shift chords are the window's own shortcuts.
+        if modifiers.control && modifiers.shift {
+            if keystroke.key == "v" {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    cx.emit(TerminalEvent::Input(ClientPaneInputEvent::Paste(text)));
+                    cx.stop_propagation();
+                }
+            } else if keystroke.key == "c" {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        let types_text = keystroke
+            .key_char
+            .as_deref()
+            .is_some_and(|text| !text.is_empty() && !text.chars().any(char::is_control))
+            && !modifiers.control
+            && !modifiers.alt
+            && !modifiers.platform;
+        // Why typed text is left to the input handler: the IME commits it
+        // there, composed or not, and sending it here too would double it.
+        if types_text && self.marked.is_none() {
+            return;
+        }
+        if self.marked.is_some() {
+            return;
+        }
+        let press = KeyPress {
+            key: &keystroke.key,
+            key_char: keystroke.key_char.as_deref(),
+            control: modifiers.control,
+            alt: modifiers.alt,
+            shift: modifiers.shift,
+            platform: modifiers.platform,
+        };
+        if let Some(input) = key_event(press) {
+            cx.emit(TerminalEvent::Input(input));
+            cx.stop_propagation();
+            window.refresh();
+        }
+    }
+
+    fn modifier_bits(modifiers: gpui::Modifiers) -> u8 {
+        let mut bits = 0;
+        if modifiers.shift {
+            bits |= SHIFT;
+        }
+        if modifiers.control {
+            bits |= CONTROL;
+        }
+        if modifiers.alt {
+            bits |= ALT;
+        }
+        if modifiers.platform {
+            bits |= SUPER;
+        }
+        bits
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some((column, row)) = self.cell_at(event.position) else {
+            return;
+        };
+        cx.emit(TerminalEvent::Pressed { column, row });
+        let button = match event.button {
+            MouseButton::Right => crate::input::button(2),
+            MouseButton::Middle => crate::input::button(1),
+            _ => crate::input::button(0),
+        };
+        cx.emit(TerminalEvent::PointerInput {
+            column,
+            row,
+            event: mouse_event(
+                ClientMouseKind::Down(button),
+                column,
+                row,
+                Self::modifier_bits(event.modifiers),
+            ),
+        });
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some((column, row)) = self.cell_at(event.position) else {
+            return;
+        };
+        let dy = match event.delta {
+            ScrollDelta::Lines(lines) => lines.y,
+            ScrollDelta::Pixels(pixels) => f32::from(pixels.y) / f32::from(self.cell.height),
+        };
+        if dy.abs() < 0.01 {
+            return;
+        }
+        cx.emit(TerminalEvent::Wheel {
+            column,
+            row,
+            up: dy > 0.0,
+        });
+    }
+
+    fn cursor_bounds(&self) -> Option<Bounds<Pixels>> {
+        let bounds = self.bounds?;
+        let cursor = self.surface.as_ref()?.frame.cursor.as_ref()?;
+        Some(Bounds::new(
+            point(
+                bounds.origin.x + self.cell.width * f32::from(cursor.x),
+                bounds.origin.y + self.cell.height * f32::from(cursor.y),
+            ),
+            self.cell,
+        ))
+    }
+}
+
+fn utf16_len(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+impl EntityInputHandler for TerminalPane {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let marked = self.marked.as_deref().unwrap_or("");
+        let units = marked.encode_utf16().collect::<Vec<_>>();
+        let start = range.start.min(units.len());
+        let end = range.end.min(units.len()).max(start);
+        *adjusted_range = Some(start..end);
+        Some(String::from_utf16_lossy(&units[start..end]))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let end = self.marked.as_deref().map_or(0, utf16_len);
+        Some(UTF16Selection {
+            range: end..end,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.marked.as_deref().map(|marked| 0..utf16_len(marked))
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        cx.notify();
+    }
+
+    fn paste(&mut self, item: ClipboardItem, _window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
+            cx.emit(TerminalEvent::Input(ClientPaneInputEvent::Paste(text)));
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = None;
+        if let Some(input) = text_event(text) {
+            cx.emit(TerminalEvent::Input(input));
+        }
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.marked = (!new_text.is_empty()).then(|| new_text.to_owned());
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        // The IME places its candidates at the cursor.
+        self.cursor_bounds()
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: gpui::Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        None
+    }
+}
+
+impl Render for TerminalPane {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.measure(window);
+        let palette = self.palette;
+        let cell = self.cell;
+        let font = self.font.clone();
+        let entity = cx.entity();
+        let input_entity = entity.clone();
+        let focus = self.focus.clone();
+        let mut rows = Vec::new();
+        let mut cursor = None;
+        if let Some(surface) = &self.surface {
+            let frame = &surface.frame;
+            for row in 0..frame.height {
+                let runs = row_runs(frame, row, &palette);
+                let mut line = div().relative().w_full().h(cell.height).flex_none();
+                for run in runs {
+                    let left = cell.width * f32::from(run.column);
+                    if let Some(background) = run.background {
+                        line = line.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(left)
+                                .w(cell.width * f32::from(run.width))
+                                .h(cell.height)
+                                .bg(rgb(background)),
+                        );
+                    }
+                    // Why each run placed at its own column and never
+                    // wrapped: a glyph a fraction wider than the measured
+                    // cell would otherwise push the run onto a hidden line.
+                    let mut text = div()
+                        .absolute()
+                        .top_0()
+                        .left(left)
+                        .h(cell.height)
+                        .whitespace_nowrap()
+                        .text_color(rgb(run.foreground))
+                        .child(SharedString::from(run.text));
+                    if run.bold {
+                        text = text.font_weight(FontWeight::BOLD);
+                    }
+                    if run.italic {
+                        text = text.italic();
+                    }
+                    if run.underline {
+                        text = text.underline();
+                    }
+                    if run.strikethrough {
+                        text = text.line_through();
+                    }
+                    line = line.child(text);
+                }
+                rows.push(line);
+            }
+            cursor = frame.cursor.clone().filter(|cursor| cursor.visible);
+        }
+        let focused = self.focus.is_focused(window);
+        let marked = self.marked.clone();
+        div()
+            .id("terminal")
+            .key_context("Terminal")
+            .track_focus(&self.focus)
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .bg(rgb(palette.background))
+            .text_color(rgb(palette.foreground))
+            .font(font)
+            .text_size(self.font_size)
+            .line_height(cell.height)
+            .on_key_down(cx.listener(Self::key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
+            .on_scroll(cx.listener(Self::scroll))
+            .children(rows)
+            .child(
+                canvas(
+                    move |bounds, _window, cx| {
+                        entity.update(cx, |this, cx| this.layout(bounds, cx));
+                        bounds
+                    },
+                    move |bounds, _, window, cx| {
+                        if let Some(cursor) = cursor {
+                            let origin = point(
+                                bounds.origin.x + cell.width * f32::from(cursor.x),
+                                bounds.origin.y + cell.height * f32::from(cursor.y),
+                            );
+                            let caret = if focused {
+                                Bounds::new(origin, cell)
+                            } else {
+                                Bounds::new(origin, size(px(1.), cell.height))
+                            };
+                            let mut color = rgb(palette.foreground);
+                            color.a = if marked.is_some() { 0.0 } else { 0.55 };
+                            window.paint_quad(fill(caret, color));
+                        }
+                        window.handle_input(
+                            &focus,
+                            ElementInputHandler::new(bounds, input_entity),
+                            cx,
+                        );
+                    },
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
+            )
+            .children(
+                self.marked
+                    .clone()
+                    .zip(self.cursor_offset())
+                    .map(|(marked, (x, y))| {
+                        div()
+                            .absolute()
+                            .left(cell.width * f32::from(x))
+                            .top(cell.height * f32::from(y))
+                            .bg(rgb(palette.background))
+                            .text_color(rgb(palette.foreground))
+                            .underline()
+                            .child(SharedString::from(marked))
+                    }),
+            )
+    }
+}
+
+impl TerminalPane {
+    fn cursor_offset(&self) -> Option<(u16, u16)> {
+        let cursor = self.surface.as_ref()?.frame.cursor.as_ref()?;
+        Some((cursor.x, cursor.y))
+    }
+}

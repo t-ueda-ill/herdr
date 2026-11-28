@@ -1,0 +1,62 @@
+# herdr-gpui
+
+A desktop window for a herdr server. The sidebar switches between two
+layers:
+
+- **Spaces** lists each space with its agents under it, most urgent first.
+  Click a space or an agent to focus it.
+- **Files** shows the files of the space you are in. The row at the top
+  names that space, drawn like its row in the space list; click it to pick
+  another space. The `Spaces` switch counts blocked agents in other spaces.
+
+Files open as documents in the main area, beside the terminals of the space,
+so an agent's edit can be read next to the agent. Documents are edited in
+place and saved with `Ctrl+S`; the server refuses a save when the file
+changed on disk since it was read, so an agent's edit is never overwritten.
+Content search (`Ctrl+Shift+F`) lists matches in the main area.
+
+## Running
+
+```sh
+herdr-gpui                              # this machine (on Windows: the default WSL distribution)
+herdr-gpui --target wsl:Ubuntu          # a WSL distribution, through wsl.exe
+herdr-gpui --target devbox              # an ssh destination
+herdr-gpui --session work --layer files --open src/main.rs --search TODO
+```
+
+The window starts `herdr remote-client-bridge` on the target and speaks the
+stable client endpoint protocol over its stdio, so the target needs a herdr
+that supports endpoint generation 1. `--herdr <program>` (or
+`HERDR_GPUI_HERDR`) names the local `herdr` program.
+
+| Key | Action |
+| --- | --- |
+| `Ctrl+Shift+E` | Switch between Spaces and Files |
+| `Ctrl+Shift+F` | Search the files of the current space |
+| `Ctrl+S` | Save the shown document |
+| `Ctrl+Shift+W` | Close the shown document or search |
+| `Ctrl+Shift+R` | List the files again |
+| `↑` `↓` `←` `→` `Enter` | Walk the sidebar |
+| `Ctrl+Shift+V` | Paste into the terminal |
+
+Typing in the terminal goes through the window's input method, so IME
+composition is shown at the cursor and committed text is sent to the pane.
+
+Files of an ssh or container space are listed and read through that pane;
+writing, search and file operations are offered for spaces on the server's
+host.
+
+## Building
+
+The crate is a workspace member but not a default member, so the herdr build
+and CI do not need GPUI's system libraries.
+
+```sh
+cargo build -p herdr-gpui --release
+```
+
+On Linux, GPUI needs the development files of xkbcommon, wayland, x11/xcb,
+fontconfig and freetype (Debian/Ubuntu: `libxkbcommon-dev libxkbcommon-x11-dev
+libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev`).
+On Windows it builds with the MSVC toolchain and the Zig version herdr's
+`ghostty-vt` needs.
