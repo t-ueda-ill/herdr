@@ -77,6 +77,10 @@ impl TerminalPane {
         cx.notify();
     }
 
+    pub fn font(&self) -> Font {
+        self.font.clone()
+    }
+
     pub fn grid(&self) -> Option<(u16, u16)> {
         self.grid
     }

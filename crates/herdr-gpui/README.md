@@ -13,7 +13,13 @@ Files open as documents in the main area, beside the terminals of the space,
 so an agent's edit can be read next to the agent. Documents are edited in
 place and saved with `Ctrl+S`; the server refuses a save when the file
 changed on disk since it was read, so an agent's edit is never overwritten.
-Content search (`Ctrl+Shift+F`) lists matches in the main area.
+Content search (`Ctrl+Shift+F`) lists matches in the main area. Changed
+files are coloured in the tree from `git status`, and a folder that holds a
+change is marked even while closed; `diff` (or `Ctrl+Shift+D`) shows a
+document's changes against `HEAD`. Images open as images. Open documents,
+the tree and its Git state are read again every two seconds, so an agent's
+edit shows without asking; a document with unsaved edits keeps them and is
+marked as changed on disk instead.
 
 ## Running
 
@@ -22,6 +28,7 @@ herdr-gpui                              # this machine (on Windows: the default 
 herdr-gpui --target wsl:Ubuntu          # a WSL distribution, through wsl.exe
 herdr-gpui --target devbox              # an ssh destination
 herdr-gpui --session work --layer files --open src/main.rs --search TODO
+herdr-gpui --diff src/main.rs             # open with a file's changes shown
 ```
 
 The window starts `herdr remote-client-bridge` on the target and speaks the
@@ -36,15 +43,17 @@ that supports endpoint generation 1. `--herdr <program>` (or
 | `Ctrl+S` | Save the shown document |
 | `Ctrl+Shift+W` | Close the shown document or search |
 | `Ctrl+Shift+R` | List the files again |
+| `Ctrl+Shift+D` | Switch the shown document between its text and its changes against `HEAD` |
 | `↑` `↓` `←` `→` `Enter` | Walk the sidebar |
 | `Ctrl+Shift+V` | Paste into the terminal |
 
 Typing in the terminal goes through the window's input method, so IME
 composition is shown at the cursor and committed text is sent to the pane.
 
-Files of an ssh or container space are listed and read through that pane;
-writing, search and file operations are offered for spaces on the server's
-host.
+Files of an ssh or container space are listed, read and saved through that
+pane (`pane.file.write`, which also refuses a file changed since it was
+read); search, Git state, images and file operations are offered for spaces
+on the server's host.
 
 ## Building
 

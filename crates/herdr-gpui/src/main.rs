@@ -35,7 +35,7 @@ fn default_font_family() -> &'static str {
     }
 }
 
-const USAGE: &str = "usage: herdr-gpui [--target local|wsl:<distribution>|<ssh destination>] [--session <name>] [--herdr <program>] [--layer spaces|files] [--open <path>]... [--search <text>] [--font <family>] [--font-size <px>]";
+const USAGE: &str = "usage: herdr-gpui [--target local|wsl:<distribution>|<ssh destination>] [--session <name>] [--herdr <program>] [--layer spaces|files] [--open <path>]... [--diff <path>] [--search <text>] [--font <family>] [--font-size <px>]";
 
 fn parse_options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut options = Options {
@@ -76,6 +76,7 @@ fn parse_options(mut args: impl Iterator<Item = String>) -> Result<Options, Stri
             }
             "--open" => options.startup.open.push(value("--open")?),
             "--search" => options.startup.search = Some(value("--search")?),
+            "--diff" => options.startup.diff = Some(value("--diff")?),
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument `{other}`\n{USAGE}")),
         }

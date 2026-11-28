@@ -4,9 +4,10 @@
 
 use herdr::api::schema::DirectoryEntry;
 use herdr::api::schema::{
-    DirectoryListParams, FileChange, FileCollision, FileOperation, FileReadParams,
-    FilesOperateParams, FilesReplaceParams, FilesSearchParams, Method, PaneDirectoryListParams,
-    PaneFileReadParams, PaneScrollParams, PaneTarget, ResponseResult, TabTarget, WorkspaceTarget,
+    DirectoryListParams, FileChange, FileCollision, FileDiffParams, FileOperation,
+    FileReadBytesParams, FileReadParams, FilesGitStatusParams, FilesOperateParams,
+    FilesReplaceParams, FilesSearchParams, Method, PaneDirectoryListParams, PaneFileReadParams,
+    PaneFileWriteParams, PaneScrollParams, PaneTarget, ResponseResult, TabTarget, WorkspaceTarget,
 };
 use herdr::protocol::{ClientShellSnapshot, PaneSurfacePane};
 
@@ -68,14 +69,65 @@ pub fn read_file(
 }
 
 /// Writes `text` over the revision it was edited from; the server refuses a
-/// file that changed since, so an agent's edit is never overwritten.
-pub fn save_file(path: &str, revision: &str, text: &str) -> Method {
-    Method::FilesReplace(FilesReplaceParams {
-        changes: vec![FileChange {
+/// file that changed since, so an agent's edit is never overwritten. An ssh
+/// or container space writes through its pane.
+pub fn save_file(
+    snapshot: &ClientShellSnapshot,
+    workspace_id: &str,
+    path: &str,
+    revision: &str,
+    text: &str,
+) -> Method {
+    match off_host_pane(snapshot, workspace_id) {
+        Some(pane_id) => Method::PaneFileWrite(PaneFileWriteParams {
+            pane_id,
             path: path.to_owned(),
             revision: revision.to_owned(),
             text: text.to_owned(),
-        }],
+        }),
+        None => Method::FilesReplace(FilesReplaceParams {
+            changes: vec![FileChange {
+                path: path.to_owned(),
+                revision: revision.to_owned(),
+                text: text.to_owned(),
+            }],
+        }),
+    }
+}
+
+/// The revision a save answer reports for `path`, or why it was refused.
+pub fn saved_revision(path: &str, result: ResponseResult) -> Result<String, String> {
+    match result {
+        ResponseResult::FilesChanged { outcomes } => {
+            let outcome = outcomes
+                .into_iter()
+                .find(|outcome| outcome.path == path)
+                .ok_or_else(|| "the server did not report the file".to_owned())?;
+            match outcome.error {
+                Some(error) => Err(error),
+                None => Ok(outcome.revision.unwrap_or_default()),
+            }
+        }
+        ResponseResult::PaneFileWritten(written) => Ok(written.revision),
+        _ => Err("unexpected answer to a save".into()),
+    }
+}
+
+pub fn git_status(root: &str) -> Method {
+    Method::FilesGitStatus(FilesGitStatusParams {
+        root: root.to_owned(),
+    })
+}
+
+pub fn diff(path: &str) -> Method {
+    Method::FileDiff(FileDiffParams {
+        path: path.to_owned(),
+    })
+}
+
+pub fn read_bytes(path: &str) -> Method {
+    Method::FileReadBytes(FileReadBytesParams {
+        path: path.to_owned(),
     })
 }
 
@@ -152,6 +204,69 @@ pub fn document(result: ResponseResult) -> Option<(String, Option<String>, Strin
     };
     let text = (!document.unchanged).then_some(document.text);
     Some((document.path, text, document.revision))
+}
+
+/// Endpoint requests waiting their turn. Why one at a time: the server
+/// takes one command per connection and refuses another while it runs.
+#[derive(Default)]
+pub struct RequestQueue {
+    queued: std::collections::VecDeque<(String, Method)>,
+    in_flight: Option<(String, std::time::Instant)>,
+}
+
+impl RequestQueue {
+    pub fn push(&mut self, id: String, method: Method) {
+        self.queued.push_back((id, method));
+    }
+
+    /// The request to send now, if none is waiting for its answer.
+    pub fn next(&mut self, now: std::time::Instant) -> Option<(String, Method)> {
+        if self.in_flight.is_some() {
+            return None;
+        }
+        let (id, method) = self.queued.pop_front()?;
+        self.in_flight = Some((id.clone(), now));
+        Some((id, method))
+    }
+
+    /// The answer to `id` arrived. Returns whether it was the one in flight.
+    pub fn finish(&mut self, id: &str) -> bool {
+        if self
+            .in_flight
+            .as_ref()
+            .is_some_and(|(current, _)| current == id)
+        {
+            self.in_flight = None;
+            return true;
+        }
+        false
+    }
+
+    /// Gives up on a request unanswered after `timeout`, so one lost answer
+    /// does not stop every later request. Returns its id.
+    pub fn expire(
+        &mut self,
+        now: std::time::Instant,
+        timeout: std::time::Duration,
+    ) -> Option<String> {
+        let (id, since) = self.in_flight.as_ref()?;
+        if now.duration_since(*since) < timeout {
+            return None;
+        }
+        let id = id.clone();
+        self.in_flight = None;
+        Some(id)
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.in_flight.is_none() && self.queued.is_empty()
+    }
+
+    /// Drops everything, as after the connection closes.
+    pub fn clear(&mut self) {
+        self.queued.clear();
+        self.in_flight = None;
+    }
 }
 
 /// The pane at a surface cell.
@@ -255,11 +370,78 @@ mod tests {
     }
 
     #[test]
-    fn a_save_names_the_revision_it_was_edited_from() {
-        let Method::FilesReplace(params) = save_file("/r/a", "rev7", "text") else {
-            panic!("a save replaces the file");
+    fn a_save_names_the_revision_it_was_edited_from_and_goes_through_an_off_host_pane() {
+        let mut snapshot = crate::model::tests_support::snapshot();
+        let Method::FilesReplace(params) = save_file(&snapshot, "a", "/r/a", "rev7", "text") else {
+            panic!("a host save replaces the file");
         };
         assert_eq!(params.changes[0].revision, "rev7");
+        snapshot.panes[0].container = Some("app".into());
+        let Method::PaneFileWrite(params) =
+            save_file(&snapshot, "a", "/srv/a", "cksum:1:2", "text")
+        else {
+            panic!("a container save writes through the pane");
+        };
+        assert_eq!(params.pane_id, "pa");
+        assert_eq!(params.revision, "cksum:1:2");
+    }
+
+    #[test]
+    fn a_save_answer_yields_the_new_revision_or_the_refusal() {
+        use herdr::api::schema::FileOutcome;
+        let outcome = |error: Option<&str>| ResponseResult::FilesChanged {
+            outcomes: vec![FileOutcome {
+                path: "/r/a".into(),
+                destination: None,
+                error: error.map(str::to_owned),
+                revision: Some("rev8".into()),
+            }],
+        };
+        assert_eq!(saved_revision("/r/a", outcome(None)), Ok("rev8".into()));
+        assert_eq!(
+            saved_revision("/r/a", outcome(Some("changed"))),
+            Err("changed".into())
+        );
+    }
+
+    #[test]
+    fn requests_go_out_one_at_a_time_in_order() {
+        let now = std::time::Instant::now();
+        let mut queue = RequestQueue::default();
+        queue.push("r1".into(), focus_tab("t1"));
+        queue.push("r2".into(), focus_tab("t2"));
+        assert_eq!(queue.next(now).map(|(id, _)| id).as_deref(), Some("r1"));
+        assert!(queue.next(now).is_none(), "r2 waits for r1's answer");
+        assert!(
+            !queue.finish("r2"),
+            "an answer to another request does not free the lane"
+        );
+        assert!(queue.finish("r1"));
+        assert_eq!(queue.next(now).map(|(id, _)| id).as_deref(), Some("r2"));
+        assert!(queue.finish("r2"));
+        assert!(queue.is_idle());
+    }
+
+    #[test]
+    fn an_unanswered_request_is_given_up_after_the_timeout() {
+        let start = std::time::Instant::now();
+        let timeout = std::time::Duration::from_secs(30);
+        let mut queue = RequestQueue::default();
+        queue.push("lost".into(), focus_tab("t1"));
+        queue.push("next".into(), focus_tab("t2"));
+        queue.next(start);
+        assert_eq!(
+            queue.expire(start + std::time::Duration::from_secs(5), timeout),
+            None
+        );
+        assert_eq!(
+            queue.expire(start + timeout, timeout).as_deref(),
+            Some("lost")
+        );
+        assert_eq!(
+            queue.next(start + timeout).map(|(id, _)| id).as_deref(),
+            Some("next")
+        );
     }
 
     #[test]

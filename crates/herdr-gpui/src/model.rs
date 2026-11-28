@@ -194,6 +194,33 @@ pub struct FilesTree {
     pub loading: BTreeSet<String>,
     pub selected: Option<String>,
     pub error: Option<String>,
+    /// Porcelain codes of changed paths, by absolute path.
+    pub git: BTreeMap<String, String>,
+    /// Folders holding a changed path somewhere below them.
+    pub changed_dirs: BTreeSet<String>,
+}
+
+/// How a changed path reads at a glance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Modified,
+    Added,
+    Deleted,
+    Conflicted,
+}
+
+/// The change a two-letter porcelain code names.
+pub fn change_of(code: &str) -> Option<Change> {
+    let mut chars = code.chars();
+    let index = chars.next().unwrap_or(' ');
+    let tree = chars.next().unwrap_or(' ');
+    Some(match (index, tree) {
+        ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D') => Change::Conflicted,
+        ('?', '?') | ('A', _) => Change::Added,
+        ('D', _) | (_, 'D') => Change::Deleted,
+        (' ', ' ') | ('!', '!') => return None,
+        _ => Change::Modified,
+    })
 }
 
 pub fn join_path(directory: &str, name: &str) -> String {
@@ -314,6 +341,32 @@ impl FilesTree {
         }
     }
 
+    /// Records a `files.git_status` answer, marking every folder above a
+    /// changed path so a closed folder still shows it holds changes.
+    pub fn apply_git(&mut self, entries: impl IntoIterator<Item = (String, String)>) {
+        self.git.clear();
+        self.changed_dirs.clear();
+        for (path, code) in entries {
+            let mut parent = path.as_str();
+            while let Some((above, _)) = parent.rsplit_once('/') {
+                if above.is_empty() {
+                    break;
+                }
+                self.changed_dirs.insert(above.to_owned());
+                parent = above;
+            }
+            self.git.insert(path, code);
+        }
+    }
+
+    /// The change shown on a row: its own, or for a folder that it holds one.
+    pub fn row_change(&self, row: &FileRow) -> Option<Change> {
+        if let Some(code) = self.git.get(&row.path) {
+            return change_of(code);
+        }
+        (row.directory && self.changed_dirs.contains(&row.path)).then_some(Change::Modified)
+    }
+
     /// Folders to list again after the tree may have changed on disk.
     pub fn visible_directories(&self) -> Vec<String> {
         let mut directories = Vec::new();
@@ -397,6 +450,54 @@ pub enum MainTab {
     Document(String),
     /// Content search results across the space.
     Search,
+    /// How a file differs from `HEAD`.
+    Diff(String),
+}
+
+/// A file's diff as last read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiffView {
+    pub text: String,
+    pub truncated: bool,
+}
+
+/// How a diff line is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffLine {
+    Added,
+    Removed,
+    Hunk,
+    Header,
+    Context,
+}
+
+pub fn diff_line(line: &str) -> DiffLine {
+    if line.starts_with("+++")
+        || line.starts_with("---")
+        || line.starts_with("diff ")
+        || line.starts_with("index ")
+    {
+        DiffLine::Header
+    } else if line.starts_with('+') {
+        DiffLine::Added
+    } else if line.starts_with('-') {
+        DiffLine::Removed
+    } else if line.starts_with("@@") {
+        DiffLine::Hunk
+    } else {
+        DiffLine::Context
+    }
+}
+
+/// Whether a file is shown as an image rather than as text.
+pub fn is_image(path: &str) -> bool {
+    matches!(
+        path.rsplit('.')
+            .next()
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg")
+    )
 }
 
 /// Content search across the files of the current space.
@@ -419,6 +520,7 @@ pub struct Model {
     pub documents: Vec<Document>,
     pub main: Option<MainTab>,
     pub search: Search,
+    pub diffs: std::collections::HashMap<String, DiffView>,
     pub status: String,
 }
 
@@ -454,6 +556,16 @@ impl Model {
     pub fn open_document(&mut self, path: &str) -> bool {
         self.main = Some(MainTab::Document(path.to_owned()));
         self.document(path).is_none()
+    }
+
+    /// The documents to read again for changes made on disk: the unedited
+    /// ones, with the revision each was read at.
+    pub fn documents_to_poll(&self) -> Vec<(String, String)> {
+        self.documents
+            .iter()
+            .filter(|document| !document.revision.is_empty())
+            .map(|document| (document.path.clone(), document.revision.clone()))
+            .collect()
     }
 
     /// Closes a document tab and shows its neighbour.
@@ -747,6 +859,75 @@ mod tests {
         assert_eq!(
             document.revision, "r2",
             "a save must still name the revision it edited"
+        );
+    }
+
+    #[test]
+    fn porcelain_codes_read_as_one_change_each() {
+        assert_eq!(change_of(" M"), Some(Change::Modified));
+        assert_eq!(change_of("M "), Some(Change::Modified));
+        assert_eq!(change_of("??"), Some(Change::Added));
+        assert_eq!(change_of("A "), Some(Change::Added));
+        assert_eq!(change_of(" D"), Some(Change::Deleted));
+        assert_eq!(change_of("UU"), Some(Change::Conflicted));
+        assert_eq!(change_of("  "), None);
+    }
+
+    #[test]
+    fn a_closed_folder_shows_that_it_holds_changes() {
+        let mut tree = FilesTree::default();
+        tree.apply_listing(
+            "/repo",
+            "/repo",
+            vec![
+                entry("src", DirectoryEntryKind::Dir),
+                entry("README.md", DirectoryEntryKind::File),
+            ],
+        );
+        tree.apply_git([("/repo/src/deep/main.rs".to_owned(), " M".to_owned())]);
+        let rows = tree.rows();
+        assert_eq!(
+            tree.row_change(&rows[0]),
+            Some(Change::Modified),
+            "src holds a change"
+        );
+        assert_eq!(tree.row_change(&rows[1]), None);
+        tree.apply_git([("/repo/README.md".to_owned(), "??".to_owned())]);
+        let rows = tree.rows();
+        assert_eq!(
+            tree.row_change(&rows[0]),
+            None,
+            "a new status replaces the old one"
+        );
+        assert_eq!(tree.row_change(&rows[1]), Some(Change::Added));
+    }
+
+    #[test]
+    fn diff_lines_are_told_apart_by_their_prefix() {
+        assert_eq!(diff_line("+++ b/a"), DiffLine::Header);
+        assert_eq!(diff_line("+added"), DiffLine::Added);
+        assert_eq!(diff_line("-removed"), DiffLine::Removed);
+        assert_eq!(diff_line("@@ -1 +1 @@"), DiffLine::Hunk);
+        assert_eq!(diff_line(" same"), DiffLine::Context);
+    }
+
+    #[test]
+    fn images_are_known_by_their_extension() {
+        assert!(is_image("/r/logo.PNG"));
+        assert!(is_image("/r/a.svg"));
+        assert!(!is_image("/r/main.rs"));
+    }
+
+    #[test]
+    fn only_read_documents_are_polled() {
+        let mut model = Model::default();
+        model.apply_document("/a".into(), "x".into(), "r1".into());
+        model
+            .documents
+            .push(Document::new("/b".into(), String::new(), String::new()));
+        assert_eq!(
+            model.documents_to_poll(),
+            [("/a".to_owned(), "r1".to_owned())]
         );
     }
 

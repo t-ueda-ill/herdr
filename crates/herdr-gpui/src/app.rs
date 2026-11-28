@@ -27,7 +27,14 @@ use crate::terminal::{TerminalEvent, TerminalPane};
 
 actions!(
     herdr,
-    [SaveFile, ToggleLayer, FocusSearch, CloseTab, RefreshFiles]
+    [
+        SaveFile,
+        ToggleLayer,
+        FocusSearch,
+        CloseTab,
+        RefreshFiles,
+        ShowDiff
+    ]
 );
 
 /// Keys the window handles itself. Why ctrl+shift: plain ctrl chords
@@ -39,6 +46,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-f", FocusSearch, None),
         KeyBinding::new("ctrl-shift-w", CloseTab, None),
         KeyBinding::new("ctrl-shift-r", RefreshFiles, None),
+        KeyBinding::new("ctrl-shift-d", ShowDiff, None),
     ]);
 }
 
@@ -75,6 +83,40 @@ fn dot(status: AgentStatus) -> impl IntoElement {
         .bg(rgb(status_color(status)))
 }
 
+fn change_color(change: crate::model::Change) -> u32 {
+    match change {
+        crate::model::Change::Modified => color::WORKING,
+        crate::model::Change::Added => color::DONE,
+        crate::model::Change::Deleted | crate::model::Change::Conflicted => color::BLOCKED,
+    }
+}
+
+fn change_mark(change: crate::model::Change) -> &'static str {
+    match change {
+        crate::model::Change::Modified => "M",
+        crate::model::Change::Added => "A",
+        crate::model::Change::Deleted => "D",
+        crate::model::Change::Conflicted => "!",
+    }
+}
+
+fn image_format(path: &str) -> gpui::ImageFormat {
+    match path
+        .rsplit('.')
+        .next()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("jpg" | "jpeg") => gpui::ImageFormat::Jpeg,
+        Some("gif") => gpui::ImageFormat::Gif,
+        Some("webp") => gpui::ImageFormat::Webp,
+        Some("svg") => gpui::ImageFormat::Svg,
+        Some("bmp") => gpui::ImageFormat::Bmp,
+        Some("ico") => gpui::ImageFormat::Ico,
+        _ => gpui::ImageFormat::Png,
+    }
+}
+
 /// The language the editor highlights a file as.
 fn language_for(path: &str) -> &'static str {
     match path.rsplit('.').next().unwrap_or_default() {
@@ -99,6 +141,8 @@ pub struct Startup {
     /// Files to open, absolute or relative to the space's root.
     pub open: Vec<String>,
     pub search: Option<String>,
+    /// A file whose changes against `HEAD` to show.
+    pub diff: Option<String>,
 }
 
 /// Matches drawn at once. Why a cap: every match is a row of the window,
@@ -109,11 +153,26 @@ const SHOWN_MATCHES: usize = 500;
 enum Pending {
     List,
     Read,
-    Save { path: String, text: String },
+    /// A background reread of an open document.
+    Poll,
+    Save {
+        path: String,
+        text: String,
+    },
     Search(u64),
     Operate,
+    GitStatus,
+    Diff(String),
+    Bytes(String),
     Ignore,
 }
+
+/// How long an endpoint request may go unanswered before the next one goes.
+const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How often open documents, the tree and its Git state are read again, so
+/// an agent's edit shows without asking.
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// An inline prompt in the files layer.
 #[derive(Clone, Debug)]
@@ -130,9 +189,11 @@ pub struct HerdrApp {
     connection: Option<Connection>,
     methods: Vec<String>,
     pending: HashMap<String, Pending>,
+    queue: requests::RequestQueue,
     next_request: u64,
     terminal: Entity<TerminalPane>,
     editors: HashMap<String, Entity<EditorState>>,
+    images: HashMap<String, Arc<gpui::Image>>,
     search_input: Entity<InputState>,
     prompt: Option<Prompt>,
     prompt_input: Entity<InputState>,
@@ -189,9 +250,11 @@ impl HerdrApp {
             connection: None,
             methods: Vec::new(),
             pending: HashMap::new(),
+            queue: requests::RequestQueue::default(),
             next_request: 0,
             terminal,
             editors: HashMap::new(),
+            images: HashMap::new(),
             search_input,
             prompt: None,
             prompt_input,
@@ -206,6 +269,7 @@ impl HerdrApp {
         app.startup = Some(startup);
         app.model.status = format!("connecting to {}…", app.target.label());
         app.connect(window, cx);
+        app.start_polling(window, cx);
         app
     }
 
@@ -268,10 +332,22 @@ impl HerdrApp {
         let Some(boot_id) = self.model.snapshot.as_ref().map(|s| s.boot_id.clone()) else {
             return;
         };
+        let _ = boot_id;
         self.next_request += 1;
         let id = format!("gpui-{}", self.next_request);
         self.pending.insert(id.clone(), pending);
-        self.send(request_message(&boot_id, &id, method));
+        self.queue.push(id, method);
+        self.pump();
+    }
+
+    /// Sends the next queued request when the lane is free.
+    fn pump(&mut self) {
+        let Some(boot_id) = self.model.snapshot.as_ref().map(|s| s.boot_id.clone()) else {
+            return;
+        };
+        if let Some((id, method)) = self.queue.next(std::time::Instant::now()) {
+            self.send(request_message(&boot_id, &id, method));
+        }
     }
 
     fn supports(&self, method: &str) -> bool {
@@ -311,12 +387,16 @@ impl HerdrApp {
                     .update(cx, |terminal, cx| terminal.set_surface(surface, cx));
             }
             Event::Response { request_id, result } => {
+                self.queue.finish(&request_id);
                 if let Some(pending) = self.pending.remove(&request_id) {
                     self.on_response(pending, *result, window, cx);
                 }
+                self.pump();
             }
             Event::Notice(notice) => self.model.status = notice,
             Event::Closed(reason) => {
+                self.queue.clear();
+                self.pending.clear();
                 self.model.status = reason;
                 self.connection = None;
             }
@@ -348,34 +428,66 @@ impl HerdrApp {
         match pending {
             Pending::List => {
                 if let Some((root, path, entries)) = requests::listing(result) {
+                    let first = self.model.files.root.is_none();
                     self.model.files.apply_listing(&root, &path, entries);
+                    if first {
+                        self.request_git_status();
+                    }
                     self.run_startup(&root, window, cx);
                 }
             }
-            Pending::Read => {
+            Pending::Read | Pending::Poll => {
                 if let Some((path, Some(text), revision)) = requests::document(result) {
                     self.model.apply_document(path.clone(), text, revision);
                     self.sync_editor(&path, window, cx);
                 }
             }
-            Pending::Save { path, text } => {
-                if let ResponseResult::FilesChanged { outcomes } = result {
-                    let outcome = outcomes.into_iter().find(|o| o.path == path);
-                    match outcome {
-                        Some(outcome) if outcome.error.is_none() => {
-                            if let Some(document) = self.model.document_mut(&path) {
-                                document.apply_saved(text, outcome.revision.unwrap_or_default());
-                            }
-                            self.model.status = format!("saved {path}");
+            Pending::Save { path, text } => match requests::saved_revision(&path, result) {
+                Ok(revision) => {
+                    if let Some(document) = self.model.document_mut(&path) {
+                        document.apply_saved(text, revision);
+                    }
+                    self.model.status = format!("saved {}", self.shown_path(&path));
+                    self.request_git_status();
+                }
+                Err(error) => {
+                    if let Some(document) = self.model.document_mut(&path) {
+                        document.conflict = true;
+                    }
+                    self.model.status = format!("not saved: {error}");
+                }
+            },
+            Pending::GitStatus => {
+                if let ResponseResult::FilesGitStatus { entries, .. } = result {
+                    self.model
+                        .files
+                        .apply_git(entries.into_iter().map(|entry| (entry.path, entry.code)));
+                }
+            }
+            Pending::Diff(path) => {
+                if let ResponseResult::FileDiff {
+                    diff, truncated, ..
+                } = result
+                {
+                    self.model.diffs.insert(
+                        path,
+                        crate::model::DiffView {
+                            text: diff,
+                            truncated,
+                        },
+                    );
+                }
+            }
+            Pending::Bytes(path) => {
+                if let ResponseResult::FileBytes { data, .. } = result {
+                    use base64::Engine as _;
+                    match base64::engine::general_purpose::STANDARD.decode(data) {
+                        Ok(bytes) => {
+                            let format = image_format(&path);
+                            self.images
+                                .insert(path, Arc::new(gpui::Image::from_bytes(format, bytes)));
                         }
-                        Some(outcome) => {
-                            if let Some(document) = self.model.document_mut(&path) {
-                                document.conflict = true;
-                            }
-                            self.model.status =
-                                format!("not saved: {}", outcome.error.unwrap_or_default());
-                        }
-                        None => {}
+                        Err(error) => self.model.status = format!("bad image data: {error}"),
                     }
                 }
             }
@@ -457,6 +569,15 @@ impl HerdrApp {
                 join_path(root, path.trim_start_matches("./"))
             };
             self.open_file(path, cx);
+        }
+        if let Some(path) = startup.diff {
+            let path = if path.starts_with('/') {
+                path
+            } else {
+                join_path(root, path.trim_start_matches("./"))
+            };
+            self.open_file(path.clone(), cx);
+            self.show_diff(path, cx);
         }
         if let Some(query) = startup.search {
             self.search_input
@@ -562,6 +683,25 @@ impl HerdrApp {
 
     fn open_file(&mut self, path: String, cx: &mut Context<Self>) {
         self.model.files.selected = Some(path.clone());
+        if crate::model::is_image(&path) {
+            self.model.main = Some(MainTab::Document(path.clone()));
+            if !self.images.contains_key(&path) {
+                if self.supports("file.read_bytes") && !current_space_off_host(&self.model) {
+                    self.request(requests::read_bytes(&path), Pending::Bytes(path.clone()));
+                } else {
+                    self.model.status = "images of this space cannot be shown here".into();
+                }
+            }
+            if self.model.document(&path).is_none() {
+                self.model.documents.push(crate::model::Document::new(
+                    path,
+                    String::new(),
+                    String::new(),
+                ));
+            }
+            cx.notify();
+            return;
+        }
         if self.model.open_document(&path) {
             let (Some(snapshot), Some(workspace)) = (
                 self.model.snapshot.as_ref(),
@@ -582,12 +722,30 @@ impl HerdrApp {
         let Some(document) = self.model.document(&path) else {
             return;
         };
-        if !self.supports("files.replace") || current_space_off_host(&self.model) {
-            self.model.status = "this space's files cannot be written from here".into();
+        let off_host = current_space_off_host(&self.model);
+        let method_name = if off_host {
+            "pane.file.write"
+        } else {
+            "files.replace"
+        };
+        if !self.supports(method_name) {
+            self.model.status = "this server cannot save files of this space".into();
             cx.notify();
             return;
         }
-        let method = requests::save_file(&path, &document.revision, &document.text);
+        let (Some(snapshot), Some(workspace)) = (
+            self.model.snapshot.as_ref(),
+            self.model.files.workspace_id.as_deref(),
+        ) else {
+            return;
+        };
+        let method = requests::save_file(
+            snapshot,
+            workspace,
+            &path,
+            &document.revision,
+            &document.text,
+        );
         let text = document.text.clone();
         self.request(method, Pending::Save { path, text });
         self.model.status = "saving…".into();
@@ -616,9 +774,100 @@ impl HerdrApp {
                 self.editors.remove(&path);
             }
             MainTab::Search => self.model.main = None,
+            MainTab::Diff(path) => {
+                self.model.diffs.remove(&path);
+                self.model.main = Some(MainTab::Document(path));
+            }
             MainTab::Terminals => {}
         }
         cx.notify();
+    }
+
+    /// Reads open documents, the tree and its Git state again every
+    /// `POLL_INTERVAL`, so edits made on disk by agents show by themselves.
+    fn start_polling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor().timer(POLL_INTERVAL).await;
+            if this.update(cx, |this, cx| this.poll(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        if self.connection.is_none() || self.model.snapshot.is_none() {
+            return;
+        }
+        if let Some(lost) = self
+            .queue
+            .expire(std::time::Instant::now(), REQUEST_TIMEOUT)
+        {
+            self.pending.remove(&lost);
+            self.pump();
+        }
+        // Why only on an idle lane: a slow off-host link would otherwise pile
+        // up rereads behind the reader's own requests.
+        if !self.queue.is_idle() {
+            return;
+        }
+        if let (Some(snapshot), Some(workspace)) = (
+            self.model.snapshot.as_ref(),
+            self.model.files.workspace_id.clone(),
+        ) {
+            let methods = self
+                .model
+                .documents_to_poll()
+                .into_iter()
+                .filter(|(path, _)| !crate::model::is_image(path))
+                .map(|(path, revision)| {
+                    requests::read_file(snapshot, &workspace, &path, Some(revision))
+                })
+                .collect::<Vec<_>>();
+            for method in methods {
+                self.request(method, Pending::Poll);
+            }
+        }
+        self.refresh_files();
+        self.request_git_status();
+        if let MainTab::Diff(path) = self.model.main_tab() {
+            self.request(requests::diff(&path), Pending::Diff(path));
+        }
+        cx.notify();
+    }
+
+    fn request_git_status(&mut self) {
+        if !self.supports("files.git_status") || current_space_off_host(&self.model) {
+            return;
+        }
+        if self
+            .pending
+            .values()
+            .any(|pending| matches!(pending, Pending::GitStatus))
+        {
+            return;
+        }
+        if let Some(root) = self.model.files.root.clone() {
+            self.request(requests::git_status(&root), Pending::GitStatus);
+        }
+    }
+
+    fn show_diff(&mut self, path: String, cx: &mut Context<Self>) {
+        self.request(requests::diff(&path), Pending::Diff(path.clone()));
+        self.model.main = Some(MainTab::Diff(path));
+        cx.notify();
+    }
+
+    /// Switches the shown document between its text and its diff.
+    fn toggle_diff(&mut self, _: &ShowDiff, _window: &mut Window, cx: &mut Context<Self>) {
+        match self.model.main_tab() {
+            MainTab::Document(path) => self.show_diff(path, cx),
+            MainTab::Diff(path) => {
+                self.model.main = Some(MainTab::Document(path));
+                cx.notify();
+            }
+            _ => {}
+        }
     }
 
     fn refresh(&mut self, _: &RefreshFiles, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1187,6 +1436,7 @@ impl HerdrApp {
                 let path = row.path.clone();
                 let is_selected = selected.as_deref() == Some(row.path.as_str());
                 let directory = row.directory;
+                let change = self.model.files.row_change(&row);
                 let icon = if directory {
                     if row.expanded {
                         "▾"
@@ -1215,7 +1465,26 @@ impl HerdrApp {
                     .when(is_selected, |this| this.bg(rgb(color::SELECTED)))
                     .hover(|this| this.bg(rgb(color::HOVER)))
                     .child(div().w(px(10.)).text_color(rgb(color::MUTED)).child(icon))
-                    .child(row.name.clone())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .overflow_hidden()
+                            .when_some(change.map(change_color), |this, color| {
+                                this.text_color(rgb(color))
+                            })
+                            .child(row.name.clone()),
+                    )
+                    .when_some(change.filter(|_| !directory), |this, change| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(change_color(change)))
+                                .child(change_mark(change)),
+                        )
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if directory {
                             this.model.files.selected = Some(path.clone());
@@ -1342,6 +1611,17 @@ impl HerdrApp {
                 .into_any_element(),
             );
         }
+        if let MainTab::Diff(path) = &main {
+            tabs.push(
+                tab(
+                    "diff-tab".into(),
+                    format!("Δ {}", path.rsplit('/').next().unwrap_or(path)),
+                    true,
+                    false,
+                )
+                .into_any_element(),
+            );
+        }
         if !self.model.search.query.is_empty() {
             tabs.push(
                 tab(
@@ -1380,6 +1660,7 @@ impl HerdrApp {
                 .into_any_element();
         };
         let markdown = language_for(path) == "markdown";
+        let image = crate::model::is_image(path);
         let header = div()
             .flex()
             .flex_row()
@@ -1438,6 +1719,25 @@ impl HerdrApp {
                         })),
                 )
             })
+            .when(
+                self.supports("file.diff")
+                    && !image
+                    && !current_space_off_host(&self.model)
+                    && self.model.files.git.contains_key(path),
+                |this| {
+                    let path = path.to_owned();
+                    this.child(
+                        div()
+                            .id("show-diff")
+                            .cursor_pointer()
+                            .text_color(rgb(color::ACCENT))
+                            .child("diff")
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.show_diff(path.clone(), cx)),
+                            ),
+                    )
+                },
+            )
             .when(markdown, |this| {
                 this.child(
                     div()
@@ -1451,12 +1751,32 @@ impl HerdrApp {
                         })),
                 )
             })
-            .child(if document.dirty() {
-                "unsaved · Ctrl+S"
-            } else {
-                "saved"
+            .when(!image, |this| {
+                this.child(if document.dirty() {
+                    "unsaved · Ctrl+S"
+                } else {
+                    "saved"
+                })
             });
-        let body: AnyElement = if markdown && self.preview {
+        let body: AnyElement = if crate::model::is_image(path) {
+            match self.images.get(path) {
+                Some(image) => div()
+                    .id("image-view")
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p_4()
+                    .overflow_hidden()
+                    .child(gpui::img(image.clone()).max_w_full().max_h_full())
+                    .into_any_element(),
+                None => div()
+                    .p_4()
+                    .text_color(rgb(color::MUTED))
+                    .child("loading image…")
+                    .into_any_element(),
+            }
+        } else if markdown && self.preview {
             div()
                 .id("markdown-preview")
                 .flex_1()
@@ -1497,6 +1817,99 @@ impl HerdrApp {
             .map(|rest| rest.trim_start_matches('/').to_owned())
             .filter(|rest| !rest.is_empty())
             .unwrap_or_else(|| path.to_owned())
+    }
+
+    fn render_diff(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
+        let header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_1()
+            .text_xs()
+            .text_color(rgb(color::MUTED))
+            .border_b_1()
+            .border_color(rgb(color::BORDER))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .overflow_hidden()
+                    .child(format!("{} · changes against HEAD", self.shown_path(path))),
+            )
+            .child(
+                div()
+                    .id("diff-back")
+                    .cursor_pointer()
+                    .text_color(rgb(color::ACCENT))
+                    .child("edit")
+                    .on_click(cx.listener({
+                        let path = path.to_owned();
+                        move |this, _, _, cx| {
+                            this.model.main = Some(MainTab::Document(path.clone()));
+                            cx.notify();
+                        }
+                    })),
+            );
+        let body = match self.model.diffs.get(path) {
+            None => div()
+                .p_4()
+                .text_color(rgb(color::MUTED))
+                .child("reading the diff…")
+                .into_any_element(),
+            Some(view) if view.text.is_empty() => div()
+                .p_4()
+                .text_color(rgb(color::MUTED))
+                .child("no changes against HEAD")
+                .into_any_element(),
+            Some(view) => div()
+                .id("diff-lines")
+                .flex_1()
+                .flex()
+                .flex_col()
+                .px_3()
+                .py_2()
+                .overflow_y_scroll()
+                .font(self.terminal.read(cx).font())
+                .text_sm()
+                .children(view.text.lines().map(|line| {
+                    let (fg, bg) = match crate::model::diff_line(line) {
+                        crate::model::DiffLine::Added => (color::DONE, Some(0x16261c)),
+                        crate::model::DiffLine::Removed => (color::BLOCKED, Some(0x2a1a1a)),
+                        crate::model::DiffLine::Hunk => (color::ACCENT, None),
+                        crate::model::DiffLine::Header => (color::MUTED, None),
+                        crate::model::DiffLine::Context => (color::TEXT, None),
+                    };
+                    div()
+                        .whitespace_nowrap()
+                        .text_color(rgb(fg))
+                        .when_some(bg, |this, bg| this.bg(rgb(bg)))
+                        .child(if line.is_empty() {
+                            " ".to_owned()
+                        } else {
+                            line.to_owned()
+                        })
+                }))
+                .when(view.truncated, |this| {
+                    this.child(
+                        div()
+                            .text_color(rgb(color::MUTED))
+                            .child("… the diff is longer than 1 MiB"),
+                    )
+                })
+                .into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(color::PANEL))
+            .child(header)
+            .child(body)
+            .into_any_element()
     }
 
     fn render_search(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1601,7 +2014,7 @@ impl HerdrApp {
                     .overflow_hidden()
                     .child(self.model.status.clone()),
             )
-            .child("Ctrl+Shift+E files · Ctrl+Shift+F search · Ctrl+S save")
+            .child("Ctrl+Shift+E files · Ctrl+Shift+F search · Ctrl+Shift+D diff · Ctrl+S save")
     }
 }
 
@@ -1615,6 +2028,7 @@ impl Render for HerdrApp {
             MainTab::Terminals => None,
             MainTab::Document(path) => Some(self.render_document(&path, cx)),
             MainTab::Search => Some(self.render_search(cx)),
+            MainTab::Diff(path) => Some(self.render_diff(&path, cx)),
         };
         // Why the terminals stay on screen beside a document: the agent that
         // edits the file is the one the reader is checking it against.
@@ -1645,6 +2059,7 @@ impl Render for HerdrApp {
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::close_tab))
             .on_action(cx.listener(Self::refresh))
+            .on_action(cx.listener(Self::toggle_diff))
             .size_full()
             .flex()
             .flex_col()
