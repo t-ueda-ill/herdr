@@ -45,18 +45,21 @@ actions!(
 /// Keys the window handles itself. Why ctrl+shift: plain ctrl chords
 /// belong to the applications in the terminals.
 pub fn bind_keys(cx: &mut App) {
+    // Why the layout chords only from a terminal and the rest never from a
+    // text field: a chord typed while editing must not close a pane or move
+    // the reader away from the text.
     cx.bind_keys([
         KeyBinding::new("ctrl-s", SaveFile, Some("Document")),
-        KeyBinding::new("ctrl-shift-e", ToggleLayer, None),
-        KeyBinding::new("ctrl-shift-f", FocusSearch, None),
-        KeyBinding::new("ctrl-shift-w", CloseTab, None),
-        KeyBinding::new("ctrl-shift-r", RefreshFiles, None),
-        KeyBinding::new("ctrl-shift-d", ShowDiff, None),
-        KeyBinding::new("ctrl-shift-t", NewTab, None),
-        KeyBinding::new("ctrl-shift-l", SplitRight, None),
-        KeyBinding::new("ctrl-shift-j", SplitDown, None),
-        KeyBinding::new("ctrl-shift-x", ClosePane, None),
-        KeyBinding::new("ctrl-shift-n", NewSpace, None),
+        KeyBinding::new("ctrl-shift-e", ToggleLayer, Some("!Input")),
+        KeyBinding::new("ctrl-shift-f", FocusSearch, Some("!Input")),
+        KeyBinding::new("ctrl-shift-w", CloseTab, Some("!Input")),
+        KeyBinding::new("ctrl-shift-r", RefreshFiles, Some("!Input")),
+        KeyBinding::new("ctrl-shift-d", ShowDiff, Some("!Input")),
+        KeyBinding::new("ctrl-shift-n", NewSpace, Some("!Input")),
+        KeyBinding::new("ctrl-shift-t", NewTab, Some("Terminal")),
+        KeyBinding::new("ctrl-shift-l", SplitRight, Some("Terminal")),
+        KeyBinding::new("ctrl-shift-j", SplitDown, Some("Terminal")),
+        KeyBinding::new("ctrl-shift-x", ClosePane, Some("Terminal")),
     ]);
 }
 
@@ -162,7 +165,8 @@ const SHOWN_MATCHES: usize = 500;
 /// What a request in flight was for.
 enum Pending {
     List,
-    Read,
+    /// A file read for the space it was opened from.
+    Read(Option<String>),
     /// A background reread of an open document.
     Poll,
     Save {
@@ -176,6 +180,9 @@ enum Pending {
     Bytes(String),
     Ignore,
 }
+
+/// How long a first Ctrl+Shift+X waits for the second that closes the pane.
+const CLOSE_CONFIRM: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How long an endpoint request may go unanswered before the next one goes.
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -209,6 +216,7 @@ pub struct HerdrApp {
     prompt_input: Entity<InputState>,
     space_picker: bool,
     preview: bool,
+    close_armed: Option<std::time::Instant>,
     startup: Option<Startup>,
     focus: FocusHandle,
     rail_focus: FocusHandle,
@@ -270,6 +278,7 @@ impl HerdrApp {
             prompt_input,
             space_picker: false,
             preview: false,
+            close_armed: None,
             startup: None,
             focus: cx.focus_handle(),
             rail_focus: cx.focus_handle(),
@@ -404,6 +413,10 @@ impl HerdrApp {
                 self.pump();
             }
             Event::Notice(notice) => self.model.status = notice,
+            Event::Resync(reason) => {
+                log::debug!("surface resync: {reason}");
+                self.send_resize(cx);
+            }
             Event::Closed(reason) => {
                 self.queue.clear();
                 self.pending.clear();
@@ -446,9 +459,17 @@ impl HerdrApp {
                     self.run_startup(&root, window, cx);
                 }
             }
-            Pending::Read | Pending::Poll => {
+            Pending::Read(workspace) => {
                 if let Some((path, Some(text), revision)) = requests::document(result) {
-                    self.model.apply_document(path.clone(), text, revision);
+                    self.model
+                        .apply_document(path.clone(), text, revision, workspace);
+                    self.sync_editor(&path, window, cx);
+                }
+            }
+            Pending::Poll => {
+                if let Some((path, Some(text), revision)) = requests::document(result) {
+                    self.model
+                        .apply_document(path.clone(), text, revision, None);
                     self.sync_editor(&path, window, cx);
                 }
             }
@@ -642,7 +663,7 @@ impl HerdrApp {
                     .iter()
                     .filter_map(|row| match row {
                         SpaceRow::Space { workspace_id, .. } => Some(workspace_id.clone()),
-                        SpaceRow::Agent { .. } => None,
+                        SpaceRow::Agent { .. } | SpaceRow::View { .. } => None,
                     })
                     .collect::<Vec<_>>();
                 let current = snapshot
@@ -720,7 +741,7 @@ impl HerdrApp {
                 return;
             };
             let method = requests::read_file(snapshot, &workspace, &path, None);
-            self.request(method, Pending::Read);
+            self.request(method, Pending::Read(Some(workspace)));
         }
         cx.notify();
     }
@@ -732,7 +753,18 @@ impl HerdrApp {
         let Some(document) = self.model.document(&path) else {
             return;
         };
-        let off_host = current_space_off_host(&self.model);
+        // The space the file came from, not the one shown now.
+        let Some(workspace) = document
+            .workspace_id
+            .clone()
+            .or_else(|| self.model.files.workspace_id.clone())
+        else {
+            return;
+        };
+        let Some(snapshot) = self.model.snapshot.as_ref() else {
+            return;
+        };
+        let off_host = requests::off_host_pane(snapshot, &workspace).is_some();
         let method_name = if off_host {
             "pane.file.write"
         } else {
@@ -743,15 +775,9 @@ impl HerdrApp {
             cx.notify();
             return;
         }
-        let (Some(snapshot), Some(workspace)) = (
-            self.model.snapshot.as_ref(),
-            self.model.files.workspace_id.as_deref(),
-        ) else {
-            return;
-        };
         let method = requests::save_file(
             snapshot,
-            workspace,
+            &workspace,
             &path,
             &document.revision,
             &document.text,
@@ -821,17 +847,21 @@ impl HerdrApp {
         if !self.queue.is_idle() {
             return;
         }
-        if let (Some(snapshot), Some(workspace)) = (
-            self.model.snapshot.as_ref(),
-            self.model.files.workspace_id.clone(),
-        ) {
+        if let Some(snapshot) = self.model.snapshot.as_ref() {
+            let current = self.model.files.workspace_id.clone();
             let methods = self
                 .model
                 .documents_to_poll()
                 .into_iter()
-                .filter(|(path, _)| !crate::model::is_image(path))
-                .map(|(path, revision)| {
-                    requests::read_file(snapshot, &workspace, &path, Some(revision))
+                .filter(|(path, ..)| !crate::model::is_image(path))
+                .filter_map(|(path, revision, workspace)| {
+                    let workspace = workspace.or_else(|| current.clone())?;
+                    Some(requests::read_file(
+                        snapshot,
+                        &workspace,
+                        &path,
+                        Some(revision),
+                    ))
                 })
                 .collect::<Vec<_>>();
             for method in methods {
@@ -904,7 +934,21 @@ impl HerdrApp {
         self.layout_request(method, cx);
     }
 
+    /// Closes the focused pane on a second press within `CLOSE_CONFIRM`.
+    /// Why asked twice: closing ends the pane's process, and the chord sits
+    /// beside the copy and paste chords.
     fn close_pane(&mut self, _: &ClosePane, _window: &mut Window, cx: &mut Context<Self>) {
+        let now = std::time::Instant::now();
+        if self
+            .close_armed
+            .is_none_or(|armed| now.duration_since(armed) > CLOSE_CONFIRM)
+        {
+            self.close_armed = Some(now);
+            self.model.status = "press Ctrl+Shift+X again to close the pane".into();
+            cx.notify();
+            return;
+        }
+        self.close_armed = None;
         let method = self
             .focused_pane()
             .and_then(|pane| requests::close_pane(&pane));
@@ -1233,6 +1277,15 @@ impl HerdrApp {
             )
             .children(rows.into_iter().enumerate().map(|(index, row)| {
                 match row {
+                    SpaceRow::View { label } => div()
+                        .id(("view", index))
+                        .px_2()
+                        .pt_2()
+                        .pb_1()
+                        .text_xs()
+                        .text_color(rgb(color::ACCENT))
+                        .child(format!("agent view · {label}"))
+                        .into_any_element(),
                     SpaceRow::Space {
                         workspace_id,
                         label,
@@ -1791,13 +1844,17 @@ impl HerdrApp {
                                     document.conflict = false;
                                     document.revision.clear();
                                 }
-                                if let (Some(snapshot), Some(workspace)) = (
-                                    this.model.snapshot.as_ref(),
-                                    this.model.files.workspace_id.clone(),
-                                ) {
+                                let workspace = this
+                                    .model
+                                    .document(&path)
+                                    .and_then(|document| document.workspace_id.clone())
+                                    .or_else(|| this.model.files.workspace_id.clone());
+                                if let (Some(snapshot), Some(workspace)) =
+                                    (this.model.snapshot.as_ref(), workspace)
+                                {
                                     let method =
                                         requests::read_file(snapshot, &workspace, &path, None);
-                                    this.request(method, Pending::Read);
+                                    this.request(method, Pending::Read(Some(workspace)));
                                 }
                                 if let Some(editor) = this.editors.get(&path) {
                                     let saved = this

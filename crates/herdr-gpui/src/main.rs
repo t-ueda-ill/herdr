@@ -6,6 +6,10 @@
 //! herdr-gpui [--target local|wsl:<distribution>|<ssh destination>] [--session <name>] [--herdr <program>]
 //! ```
 
+// Why the GUI subsystem: started from Explorer or the Start menu, a console
+// program opens a terminal window beside the app, which this app replaces.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod app;
 mod cells;
 mod connection;

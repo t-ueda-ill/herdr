@@ -35,6 +35,8 @@ pub enum SpaceRow {
         status: AgentStatus,
         focused: bool,
     },
+    /// The label of an active agent view, above its agents.
+    View { label: String },
 }
 
 /// Where the files of a space live, when not on the server's host.
@@ -91,7 +93,37 @@ fn status_rank(status: AgentStatus) -> u8 {
 }
 
 /// The spaces layer: each space followed by its agents, most urgent first.
+/// While an agent view is active, its label and its agents in its order
+/// instead, each naming its space: the view orders agents across spaces.
 pub fn space_rows(snapshot: &ClientShellSnapshot) -> Vec<SpaceRow> {
+    if let Some(label) = &snapshot.agent_view_label {
+        let mut rows = vec![SpaceRow::View {
+            label: label.clone(),
+        }];
+        for pane_id in &snapshot.agent_order {
+            let Some(agent) = snapshot
+                .agents
+                .iter()
+                .find(|agent| &agent.pane_id == pane_id)
+            else {
+                continue;
+            };
+            let space = snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.workspace_id == agent.workspace_id)
+                .map(|workspace| workspace.label.clone());
+            rows.push(SpaceRow::Agent {
+                pane_id: agent.pane_id.clone(),
+                workspace_id: agent.workspace_id.clone(),
+                label: agent_label(agent),
+                tab: space,
+                status: agent.agent_status,
+                focused: agent.focused,
+            });
+        }
+        return rows;
+    }
     let mut rows = Vec::new();
     for workspace in &snapshot.workspaces {
         rows.push(SpaceRow::Space {
@@ -393,6 +425,10 @@ pub struct Document {
     pub text: String,
     /// The file changed on disk while the shown text had edits.
     pub conflict: bool,
+    /// The space the file was opened from. Why kept: rereads and saves must
+    /// reach the environment the file came from, an ssh host or container
+    /// included, even after the reader moves to another space.
+    pub workspace_id: Option<String>,
 }
 
 impl Document {
@@ -403,6 +439,7 @@ impl Document {
             revision,
             text,
             conflict: false,
+            workspace_id: None,
         }
     }
 
@@ -560,11 +597,17 @@ impl Model {
 
     /// The documents to read again for changes made on disk: the unedited
     /// ones, with the revision each was read at.
-    pub fn documents_to_poll(&self) -> Vec<(String, String)> {
+    pub fn documents_to_poll(&self) -> Vec<(String, String, Option<String>)> {
         self.documents
             .iter()
             .filter(|document| !document.revision.is_empty())
-            .map(|document| (document.path.clone(), document.revision.clone()))
+            .map(|document| {
+                (
+                    document.path.clone(),
+                    document.revision.clone(),
+                    document.workspace_id.clone(),
+                )
+            })
             .collect()
     }
 
@@ -582,10 +625,20 @@ impl Model {
         }
     }
 
-    pub fn apply_document(&mut self, path: String, text: String, revision: String) {
+    /// A read answer for `path`, opened from `workspace_id` when new.
+    pub fn apply_document(
+        &mut self,
+        path: String,
+        text: String,
+        revision: String,
+        workspace_id: Option<String>,
+    ) {
         match self.document_mut(&path) {
             Some(document) => document.apply_read(text, revision),
-            None => self.documents.push(Document::new(path, text, revision)),
+            None => self.documents.push(Document {
+                workspace_id,
+                ..Document::new(path, text, revision)
+            }),
         }
     }
 }
@@ -723,10 +776,50 @@ mod tests {
         let labels = rows
             .iter()
             .map(|row| match row {
-                SpaceRow::Space { label, .. } | SpaceRow::Agent { label, .. } => label.as_str(),
+                SpaceRow::Space { label, .. }
+                | SpaceRow::Agent { label, .. }
+                | SpaceRow::View { label } => label.as_str(),
             })
             .collect::<Vec<_>>();
         assert_eq!(labels, ["alpha", "second", "first", "beta", "third"]);
+    }
+
+    #[test]
+    fn an_agent_view_lists_its_agents_flat_in_its_order_with_their_space() {
+        let mut projected = snapshot();
+        projected.agent_view_label = Some("review".into());
+        projected.agent_order = vec!["p3".into(), "p1".into()];
+        let rows = space_rows(&projected);
+        assert_eq!(
+            rows[0],
+            SpaceRow::View {
+                label: "review".into()
+            }
+        );
+        let agents = rows[1..]
+            .iter()
+            .map(|row| match row {
+                SpaceRow::Agent { pane_id, tab, .. } => (pane_id.as_str(), tab.as_deref()),
+                other => panic!("only agents follow the label: {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(agents, [("p3", Some("beta")), ("p1", Some("alpha"))]);
+    }
+
+    #[test]
+    fn a_document_keeps_the_space_it_was_opened_from() {
+        let mut model = Model::default();
+        model.apply_document("/srv/a".into(), "x".into(), "r1".into(), Some("b".into()));
+        model.apply_document("/srv/a".into(), "y".into(), "r2".into(), Some("a".into()));
+        assert_eq!(
+            model.documents[0].workspace_id.as_deref(),
+            Some("b"),
+            "a reread keeps the space"
+        );
+        assert_eq!(
+            model.documents_to_poll(),
+            [("/srv/a".to_owned(), "r2".to_owned(), Some("b".to_owned()))]
+        );
     }
 
     #[test]
@@ -921,13 +1014,13 @@ mod tests {
     #[test]
     fn only_read_documents_are_polled() {
         let mut model = Model::default();
-        model.apply_document("/a".into(), "x".into(), "r1".into());
+        model.apply_document("/a".into(), "x".into(), "r1".into(), None);
         model
             .documents
             .push(Document::new("/b".into(), String::new(), String::new()));
         assert_eq!(
             model.documents_to_poll(),
-            [("/a".to_owned(), "r1".to_owned())]
+            [("/a".to_owned(), "r1".to_owned(), None)]
         );
     }
 
@@ -936,7 +1029,7 @@ mod tests {
         let mut model = Model::default();
         for path in ["/a", "/b", "/c"] {
             model.open_document(path);
-            model.apply_document(path.into(), String::new(), "r".into());
+            model.apply_document(path.into(), String::new(), "r".into(), None);
         }
         model.close_document("/c");
         assert_eq!(model.main_tab(), MainTab::Document("/b".into()));

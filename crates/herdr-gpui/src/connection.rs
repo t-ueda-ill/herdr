@@ -12,6 +12,7 @@ use herdr::protocol::endpoint::{
     ENDPOINT_PROTOCOL_GENERATION, ENDPOINT_WELCOME_KIND, INPUT_CODEC_V1, SNAPSHOT_CODEC_V1,
     SURFACE_CODEC_V1,
 };
+use herdr::protocol::surface_stream::{SurfaceEvent, SurfaceStream};
 use herdr::protocol::{
     read_message, write_message, ClientMessage, ClientShellSnapshot, ClientSurfaceSize,
     PaneSurfaceFrame, ServerMessage, MAX_FRAME_SIZE,
@@ -53,10 +54,18 @@ impl Target {
         })
     }
 
+    /// Whether the bridge runs behind a login shell, whose profile may print
+    /// before the protocol starts.
+    pub fn needs_ready_marker(&self) -> bool {
+        !matches!(self, Self::Local { .. })
+    }
+
     /// The command whose stdio is the bridge to `session`.
     pub fn bridge_command(&self, session: &str) -> Command {
+        // Why the marker first: a login shell's profile may print a banner,
+        // which would otherwise be read as the first protocol frame.
         let bridge = format!(
-            "herdr --session {} remote-client-bridge",
+            r"printf '\n%s\n' '{READY_MARKER}'; exec herdr --session {} remote-client-bridge",
             shell_word(session)
         );
         match self {
@@ -102,6 +111,36 @@ impl Target {
     }
 }
 
+/// The line the bridge command prints just before the protocol starts, the
+/// same as `herdr --remote` uses.
+pub const READY_MARKER: &str = "herdr-remote-output-ready:1";
+
+/// Reads and drops whatever comes before the ready marker's line. Why
+/// bounded: a shell that never runs the bridge must not be read forever.
+pub fn skip_to_ready_marker(reader: &mut impl std::io::BufRead) -> io::Result<()> {
+    let mut seen = 0usize;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\n', &mut line)?;
+        if read == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the bridge ended before it started; is herdr on the target's login PATH?",
+            ));
+        }
+        if line.trim_ascii_end() == READY_MARKER.as_bytes() {
+            return Ok(());
+        }
+        seen += read;
+        if seen > 64 * 1024 {
+            return Err(io::Error::other(
+                "the target printed too much before the bridge started",
+            ));
+        }
+    }
+}
+
 /// Quotes `value` for a POSIX shell command line.
 fn shell_word(value: &str) -> String {
     if value
@@ -114,8 +153,9 @@ fn shell_word(value: &str) -> String {
     }
 }
 
-/// The hello this client sends. Why no surface reuse, delta or scroll: the
-/// window repaints whole frames, so it asks only for whole frames.
+/// The hello this client sends. It accepts the surface encodings the TUI
+/// uses, which `SurfaceStream` turns back into whole frames: a server may
+/// send its updates only that way.
 pub fn hello(surface_size: ClientSurfaceSize, cell_px: (u32, u32)) -> ClientMessage {
     let hello = EndpointClientHello {
         generation: ENDPOINT_PROTOCOL_GENERATION,
@@ -127,9 +167,9 @@ pub fn hello(surface_size: ClientSurfaceSize, cell_px: (u32, u32)) -> ClientMess
         endpoint_keybindings: false,
         mouse_capture: true,
         surface_active: true,
-        surface_reuse: false,
-        surface_delta: false,
-        surface_scroll: false,
+        surface_reuse: SurfaceStream::ENCODINGS.0,
+        surface_delta: SurfaceStream::ENCODINGS.1,
+        surface_scroll: SurfaceStream::ENCODINGS.2,
         snapshot_codecs: vec![SNAPSHOT_CODEC_V1.into()],
         surface_codecs: vec![SURFACE_CODEC_V1.into()],
         input_codecs: vec![INPUT_CODEC_V1.into()],
@@ -178,6 +218,8 @@ pub enum Event {
         result: Box<Result<ResponseResult, String>>,
     },
     Notice(String),
+    /// A surface update did not fit; the window asks for a whole surface.
+    Resync(String),
     Closed(String),
 }
 
@@ -260,8 +302,9 @@ impl Connection {
         cell_px: (u32, u32),
         emit: impl Fn(Event) -> bool + Send + 'static,
     ) -> io::Result<Self> {
-        let mut child = target
-            .bridge_command(session)
+        let mut command = target.bridge_command(session);
+        hide_console(&mut command);
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -278,6 +321,9 @@ impl Connection {
         write_message(&mut writer, &hello(surface_size, cell_px)).map_err(framing)?;
         writer.flush()?;
         let mut reader = BufReader::new(stdout);
+        if target.needs_ready_marker() {
+            skip_to_ready_marker(&mut reader)?;
+        }
         let welcome =
             read_message::<_, ServerMessage>(&mut reader, MAX_FRAME_SIZE).map_err(framing)?;
         let methods = accept_welcome(welcome).map_err(io::Error::other)?;
@@ -287,11 +333,17 @@ impl Connection {
             .name("herdr-gpui-reader".into())
             .spawn(move || {
                 let mut partial = Vec::new();
+                let mut surfaces = SurfaceStream::default();
                 loop {
                     match read_message::<_, ServerMessage>(&mut reader, MAX_FRAME_SIZE) {
                         Ok(message) => {
                             log::debug!("server message {}", message_name(&message));
-                            if let Some(event) = classify(message, &mut partial) {
+                            let event = match surfaces.accept(message) {
+                                SurfaceEvent::Surface(surface) => Some(Event::Surface(surface)),
+                                SurfaceEvent::Resync(reason) => Some(Event::Resync(reason)),
+                                SurfaceEvent::Message(message) => classify(*message, &mut partial),
+                            };
+                            if let Some(event) = event {
                                 if !emit(event) {
                                     return;
                                 }
@@ -327,6 +379,18 @@ fn message_name(message: &ServerMessage) -> String {
         other => format!("{other:?}").chars().take(40).collect(),
     }
 }
+
+/// Keeps `wsl.exe` and ssh from opening a console window of their own when
+/// the app has none.
+#[cfg(windows)]
+fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut Command) {}
 
 fn framing(error: herdr::protocol::FramingError) -> io::Error {
     io::Error::other(error.to_string())
@@ -384,7 +448,7 @@ mod tests {
                 "--exec",
                 "sh",
                 "-lc",
-                "herdr --session work remote-client-bridge"
+                r"printf '\n%s\n' 'herdr-remote-output-ready:1'; exec herdr --session work remote-client-bridge"
             ]
         );
     }
@@ -395,14 +459,46 @@ mod tests {
             destination: "devbox".into(),
         }
         .bridge_command("a b");
-        assert_eq!(
-            args(&command)[2],
-            "herdr --session 'a b' remote-client-bridge"
+        assert!(
+            args(&command)[2].ends_with("exec herdr --session 'a b' remote-client-bridge"),
+            "{:?}",
+            args(&command)
         );
     }
 
     #[test]
-    fn the_hello_asks_for_whole_frames_with_the_stable_codecs() {
+    fn a_login_banner_before_the_ready_marker_is_dropped() {
+        let mut input = std::io::Cursor::new(
+            b"Welcome to Ubuntu\nlast login: today\n\nherdr-remote-output-ready:1\nFRAME".to_vec(),
+        );
+        skip_to_ready_marker(&mut input).unwrap();
+        let mut rest = Vec::new();
+        std::io::Read::read_to_end(&mut input, &mut rest).unwrap();
+        assert_eq!(rest, b"FRAME");
+    }
+
+    #[test]
+    fn a_bridge_that_never_starts_is_reported() {
+        let mut input = std::io::Cursor::new(b"sh: herdr: not found\n".to_vec());
+        let error = skip_to_ready_marker(&mut input).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn only_bridges_behind_a_login_shell_wait_for_the_marker() {
+        assert!(!Target::Local {
+            program: "herdr".into()
+        }
+        .needs_ready_marker());
+        assert!(Target::Wsl { distribution: None }.needs_ready_marker());
+        assert!(Target::Ssh {
+            destination: "devbox".into()
+        }
+        .needs_ready_marker());
+    }
+
+    #[test]
+    fn the_hello_accepts_the_surface_encodings_and_the_stable_codecs() {
         let ClientMessage::EndpointControl { kind, data } = hello(
             ClientSurfaceSize {
                 cols: 100,
@@ -415,7 +511,7 @@ mod tests {
         assert_eq!(kind, ENDPOINT_HELLO_KIND);
         let hello: EndpointClientHello = serde_json::from_str(&data).unwrap();
         assert!(hello.surface_active);
-        assert!(!hello.surface_reuse && !hello.surface_delta && !hello.surface_scroll);
+        assert!(hello.surface_reuse && hello.surface_delta && hello.surface_scroll);
         assert_eq!(
             hello.surface_size,
             ClientSurfaceSize {

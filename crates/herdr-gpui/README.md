@@ -45,11 +45,19 @@ that supports endpoint generation 1. `--herdr <program>` (or
 | `Ctrl+Shift+R` | List the files again |
 | `Ctrl+Shift+T` | New terminal tab in the current space (also `+` in the tab bar) |
 | `Ctrl+Shift+L` / `Ctrl+Shift+J` | Split the focused pane right / down |
-| `Ctrl+Shift+X` | Close the focused pane |
+| `Ctrl+Shift+X` twice | Close the focused pane (the first press asks) |
 | `Ctrl+Shift+N` | New space where the current one starts new spaces (also `+ New space`) |
 | `Ctrl+Shift+D` | Switch the shown document between its text and its changes against `HEAD` |
 | `↑` `↓` `←` `→` `Enter` | Walk the sidebar |
 | `Ctrl+Shift+V` | Paste into the terminal |
+
+`Ctrl+S` works while a document has focus. The tab and pane chords
+(`Ctrl+Shift+T`, `L`, `J`, `X`) work while a terminal has focus, and the
+others work anywhere outside a text field, so typing in the search or a
+document never triggers them.
+
+While the server shows the agent view, the Spaces layer lists its agents in
+the view's order under the view's name instead of grouping them by space.
 
 Typing in the terminal goes through the window's input method, so IME
 composition is shown at the cursor and committed text is sent to the pane.
@@ -72,4 +80,23 @@ On Linux, GPUI needs the development files of xkbcommon, wayland, x11/xcb,
 fontconfig and freetype (Debian/Ubuntu: `libxkbcommon-dev libxkbcommon-x11-dev
 libwayland-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev libfreetype-dev`).
 On Windows it builds with the MSVC toolchain and the Zig version herdr's
-`ghostty-vt` needs.
+`ghostty-vt` needs. The window has no console; the bridge process it starts
+runs without one either.
+
+From Linux, `cargo check --target x86_64-pc-windows-msvc` works with the SDK
+from `scripts/windows_cross.py setup` once the C compiler, librarian and
+resource compiler point at Zig: `CC_x86_64_pc_windows_msvc` running
+`zig cc -target x86_64-windows-msvc` (with `ZIG_LIBC` set to the SDK's
+`libc.txt` and cc's own `--target=` dropped), `AR_x86_64_pc_windows_msvc`
+running `zig lib`, and an `llvm-rc` on `PATH` running `zig rc` without the
+`/no-preprocess` flag. That checks the code; it does not link or run.
+
+## Not yet
+
+- A Windows build has been type-checked from Linux only; it has not been
+  built, run, or tried with an IME on Windows.
+- Selecting and copying terminal text (`Ctrl+Shift+C` does nothing yet).
+- Dragging the split between panes, and dropping files from the desktop.
+- Closing or renaming tabs and spaces.
+- Search, Git state, images and file operations in ssh and container
+  spaces.

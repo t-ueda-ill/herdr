@@ -47,6 +47,8 @@ pub struct TerminalPane {
     grid: Option<(u16, u16)>,
     /// IME text being composed, drawn at the cursor until committed.
     marked: Option<String>,
+    /// The cell of the last press or drag, so a drag reports cells, not pixels.
+    pressed: Option<(u16, u16)>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalPane {}
@@ -69,6 +71,7 @@ impl TerminalPane {
             bounds: None,
             grid: None,
             marked: None,
+            pressed: None,
         }
     }
 
@@ -195,6 +198,7 @@ impl TerminalPane {
         let Some((column, row)) = self.cell_at(event.position) else {
             return;
         };
+        self.pressed = Some((column, row));
         cx.emit(TerminalEvent::Pressed { column, row });
         let button = match event.button {
             MouseButton::Right => crate::input::button(2),
@@ -208,6 +212,67 @@ impl TerminalPane {
                 ClientMouseKind::Down(button),
                 column,
                 row,
+                Self::modifier_bits(event.modifiers),
+            ),
+        });
+    }
+
+    fn mouse_up(
+        &mut self,
+        event: &gpui::MouseUpEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((column, row)) = self.cell_at(event.position) else {
+            return;
+        };
+        let button = match event.button {
+            MouseButton::Right => crate::input::button(2),
+            MouseButton::Middle => crate::input::button(1),
+            _ => crate::input::button(0),
+        };
+        self.pressed = None;
+        cx.emit(TerminalEvent::PointerInput {
+            column,
+            row,
+            event: mouse_event(
+                ClientMouseKind::Up(button),
+                column,
+                row,
+                Self::modifier_bits(event.modifiers),
+            ),
+        });
+    }
+
+    /// A move with a button held is a drag, sent once per cell crossed.
+    fn mouse_move(
+        &mut self,
+        event: &gpui::MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(button) = event.pressed_button else {
+            return;
+        };
+        let Some(cell) = self.cell_at(event.position) else {
+            return;
+        };
+        if self.pressed == Some(cell) {
+            return;
+        }
+        self.pressed = Some(cell);
+        let button = match button {
+            MouseButton::Right => crate::input::button(2),
+            MouseButton::Middle => crate::input::button(1),
+            _ => crate::input::button(0),
+        };
+        cx.emit(TerminalEvent::PointerInput {
+            column: cell.0,
+            row: cell.1,
+            event: mouse_event(
+                ClientMouseKind::Drag(button),
+                cell.0,
+                cell.1,
                 Self::modifier_bits(event.modifiers),
             ),
         });
@@ -418,6 +483,9 @@ impl Render for TerminalPane {
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
+            .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
+            .on_mouse_move(cx.listener(Self::mouse_move))
             .on_scroll(cx.listener(Self::scroll))
             .children(rows)
             .child(
