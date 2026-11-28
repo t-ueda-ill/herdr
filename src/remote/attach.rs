@@ -6031,7 +6031,6 @@ function Get-Process {
         path.as_os_str().as_bytes().len()
     }
 
-    #[cfg(unix)]
     #[test]
     fn wsl_targets_run_remote_commands_through_wsl_without_ssh_options() {
         let remote = RemoteSsh::new("wsl:Ubuntu".into(), true, "default".into());
@@ -6077,6 +6076,7 @@ function Get-Process {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn local_forward_socket_path_uses_readable_name_when_it_fits() {
         let _guard = remote_env_lock().lock().unwrap();
