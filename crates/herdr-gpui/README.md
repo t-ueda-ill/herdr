@@ -76,6 +76,7 @@ that supports endpoint generation 1. `--herdr <program>` (or
 | `Ctrl+Alt+←→↑↓` | Focus the pane beside the focused one |
 | `Ctrl+Alt+Shift+←→↑↓` | Grow the focused pane toward that side |
 | `F1` | Every action and its key |
+| `Ctrl+Shift+G` | Go to an agent of any machine, with its last request and result or its recent output |
 | `Ctrl+Shift+C` | Copy the text selected in a terminal |
 | `Ctrl+Shift+V` | Paste into the terminal |
 
@@ -98,6 +99,16 @@ server's announcements and release notes show as a card until closed. Notificati
 a pane shows it. A bell tints the terminal for a moment, text a program
 copies with OSC 52 reaches the clipboard, the shown pane's title names the
 window, and the server's tab bar status shows at the right of the tabs.
+
+Right click a pane (where its program does not take the mouse, or with
+`Shift`), a file or a space for its menu; `≡` in the status line opens the
+main menu, and `+ New space` asks where the space runs: here, in a worktree
+of the shown space, in a container, or on an ssh host. Cards list worktrees
+to open, create or remove, previews to open in the browser or stop, assisting
+agents to ask about a pane, ssh hosts and containers to open spaces in, and
+the window's settings: light or dark, where notifications show, and what a
+bell does. The settings are kept in `herdr-gpui/settings.json` under the
+user's configuration folder. A first-run card explains the layout once.
 
 Dragging in a terminal selects its text, unless the program there takes
 the mouse; hold `Shift` to select over such a program. Drag the line between
@@ -159,9 +170,8 @@ interop.
   the WSL server; typing through a Japanese IME there, dropping from
   Explorer, and selecting or dragging splits with a real mouse have not been
   tried.
-- The TUI's goto results, worktree, previews, assist, open picker and
-  settings overlays, the files details band, and images drawn inside
-  terminals.
+- The files details band, and images drawn inside terminals.
+- Sounds: the window has no audio, so a bell tints the terminal instead.
 - Search, replace, Git state and file operations in ssh and
   container spaces, which the TUI does not offer there either (uploads and
   saves work there).

@@ -161,6 +161,83 @@ impl HerdrApp {
             },
             C::MoveSpaceToTop => self.move_space_to_top(cx),
             C::Custom(command_id) => self.invoke_custom(&command_id, cx),
+            C::OpenPalette => self.open_palette(&OpenPalette, window, cx),
+            C::GoTo => {
+                self.open_go_to(cx);
+                self.picker_focus.focus(window, cx);
+            }
+            C::Worktrees => {
+                self.open_picker(pickers::Picker::Worktrees(None), cx);
+                self.card_input
+                    .update(cx, |input, cx| input.focus(window, cx));
+            }
+            C::Previews => self.open_picker(pickers::Picker::Previews(None), cx),
+            C::StartPreviewAt(root) => {
+                let pane = self
+                    .model
+                    .files
+                    .workspace_id
+                    .as_deref()
+                    .and_then(|workspace| {
+                        self.model
+                            .snapshot
+                            .as_ref()
+                            .and_then(|snapshot| requests::off_host_pane(snapshot, workspace))
+                    });
+                if let Some(method) = requests::preview_start(&root, pane.as_deref()) {
+                    self.request(method, Pending::PreviewStarted);
+                    self.model.status = format!("serving {}…", self.shown_path(&root));
+                }
+            }
+            C::Assist => self.open_picker(
+                pickers::Picker::Assist {
+                    products: None,
+                    running: Vec::new(),
+                },
+                cx,
+            ),
+            C::OpenSsh => self.open_picker(pickers::Picker::Hosts(None), cx),
+            C::OpenContainer => self.open_picker(
+                pickers::Picker::Containers {
+                    host: None,
+                    items: None,
+                },
+                cx,
+            ),
+            C::Settings => self.open_picker(pickers::Picker::Settings, cx),
+            C::Paste => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    self.send(ClientMessage::ClientShellPaneInput {
+                        pane_id: self.focused_pane().unwrap_or_default(),
+                        events: vec![ClientPaneInputEvent::Paste(text)],
+                    });
+                }
+            }
+            C::FileOpen(path) => self.open_file(path, cx),
+            C::FileEditor(path) => self.open_in_editor(&path, None, cx),
+            C::FilePreview(path) => {
+                if crate::model::is_image(&path) {
+                    self.open_file(path, cx);
+                } else {
+                    self.open_file(path.clone(), cx);
+                    self.model.open_preview(&path);
+                }
+            }
+            C::FileRename(path) => self.start_prompt(Prompt::Rename(path), window, cx),
+            C::FileTrash(path) => {
+                self.request(
+                    requests::operate(FileOperation::Trash, vec![path], None),
+                    Pending::Operate,
+                );
+            }
+            C::FileDiff(path) => {
+                self.open_file(path.clone(), cx);
+                self.show_diff(path, cx);
+            }
+            C::CopyText(text) => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                self.model.status = "copied".into();
+            }
             C::SwitchMachine(machine) => {
                 self.switch_machine(machine, cx);
             }
@@ -218,9 +295,9 @@ impl HerdrApp {
                         .gap_1()
                         .p_2()
                         .rounded_md()
-                        .bg(rgb(color::PANEL))
+                        .bg(rgb(color::panel()))
                         .border_1()
-                        .border_color(rgb(color::BORDER))
+                        .border_color(rgb(color::border()))
                         .capture_key_down(cx.listener(Self::palette_key))
                         .child(Input::new(&self.palette_input))
                         .children(matches.into_iter().take(14).enumerate().map(
@@ -236,13 +313,13 @@ impl HerdrApp {
                                     .rounded_sm()
                                     .cursor_pointer()
                                     .text_sm()
-                                    .when(index == selected, |this| this.bg(rgb(color::SELECTED)))
-                                    .hover(|this| this.bg(rgb(color::HOVER)))
-                                    .child(div().text_color(rgb(color::TEXT)).child(entry.label))
+                                    .when(index == selected, |this| this.bg(rgb(color::selected())))
+                                    .hover(|this| this.bg(rgb(color::hover())))
+                                    .child(div().text_color(rgb(color::text())).child(entry.label))
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(color::MUTED))
+                                            .text_color(rgb(color::muted()))
                                             .child(entry.hint),
                                     )
                                     .on_click(cx.listener(move |this, _, window, cx| {

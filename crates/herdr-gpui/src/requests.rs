@@ -420,6 +420,130 @@ pub fn search_pane(
     )
 }
 
+pub fn worktree_list(workspace_id: &str) -> Option<Method> {
+    method(
+        "worktree.list",
+        serde_json::json!({ "workspace_id": workspace_id }),
+    )
+}
+
+/// A new branch checked out in a new worktree, opened as a focused space.
+pub fn worktree_create(workspace_id: &str, branch: &str) -> Option<Method> {
+    method(
+        "worktree.create",
+        serde_json::json!({ "workspace_id": workspace_id, "branch": branch, "focus": true }),
+    )
+}
+
+/// An existing worktree opened as a focused space.
+pub fn worktree_open(workspace_id: &str, path: &str) -> Option<Method> {
+    method(
+        "worktree.open",
+        serde_json::json!({ "workspace_id": workspace_id, "path": path, "focus": true }),
+    )
+}
+
+/// Removes the worktree a space shows, and closes the space.
+pub fn worktree_remove(workspace_id: &str, force: bool) -> Option<Method> {
+    method(
+        "worktree.remove",
+        serde_json::json!({ "workspace_id": workspace_id, "force": force }),
+    )
+}
+
+pub fn preview_list() -> Option<Method> {
+    method("preview.list", serde_json::json!({}))
+}
+
+/// Serves `root` over HTTP for a browser, through a pane when it runs off
+/// the host.
+pub fn preview_start(root: &str, pane_id: Option<&str>) -> Option<Method> {
+    method(
+        "preview.start",
+        serde_json::json!({ "root": root, "pane_id": pane_id }),
+    )
+}
+
+pub fn preview_stop(preview_id: &str) -> Option<Method> {
+    method(
+        "preview.stop",
+        serde_json::json!({ "preview_id": preview_id }),
+    )
+}
+
+pub fn assist_products() -> Option<Method> {
+    method("assist.products", serde_json::json!({}))
+}
+
+pub fn assist_list() -> Option<Method> {
+    method("assist.list", serde_json::json!({}))
+}
+
+/// Opens an assisting agent beside a pane, with the pane's output.
+pub fn assist_start(pane_id: &str, product: &serde_json::Value) -> Option<Method> {
+    method(
+        "assist.start",
+        serde_json::json!({ "pane_id": pane_id, "product": product, "focus": true }),
+    )
+}
+
+pub fn ssh_hosts() -> Option<Method> {
+    method("ssh.hosts", serde_json::json!({}))
+}
+
+/// A new focused space whose shell runs on an ssh host.
+pub fn ssh_open(host: &str) -> Option<Method> {
+    method(
+        "ssh.open",
+        serde_json::json!({ "host": host, "target": { "workspace": { "focus": true } } }),
+    )
+}
+
+/// Running containers, here or on an ssh host.
+pub fn container_list(host: Option<&str>) -> Option<Method> {
+    match host {
+        Some(host) => method("ssh.container.list", serde_json::json!({ "host": host })),
+        None => method("container.list", serde_json::json!({})),
+    }
+}
+
+/// A new focused space whose shell runs in a container, here or on an ssh
+/// host.
+pub fn container_open(host: Option<&str>, container: &str) -> Option<Method> {
+    let target = serde_json::json!({ "workspace": { "focus": true } });
+    match host {
+        Some(host) => method(
+            "ssh.container.open",
+            serde_json::json!({ "host": host, "container": container, "target": target }),
+        ),
+        None => method(
+            "container.open",
+            serde_json::json!({ "container": container, "target": target }),
+        ),
+    }
+}
+
+pub fn task_list() -> Option<Method> {
+    method("task.list", serde_json::json!({}))
+}
+
+pub fn task_result(task_id: &str) -> Option<Method> {
+    method("task.result", serde_json::json!({ "task_id": task_id }))
+}
+
+/// A pane's recent output as plain text.
+pub fn pane_recent(pane_id: &str, lines: u32) -> Option<Method> {
+    method(
+        "pane.read",
+        serde_json::json!({
+            "pane_id": pane_id,
+            "source": "recent",
+            "lines": lines,
+            "strip_ansi": true,
+        }),
+    )
+}
+
 /// Starts or stops the pane surface stream of a connection.
 pub fn surface_active(active: bool) -> Option<Method> {
     method(
@@ -802,6 +926,54 @@ mod tests {
         );
         assert!(
             matches!(search_pane("p1", "err", (9, 0), false, 7), Some(Method::PaneCopySearch(p)) if p.query == "err" && p.content_revision == 7)
+        );
+    }
+
+    #[test]
+    fn picker_methods_carry_their_targets() {
+        assert!(
+            matches!(worktree_list("w1"), Some(Method::WorktreeList(p)) if p.workspace_id.as_deref() == Some("w1"))
+        );
+        assert!(
+            matches!(worktree_create("w1", "feat"), Some(Method::WorktreeCreate(p)) if p.branch.as_deref() == Some("feat") && p.focus)
+        );
+        assert!(
+            matches!(worktree_open("w1", "/r/wt"), Some(Method::WorktreeOpen(p)) if p.path.as_deref() == Some("/r/wt"))
+        );
+        assert!(
+            matches!(worktree_remove("w2", true), Some(Method::WorktreeRemove(p)) if p.force && p.workspace_id == "w2")
+        );
+        assert!(matches!(preview_list(), Some(Method::PreviewList(_))));
+        assert!(
+            matches!(preview_start("/r/site", None), Some(Method::PreviewStart(p)) if p.root == "/r/site")
+        );
+        assert!(
+            matches!(preview_stop("pv1"), Some(Method::PreviewStop(p)) if p.preview_id == "pv1")
+        );
+        assert!(matches!(assist_products(), Some(Method::AssistProducts(_))));
+        assert!(matches!(assist_list(), Some(Method::AssistList(_))));
+        assert!(
+            matches!(assist_start("p1", &serde_json::json!("claude")), Some(Method::AssistStart(p)) if p.pane_id == "p1")
+        );
+        assert!(matches!(ssh_hosts(), Some(Method::SshHosts(_))));
+        assert!(matches!(ssh_open("devbox"), Some(Method::SshOpen(p)) if p.host == "devbox"));
+        assert!(matches!(
+            container_list(None),
+            Some(Method::ContainerList(_))
+        ));
+        assert!(
+            matches!(container_list(Some("devbox")), Some(Method::SshContainerList(p)) if p.host == "devbox")
+        );
+        assert!(
+            matches!(container_open(None, "app"), Some(Method::ContainerOpen(p)) if p.container == "app")
+        );
+        assert!(
+            matches!(container_open(Some("devbox"), "app"), Some(Method::SshContainerOpen(p)) if p.host == "devbox")
+        );
+        assert!(matches!(task_list(), Some(Method::TaskList(_))));
+        assert!(matches!(task_result("t1"), Some(Method::TaskResult(p)) if p.task_id == "t1"));
+        assert!(
+            matches!(pane_recent("p1", 40), Some(Method::PaneRead(p)) if p.pane_id == "p1" && p.lines == Some(40))
         );
     }
 

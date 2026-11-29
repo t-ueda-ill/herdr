@@ -18,6 +18,7 @@ mod input;
 mod model;
 mod requests;
 mod selection;
+mod settings;
 mod terminal;
 mod upload;
 

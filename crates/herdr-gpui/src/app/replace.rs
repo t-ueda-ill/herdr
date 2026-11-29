@@ -123,9 +123,9 @@ impl HerdrApp {
                 .py_0p5()
                 .rounded_md()
                 .text_xs()
-                .text_color(rgb(color::MUTED))
+                .text_color(rgb(color::muted()))
                 .cursor_pointer()
-                .hover(|this| this.bg(rgb(color::HOVER)).text_color(rgb(color::TEXT)))
+                .hover(|this| this.bg(rgb(color::hover())).text_color(rgb(color::text())))
                 .child(label)
         };
         let shown = |path: &str| {
@@ -179,7 +179,7 @@ impl HerdrApp {
                 .p_2()
                 .rounded_md()
                 .border_1()
-                .border_color(rgb(color::BORDER))
+                .border_color(rgb(color::border()))
                 .child(
                     div()
                         .flex()
@@ -190,9 +190,9 @@ impl HerdrApp {
                             div()
                                 .text_sm()
                                 .text_color(rgb(if plan.error.is_some() {
-                                    color::BLOCKED
+                                    color::blocked()
                                 } else {
-                                    color::TEXT
+                                    color::text()
                                 }))
                                 .child(summary),
                         )
@@ -218,7 +218,7 @@ impl HerdrApp {
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(color::ACCENT))
+                                .text_color(rgb(color::accent()))
                                 .child(shown(&file.after.path)),
                         )
                         .children(file.lines.iter().take(3).flat_map(|(line, old, new)| {
@@ -232,10 +232,10 @@ impl HerdrApp {
                                         .child(format!("{mark}{line} {}", text.trim()))
                                 })
                             };
-                            side("-", old, color::BLOCKED).into_iter().chain(side(
+                            side("-", old, color::blocked()).into_iter().chain(side(
                                 "+",
                                 new,
-                                color::DONE,
+                                color::done(),
                             ))
                         }))
                 }))
@@ -254,12 +254,12 @@ impl HerdrApp {
             .size_full()
             .p_3()
             .gap_1()
-            .bg(rgb(color::PANEL))
+            .bg(rgb(color::panel()))
             .overflow_y_scroll()
             .child(
                 div()
                     .text_sm()
-                    .text_color(rgb(color::MUTED))
+                    .text_color(rgb(color::muted()))
                     .child(if search.searching {
                         "searching…".to_owned()
                     } else {
@@ -295,7 +295,7 @@ impl HerdrApp {
                         .py_1()
                         .rounded_md()
                         .cursor_pointer()
-                        .hover(|this| this.bg(rgb(color::HOVER)))
+                        .hover(|this| this.bg(rgb(color::hover())))
                         .child(
                             div()
                                 .flex()
@@ -304,15 +304,15 @@ impl HerdrApp {
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(color::ACCENT))
+                                        .text_color(rgb(color::accent()))
                                         .child(format!("{shown}:{}", found.line)),
                                 )
                                 .child(
                                     div()
                                         .id(("match-editor", index))
                                         .text_xs()
-                                        .text_color(rgb(color::MUTED))
-                                        .hover(|this| this.text_color(rgb(color::TEXT)))
+                                        .text_color(rgb(color::muted()))
+                                        .hover(|this| this.text_color(rgb(color::text())))
                                         .child("↗ editor")
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
@@ -323,7 +323,7 @@ impl HerdrApp {
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(color::TEXT))
+                                .text_color(rgb(color::text()))
                                 .child(found.text.trim().to_owned()),
                         )
                         .on_click(

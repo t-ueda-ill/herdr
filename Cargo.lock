@@ -3083,6 +3083,7 @@ dependencies = [
  "gpui-pre-platform",
  "herdr",
  "log",
+ "serde",
  "serde_json",
  "smol",
 ]

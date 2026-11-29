@@ -18,9 +18,13 @@ impl HerdrApp {
                 .py_1()
                 .rounded_md()
                 .cursor_pointer()
-                .text_color(rgb(if active { color::TEXT } else { color::MUTED }))
-                .when(active, |this| this.bg(rgb(color::SELECTED)))
-                .hover(|this| this.bg(rgb(color::HOVER)))
+                .text_color(rgb(if active {
+                    color::text()
+                } else {
+                    color::muted()
+                }))
+                .when(active, |this| this.bg(rgb(color::selected())))
+                .hover(|this| this.bg(rgb(color::hover())))
                 .child(label)
         };
         div()
@@ -31,7 +35,7 @@ impl HerdrApp {
             .mx_2()
             .mt_2()
             .rounded_lg()
-            .bg(rgb(color::PANEL))
+            .bg(rgb(color::panel()))
             .child(
                 segment("layer-spaces", "Spaces", layer == Layer::Spaces)
                     .when(blocked > 0 && layer == Layer::Files, |this| {
@@ -39,8 +43,8 @@ impl HerdrApp {
                             div()
                                 .px_1()
                                 .rounded_full()
-                                .bg(rgb(color::BLOCKED))
-                                .text_color(rgb(color::BG))
+                                .bg(rgb(color::blocked()))
+                                .text_color(rgb(color::bg()))
                                 .text_xs()
                                 .child(blocked.to_string()),
                         )
@@ -65,7 +69,7 @@ impl HerdrApp {
         if !multi && self.model.snapshot.is_none() {
             return div()
                 .p_3()
-                .text_color(rgb(color::MUTED))
+                .text_color(rgb(color::muted()))
                 .child("waiting for the server…")
                 .into_any_element();
         }
@@ -105,21 +109,25 @@ impl HerdrApp {
                     .px_2()
                     .py_1()
                     .text_xs()
-                    .text_color(rgb(color::MUTED))
+                    .text_color(rgb(color::muted()))
                     .cursor_pointer()
-                    .hover(|this| this.text_color(rgb(color::TEXT)))
+                    .hover(|this| this.text_color(rgb(color::text())))
                     .child("+ New space")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.new_space(&NewSpace, window, cx)),
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            let items = this.new_space_menu();
+                            this.open_menu(event.position, items, cx);
+                        }),
                     ),
             )
             .children(rows.into_iter().enumerate().map(|(index, (machine, row))| {
                 let Some(row) = row else {
                     let link = &self.links[machine];
                     let (state, tone) = match &link.status {
-                        links::LinkStatus::Connecting => ("connecting…".to_owned(), color::MUTED),
-                        links::LinkStatus::Connected => (String::new(), color::DONE),
-                        links::LinkStatus::Down(reason) => (reason.clone(), color::BLOCKED),
+                        links::LinkStatus::Connecting => ("connecting…".to_owned(), color::muted()),
+                        links::LinkStatus::Connected => (String::new(), color::done()),
+                        links::LinkStatus::Down(reason) => (reason.clone(), color::blocked()),
                     };
                     return div()
                         .id(("machine", index))
@@ -134,15 +142,15 @@ impl HerdrApp {
                         .rounded_md()
                         .cursor_pointer()
                         .text_xs()
-                        .when(machine == active, |this| this.bg(rgb(color::HOVER)))
-                        .hover(|this| this.bg(rgb(color::HOVER)))
+                        .when(machine == active, |this| this.bg(rgb(color::hover())))
+                        .hover(|this| this.bg(rgb(color::hover())))
                         .child(div().size(px(6.)).rounded_full().bg(rgb(tone)))
                         .child(
                             div()
                                 .text_color(rgb(if machine == active {
-                                    color::TEXT
+                                    color::text()
                                 } else {
-                                    color::MUTED
+                                    color::muted()
                                 }))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(link.label.clone()),
@@ -169,7 +177,7 @@ impl HerdrApp {
                         .pt_2()
                         .pb_1()
                         .text_xs()
-                        .text_color(rgb(color::ACCENT))
+                        .text_color(rgb(color::accent()))
                         .child(format!("agent view · {label}"))
                         .into_any_element(),
                     SpaceRow::Space {
@@ -188,16 +196,31 @@ impl HerdrApp {
                                 .px_1()
                                 .rounded_sm()
                                 .text_xs()
-                                .text_color(rgb(color::MUTED))
+                                .text_color(rgb(color::muted()))
                                 .invisible()
                                 .group_hover("space-row", |this| this.visible())
                                 .hover(|this| {
-                                    this.text_color(rgb(color::TEXT)).bg(rgb(color::SELECTED))
+                                    this.text_color(rgb(color::text()))
+                                        .bg(rgb(color::selected()))
                                 })
                                 .child(mark)
                         };
+                        let menu_space = workspace_id.clone();
                         div()
                             .id(("space", index))
+                            .on_mouse_down(
+                                gpui::MouseButton::Right,
+                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                    if this.switch_machine(machine, cx) {
+                                        this.request(
+                                            requests::focus_workspace(&menu_space),
+                                            Pending::Ignore,
+                                        );
+                                        let items = this.space_menu();
+                                        this.open_menu(event.position, items, cx);
+                                    }
+                                }),
+                            )
                             .group("space-row")
                             .flex()
                             .flex_col()
@@ -206,8 +229,8 @@ impl HerdrApp {
                             .mt_1()
                             .rounded_md()
                             .cursor_pointer()
-                            .when(focused && shown, |this| this.bg(rgb(color::SELECTED)))
-                            .hover(|this| this.bg(rgb(color::HOVER)))
+                            .when(focused && shown, |this| this.bg(rgb(color::selected())))
+                            .hover(|this| this.bg(rgb(color::hover())))
                             .child(
                                 div()
                                     .flex()
@@ -222,7 +245,7 @@ impl HerdrApp {
                                             .text_ellipsis()
                                             .overflow_hidden()
                                             .flex_1()
-                                            .text_color(rgb(color::TEXT))
+                                            .text_color(rgb(color::text()))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .child(label),
                                     )
@@ -254,7 +277,7 @@ impl HerdrApp {
                                 div()
                                     .pl_4()
                                     .text_xs()
-                                    .text_color(rgb(color::MUTED))
+                                    .text_color(rgb(color::muted()))
                                     .child(detail)
                             }))
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -287,13 +310,13 @@ impl HerdrApp {
                         .rounded_md()
                         .cursor_pointer()
                         .text_sm()
-                        .when(focused && shown, |this| this.bg(rgb(color::HOVER)))
-                        .hover(|this| this.bg(rgb(color::HOVER)))
+                        .when(focused && shown, |this| this.bg(rgb(color::hover())))
+                        .hover(|this| this.bg(rgb(color::hover())))
                         .child(dot(status))
-                        .child(div().text_color(rgb(color::TEXT)).child(label))
+                        .child(div().text_color(rgb(color::text())).child(label))
                         .children(tab.map(|tab| {
                             div()
-                                .text_color(rgb(color::MUTED))
+                                .text_color(rgb(color::muted()))
                                 .child(format!("· {tab}"))
                         }))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -332,10 +355,10 @@ impl HerdrApp {
                 .gap_2()
                 .px_3()
                 .py_1()
-                .bg(rgb(color::PANEL))
+                .bg(rgb(color::panel()))
                 .border_b_1()
-                .border_color(rgb(color::BORDER))
-                .child(div().text_xs().text_color(rgb(color::MUTED)).child(label))
+                .border_color(rgb(color::border()))
+                .child(div().text_xs().text_color(rgb(color::muted())).child(label))
                 .child(
                     div()
                         .w(px(280.))
@@ -358,12 +381,16 @@ impl HerdrApp {
                 .rounded_t_md()
                 .cursor_pointer()
                 .text_sm()
-                .text_color(rgb(if active { color::TEXT } else { color::MUTED }))
-                .when(active, |this| this.bg(rgb(color::PANEL)))
-                .hover(|this| this.text_color(rgb(color::TEXT)))
+                .text_color(rgb(if active {
+                    color::text()
+                } else {
+                    color::muted()
+                }))
+                .when(active, |this| this.bg(rgb(color::panel())))
+                .hover(|this| this.text_color(rgb(color::text())))
                 .child(label)
                 .when(dirty, |this| {
-                    this.child(div().text_color(rgb(color::WORKING)).child("●"))
+                    this.child(div().text_color(rgb(color::working())).child("●"))
                 })
         };
         let mut tabs: Vec<AnyElement> = Vec::new();
@@ -391,8 +418,8 @@ impl HerdrApp {
                             div()
                                 .id(("close-tab", index))
                                 .px_1()
-                                .text_color(rgb(color::MUTED))
-                                .hover(|this| this.text_color(rgb(color::TEXT)))
+                                .text_color(rgb(color::muted()))
+                                .hover(|this| this.text_color(rgb(color::text())))
                                 .child("×")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
@@ -429,9 +456,9 @@ impl HerdrApp {
                     .px_2()
                     .py_1()
                     .text_sm()
-                    .text_color(rgb(color::MUTED))
+                    .text_color(rgb(color::muted()))
                     .cursor_pointer()
-                    .hover(|this| this.text_color(rgb(color::TEXT)))
+                    .hover(|this| this.text_color(rgb(color::text())))
                     .child("+")
                     .on_click(cx.listener(|this, _, window, cx| this.new_tab(&NewTab, window, cx)))
                     .into_any_element(),
@@ -449,14 +476,14 @@ impl HerdrApp {
                     document.dirty(),
                 )
                 .when(document.conflict, |this| {
-                    this.child(div().text_color(rgb(color::BLOCKED)).child("!"))
+                    this.child(div().text_color(rgb(color::blocked())).child("!"))
                 })
                 .child(
                     div()
                         .id(("close", index))
                         .px_1()
-                        .text_color(rgb(color::MUTED))
-                        .hover(|this| this.text_color(rgb(color::TEXT)))
+                        .text_color(rgb(color::muted()))
+                        .hover(|this| this.text_color(rgb(color::text())))
                         .child("×")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -486,8 +513,8 @@ impl HerdrApp {
                     div()
                         .id(("close-preview", index))
                         .px_1()
-                        .text_color(rgb(color::MUTED))
-                        .hover(|this| this.text_color(rgb(color::TEXT)))
+                        .text_color(rgb(color::muted()))
+                        .hover(|this| this.text_color(rgb(color::text())))
                         .child("×")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
@@ -537,8 +564,8 @@ impl HerdrApp {
             .pt_1()
             .h(px(34.))
             .border_b_1()
-            .border_color(rgb(color::BORDER))
-            .bg(rgb(color::BG))
+            .border_color(rgb(color::border()))
+            .bg(rgb(color::bg()))
             .children(tabs)
             .child(div().flex_1())
             .children(self.render_tab_status())
@@ -565,14 +592,14 @@ impl HerdrApp {
                     |(index, segment)| {
                         let text = div()
                             .text_color(rgb(if segment.accent {
-                                color::ACCENT
+                                color::accent()
                             } else {
-                                color::MUTED
+                                color::muted()
                             }))
                             .child(segment.text.clone());
                         let gap = (index + 1 < count).then(|| {
                             div()
-                                .text_color(rgb(color::BORDER))
+                                .text_color(rgb(color::border()))
                                 .child(separator.clone())
                         });
                         std::iter::once(text).chain(gap)
@@ -581,7 +608,7 @@ impl HerdrApp {
         )
     }
 
-    pub(super) fn render_status(&self) -> impl IntoElement {
+    pub(super) fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let connected = self.link().connection.is_some();
         div()
             .flex()
@@ -591,10 +618,29 @@ impl HerdrApp {
             .px_3()
             .h(px(24.))
             .text_xs()
-            .text_color(rgb(color::MUTED))
-            .bg(rgb(color::RAIL))
+            .text_color(rgb(color::muted()))
+            .bg(rgb(color::rail()))
             .border_t_1()
-            .border_color(rgb(color::BORDER))
+            .border_color(rgb(color::border()))
+            .child(
+                div()
+                    .id("main-menu")
+                    .px_1()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_color(rgb(color::text()))
+                    .hover(|this| this.bg(rgb(color::hover())))
+                    .child("≡")
+                    .on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
+                            let mut at = event.position;
+                            at.y -= px(260.);
+                            let items = this.global_menu();
+                            this.open_menu(at, items, cx);
+                        }),
+                    ),
+            )
             .child(
                 div()
                     .flex()
@@ -602,9 +648,9 @@ impl HerdrApp {
                     .items_center()
                     .gap_1()
                     .child(div().size(px(6.)).rounded_full().bg(rgb(if connected {
-                        color::DONE
+                        color::done()
                     } else {
-                        color::BLOCKED
+                        color::blocked()
                     })))
                     .child({
                         let link = self.link();
@@ -626,7 +672,34 @@ impl HerdrApp {
 }
 
 impl Render for HerdrApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Why here: a card, palette or field that held the keys can go away
+        // in many ways, and its handle keeps the focus with nothing drawn
+        // for it, so no key would reach the window.
+        let orphaned = (self.picker.is_none() && self.picker_focus.is_focused(window))
+            || (self.palette.is_none()
+                && self
+                    .palette_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window))
+            || (self.prompt.is_none()
+                && self
+                    .prompt_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window))
+            || (!matches!(self.picker, Some(pickers::Picker::Worktrees(_)))
+                && self.card_input.read(cx).focus_handle(cx).is_focused(window))
+            || window.focused(cx).is_none();
+        if std::mem::take(&mut self.clear_card_input) {
+            self.card_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        if orphaned {
+            let terminal = self.terminal.read(cx).focus_handle(cx);
+            window.focus(&terminal, cx);
+        }
         let rail_body = match self.model.layer {
             Layer::Spaces => self.render_spaces(cx),
             Layer::Files => self.render_files(cx),
@@ -640,15 +713,16 @@ impl Render for HerdrApp {
         };
         // Why the terminals stay on screen beside a document: the agent that
         // edits the file is the one the reader is checking it against.
-        let bell = self
-            .bell_until
-            .is_some_and(|until| until > std::time::Instant::now());
+        let bell = self.settings.bell_tint
+            && self
+                .bell_until
+                .is_some_and(|until| until > std::time::Instant::now());
         let terminal = div()
             .size_full()
             .relative()
             .child(self.terminal.clone())
             .when(bell, |this| {
-                let mut tint = rgb(color::WORKING);
+                let mut tint = rgb(color::working());
                 tint.a = 0.18;
                 this.child(div().absolute().top_0().left_0().size_full().bg(tint))
             });
@@ -685,6 +759,10 @@ impl Render for HerdrApp {
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::toggle_zoom))
             .on_action(cx.listener(Self::open_help))
+            .on_action(cx.listener(|this, _: &OpenGoTo, window, cx| {
+                this.open_go_to(cx);
+                this.picker_focus.focus(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &FocusLeft, _, cx| {
                 this.focus_toward(requests::Direction::Left, cx)
             }))
@@ -715,8 +793,8 @@ impl Render for HerdrApp {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(color::BG))
-            .text_color(rgb(color::TEXT))
+            .bg(rgb(color::bg()))
+            .text_color(rgb(color::text()))
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("window-split")
@@ -739,9 +817,9 @@ impl Render for HerdrApp {
                                         .flex()
                                         .flex_col()
                                         .size_full()
-                                        .bg(rgb(color::RAIL))
+                                        .bg(rgb(color::rail()))
                                         .border_r_1()
-                                        .border_color(rgb(color::BORDER))
+                                        .border_color(rgb(color::border()))
                                         .child(self.render_layer_switch(cx))
                                         .child(rail_body),
                                 ),
@@ -766,9 +844,11 @@ impl Render for HerdrApp {
                         ),
                 ),
             )
-            .child(self.render_status())
+            .child(self.render_status(cx))
             .children(self.render_toasts(cx))
             .children(self.render_overlay(cx))
+            .children(self.render_picker(cx))
             .children(self.render_palette(cx))
+            .children(self.render_menu(cx))
     }
 }

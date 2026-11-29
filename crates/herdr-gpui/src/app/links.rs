@@ -245,8 +245,16 @@ impl HerdrApp {
                 let link = &mut self.links[index];
                 link.queue.finish(&request_id);
                 let pending = link.pending.remove(&request_id);
-                if let (true, Some(pending)) = (shown, pending) {
-                    self.on_response(pending, *result, window, cx);
+                match pending {
+                    // Why from any machine: Go to previews agents of every
+                    // machine, not only the shown one.
+                    Some(
+                        pending @ (Pending::GoToTasks { .. }
+                        | Pending::GoToResult { .. }
+                        | Pending::GoToScreen),
+                    ) => self.on_go_to(pending, *result),
+                    Some(pending) if shown => self.on_response(pending, *result, window, cx),
+                    _ => {}
                 }
                 self.pump(index);
             }
@@ -274,7 +282,7 @@ impl HerdrApp {
                 if shown {
                     self.ring_bell(cx);
                 }
-                if !window.is_window_active() {
+                if self.settings.attention && !window.is_window_active() {
                     window.request_attention();
                 }
             }
@@ -290,7 +298,7 @@ impl HerdrApp {
                     pane_id,
                     at: std::time::Instant::now(),
                 });
-                if !window.is_window_active() {
+                if self.settings.attention && !window.is_window_active() {
                     window.request_attention();
                 }
             }

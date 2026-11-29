@@ -55,6 +55,9 @@ pub enum TerminalEvent {
     Copy(PaneSelectionReadParams),
     /// A double click: select the word around this point of the pane.
     WordAt { pane_id: String, point: (u32, u16) },
+    /// A right click where the program does not take the mouse: the
+    /// pane's menu, at this window position.
+    Menu { position: gpui::Point<Pixels> },
     /// A ctrl-click: open the link at this viewport cell of the pane.
     LinkAt {
         pane_id: String,
@@ -264,6 +267,21 @@ impl TerminalPane {
         self.pressed = Some((column, row));
         if self.selection.take().is_some() {
             cx.notify();
+        }
+        // Why Shift opens the menu over a program that takes the mouse: the
+        // usual terminal way past such a program.
+        if event.button == MouseButton::Right {
+            let takes_mouse = self.surface.as_ref().is_some_and(|surface| {
+                crate::requests::pane_at(&surface.panes, column, row)
+                    .is_some_and(|pane| pane.mouse_reporting)
+            });
+            if !takes_mouse || event.modifiers.shift {
+                cx.emit(TerminalEvent::Pressed { column, row });
+                cx.emit(TerminalEvent::Menu {
+                    position: event.position,
+                });
+                return;
+            }
         }
         if event.button == MouseButton::Left {
             if let Some(surface) = self.surface.clone() {

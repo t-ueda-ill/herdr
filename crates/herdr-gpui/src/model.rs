@@ -594,6 +594,25 @@ pub enum PaletteCommand {
     MoveSpaceToTop,
     /// A custom command from the server's configuration.
     Custom(String),
+    OpenPalette,
+    GoTo,
+    Worktrees,
+    Previews,
+    /// Serves a folder over HTTP for a browser.
+    StartPreviewAt(String),
+    Assist,
+    OpenSsh,
+    OpenContainer,
+    Settings,
+    Paste,
+    FileOpen(String),
+    FileEditor(String),
+    FilePreview(String),
+    FileRename(String),
+    FileTrash(String),
+    FileDiff(String),
+    /// Puts text on the clipboard.
+    CopyText(String),
     /// Show another machine.
     SwitchMachine(usize),
     /// Show another machine and focus one of its agents.
@@ -746,6 +765,17 @@ pub fn palette_entries(snapshot: Option<&ClientShellSnapshot>) -> Vec<PaletteEnt
         action("Find the previous match in the pane", "", FindPrevious),
         action("Agent integrations", "", Integrations),
         action("Actions and keys", "F1", Help),
+        action(
+            "Go to an agent, with its request and result",
+            "Ctrl+Shift+G",
+            GoTo,
+        ),
+        action("Worktrees of this space", "", Worktrees),
+        action("Previews served for a browser", "", Previews),
+        action("Ask AI about the focused pane", "", Assist),
+        action("Open a space on an ssh host", "", OpenSsh),
+        action("Open a space in a container", "", OpenContainer),
+        action("Settings", "", Settings),
     ];
     let Some(snapshot) = snapshot else {
         return entries;

@@ -256,6 +256,10 @@ impl HerdrApp {
                 self.send_split_ratio();
             }
             TerminalEvent::WordAt { pane_id, point } => self.select_word(pane_id, *point),
+            TerminalEvent::Menu { position } => {
+                let items = self.pane_menu(cx);
+                self.open_menu(*position, items, cx);
+            }
             TerminalEvent::LinkAt {
                 pane_id,
                 column,

@@ -139,7 +139,14 @@ impl HerdrApp {
         Some(
             div()
                 .absolute()
-                .top(px(40.))
+                .when(
+                    self.settings.toast_corner == crate::settings::Corner::TopRight,
+                    |this| this.top(px(40.)),
+                )
+                .when(
+                    self.settings.toast_corner == crate::settings::Corner::BottomRight,
+                    |this| this.bottom(px(32.)),
+                )
                 .right(px(12.))
                 .w(px(340.))
                 .flex()
@@ -155,21 +162,19 @@ impl HerdrApp {
                         .gap_1()
                         .p_3()
                         .rounded_md()
-                        .bg(rgb(color::PANEL))
+                        .bg(rgb(color::panel()))
                         .border_1()
-                        .border_color(rgb(color::ACCENT))
+                        .border_color(rgb(color::accent()))
                         .cursor_pointer()
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(rgb(color::TEXT))
+                                .text_color(rgb(color::text()))
                                 .child(toast.title.clone()),
                         )
-                        .children(
-                            toast.body.clone().map(|body| {
-                                div().text_xs().text_color(rgb(color::MUTED)).child(body)
-                            }),
-                        )
+                        .children(toast.body.clone().map(|body| {
+                            div().text_xs().text_color(rgb(color::muted())).child(body)
+                        }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if index < this.toasts.shown.len() {
                                 this.toasts.shown.remove(index);
@@ -196,8 +201,8 @@ impl HerdrApp {
                 .rounded_md()
                 .text_sm()
                 .cursor_pointer()
-                .bg(rgb(color::SELECTED))
-                .hover(|this| this.bg(rgb(color::HOVER)))
+                .bg(rgb(color::selected()))
+                .hover(|this| this.bg(rgb(color::hover())))
                 .child(label)
         };
         let (title, body): (String, AnyElement) = match overlay {
@@ -216,7 +221,7 @@ impl HerdrApp {
             Overlay::Integrations(None) => (
                 "Agent integrations".into(),
                 div()
-                    .text_color(rgb(color::MUTED))
+                    .text_color(rgb(color::muted()))
                     .child("reading…")
                     .into_any_element(),
             ),
@@ -232,9 +237,9 @@ impl HerdrApp {
                     .children(items.iter().enumerate().map(|(index, item)| {
                         let target = item.target;
                         let (state, tone) = match item.state {
-                            IntegrationState::Current => ("installed", color::DONE),
-                            IntegrationState::Outdated => ("update available", color::WORKING),
-                            IntegrationState::NotInstalled => ("not installed", color::MUTED),
+                            IntegrationState::Current => ("installed", color::done()),
+                            IntegrationState::Outdated => ("update available", color::working()),
+                            IntegrationState::NotInstalled => ("not installed", color::muted()),
                         };
                         div()
                             .flex()
@@ -253,8 +258,8 @@ impl HerdrApp {
                                             .rounded_md()
                                             .text_xs()
                                             .cursor_pointer()
-                                            .text_color(rgb(color::ACCENT))
-                                            .hover(|this| this.bg(rgb(color::HOVER)))
+                                            .text_color(rgb(color::accent()))
+                                            .hover(|this| this.bg(rgb(color::hover())))
                                             .child("Install")
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.install_integration(target, cx)
@@ -266,7 +271,7 @@ impl HerdrApp {
                                 this.child(
                                     div()
                                         .text_xs()
-                                        .text_color(rgb(color::MUTED))
+                                        .text_color(rgb(color::muted()))
                                         .child(format!("{} not found", item.command)),
                                 )
                             })
@@ -296,7 +301,7 @@ impl HerdrApp {
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(rgb(color::MUTED))
+                                            .text_color(rgb(color::muted()))
                                             .child(entry.hint),
                                     )
                             }),
@@ -320,12 +325,12 @@ impl HerdrApp {
                         .gap_3()
                         .p_4()
                         .rounded_md()
-                        .bg(rgb(color::PANEL))
+                        .bg(rgb(color::panel()))
                         .border_1()
-                        .border_color(rgb(color::BORDER))
+                        .border_color(rgb(color::border()))
                         .child(
                             div()
-                                .text_color(rgb(color::TEXT))
+                                .text_color(rgb(color::text()))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(title),
                         )

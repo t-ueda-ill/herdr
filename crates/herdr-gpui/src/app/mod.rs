@@ -35,6 +35,7 @@ mod links;
 mod overlay;
 mod palette;
 mod panes;
+mod pickers;
 mod render;
 mod replace;
 mod upload;
@@ -63,7 +64,8 @@ actions!(
         GrowRight,
         GrowUp,
         GrowDown,
-        OpenHelp
+        OpenHelp,
+        OpenGoTo
     ]
 );
 
@@ -89,6 +91,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-p", OpenPalette, None),
         KeyBinding::new("ctrl-shift-z", ZoomPane, Some("Terminal")),
         KeyBinding::new("f1", OpenHelp, None),
+        KeyBinding::new("ctrl-shift-g", OpenGoTo, None),
         KeyBinding::new("ctrl-alt-left", FocusLeft, Some("Terminal")),
         KeyBinding::new("ctrl-alt-right", FocusRight, Some("Terminal")),
         KeyBinding::new("ctrl-alt-up", FocusUp, Some("Terminal")),
@@ -101,27 +104,71 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 mod color {
-    pub const BG: u32 = 0x11151c;
-    pub const RAIL: u32 = 0x151a22;
-    pub const PANEL: u32 = 0x19202a;
-    pub const BORDER: u32 = 0x2a3340;
-    pub const TEXT: u32 = 0xe3e8f0;
-    pub const MUTED: u32 = 0x8b96a8;
-    pub const ACCENT: u32 = 0x8aa8ff;
-    pub const SELECTED: u32 = 0x23304d;
-    pub const HOVER: u32 = 0x1d2532;
-    pub const BLOCKED: u32 = 0xff7a6b;
-    pub const WORKING: u32 = 0xf0b43c;
-    pub const DONE: u32 = 0x5fcf8e;
-    pub const IDLE: u32 = 0x6b7686;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Why one switch for the process: every drawing call reads these,
+    /// and the window has one theme at a time.
+    static LIGHT: AtomicBool = AtomicBool::new(false);
+
+    pub fn set_light(light: bool) {
+        LIGHT.store(light, Ordering::Relaxed);
+    }
+
+    fn pick(dark: u32, light: u32) -> u32 {
+        if LIGHT.load(Ordering::Relaxed) {
+            light
+        } else {
+            dark
+        }
+    }
+
+    pub fn bg() -> u32 {
+        pick(0x11151c, 0xf4f5f7)
+    }
+    pub fn rail() -> u32 {
+        pick(0x151a22, 0xeceef2)
+    }
+    pub fn panel() -> u32 {
+        pick(0x19202a, 0xffffff)
+    }
+    pub fn border() -> u32 {
+        pick(0x2a3340, 0xd5d9e0)
+    }
+    pub fn text() -> u32 {
+        pick(0xe3e8f0, 0x1d232c)
+    }
+    pub fn muted() -> u32 {
+        pick(0x8b96a8, 0x5f6b7c)
+    }
+    pub fn accent() -> u32 {
+        pick(0x8aa8ff, 0x2f5bd8)
+    }
+    pub fn selected() -> u32 {
+        pick(0x23304d, 0xdbe4fb)
+    }
+    pub fn hover() -> u32 {
+        pick(0x1d2532, 0xe6e9ef)
+    }
+    pub fn blocked() -> u32 {
+        pick(0xff7a6b, 0xd4402f)
+    }
+    pub fn working() -> u32 {
+        pick(0xf0b43c, 0xb7790b)
+    }
+    pub fn done() -> u32 {
+        pick(0x5fcf8e, 0x1f9a55)
+    }
+    pub fn idle() -> u32 {
+        pick(0x6b7686, 0x8a94a3)
+    }
 }
 
 fn status_color(status: AgentStatus) -> u32 {
     match status {
-        AgentStatus::Blocked => color::BLOCKED,
-        AgentStatus::Working => color::WORKING,
-        AgentStatus::Done => color::DONE,
-        AgentStatus::Idle | AgentStatus::Unknown => color::IDLE,
+        AgentStatus::Blocked => color::blocked(),
+        AgentStatus::Working => color::working(),
+        AgentStatus::Done => color::done(),
+        AgentStatus::Idle | AgentStatus::Unknown => color::idle(),
     }
 }
 
@@ -135,9 +182,9 @@ fn dot(status: AgentStatus) -> impl IntoElement {
 
 fn change_color(change: crate::model::Change) -> u32 {
     match change {
-        crate::model::Change::Modified => color::WORKING,
-        crate::model::Change::Added => color::DONE,
-        crate::model::Change::Deleted | crate::model::Change::Conflicted => color::BLOCKED,
+        crate::model::Change::Modified => color::working(),
+        crate::model::Change::Added => color::done(),
+        crate::model::Change::Deleted | crate::model::Change::Conflicted => color::blocked(),
     }
 }
 
@@ -251,6 +298,22 @@ enum Pending {
         pane_id: String,
         query: String,
     },
+    /// A preview started; its address opens in the browser.
+    PreviewStarted,
+    /// The list the open card shows.
+    PickerList,
+    /// Something the card did; its list is read again.
+    PickerAction,
+    /// The requests of the agent selected in Go to.
+    GoToTasks {
+        pane_id: String,
+    },
+    /// The result of the selected agent's last request.
+    GoToResult {
+        request: String,
+    },
+    /// The selected agent's recent output, when it had no request.
+    GoToScreen,
     /// A dragged split ratio; the next one waits for it.
     SplitRatio,
     /// Selected text to put on the clipboard.
@@ -330,6 +393,17 @@ pub struct HerdrApp {
     closed_notices: Vec<overlay::Dismiss>,
     /// The last search in a pane and where its match starts, for the next.
     last_find: Option<(String, String, (u32, u16))>,
+    /// The card listing something to act on, if one is open.
+    picker: Option<pickers::Picker>,
+    /// The menu at the pointer, if one is open.
+    menu: Option<pickers::Menu>,
+    /// The text field of cards that take a name.
+    card_input: Entity<InputState>,
+    picker_focus: FocusHandle,
+    /// Empties the card's text field on the next frame, after a use.
+    clear_card_input: bool,
+    /// The window's own preferences.
+    settings: crate::settings::Settings,
     /// Notifications in the window's corner.
     toasts: crate::model::Toasts,
     /// Until when the terminal shows a bell.
@@ -427,6 +501,14 @@ impl HerdrApp {
             preview_after_search: false,
             split_next: None,
             toasts: Default::default(),
+            picker: None,
+            menu: None,
+            card_input: cx.new(|cx| InputState::new(window, cx).placeholder("new branch name")),
+            picker_focus: cx.focus_handle(),
+            clear_card_input: false,
+            settings: crate::settings::path()
+                .map(|path| crate::settings::load_from(&path))
+                .unwrap_or_default(),
             bell_until: None,
             overlay: None,
             closed_notices: Vec::new(),
@@ -441,6 +523,10 @@ impl HerdrApp {
         app.model.status = format!("connecting to {}…", app.link().label);
         for index in 0..app.links.len() {
             app.connect(index, window, cx);
+        }
+        app.apply_theme(window, cx);
+        if !app.settings.onboarded {
+            app.picker = Some(pickers::Picker::Onboarding);
         }
         // Why the terminal: typing and the window's chords work at once,
         // without a click to give some element the keys first.
@@ -645,6 +731,18 @@ impl HerdrApp {
             }
             Pending::UploadWrite => self.continue_upload(),
             Pending::SplitRatio => self.send_split_ratio(),
+            Pending::PickerList => self.on_picker_list(result),
+            Pending::PreviewStarted => {
+                if let ResponseResult::PreviewStarted { preview } = result {
+                    self.model.status = format!("serving {}", preview.url);
+                    cx.open_url(&preview.url);
+                }
+                self.after_picker_action(cx);
+            }
+            Pending::PickerAction => self.after_picker_action(cx),
+            Pending::GoToTasks { .. } | Pending::GoToResult { .. } | Pending::GoToScreen => {
+                self.on_go_to(pending, Ok(result))
+            }
             Pending::Integrations => {
                 if let ResponseResult::IntegrationList { integrations } = result {
                     if matches!(self.overlay, Some(overlay::Overlay::Integrations(_))) {

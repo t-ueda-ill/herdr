@@ -311,7 +311,7 @@ impl HerdrApp {
             .px_2()
             .py_1()
             .rounded_md()
-            .bg(rgb(color::SELECTED))
+            .bg(rgb(color::selected()))
             .cursor_pointer()
             .children(space.as_ref().map(|space| dot(space.status)))
             .child(
@@ -325,7 +325,7 @@ impl HerdrApp {
                             .whitespace_nowrap()
                             .text_ellipsis()
                             .overflow_hidden()
-                            .text_color(rgb(color::TEXT))
+                            .text_color(rgb(color::text()))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(
                                 space
@@ -340,12 +340,12 @@ impl HerdrApp {
                                 .text_ellipsis()
                                 .overflow_hidden()
                                 .text_xs()
-                                .text_color(rgb(color::MUTED))
+                                .text_color(rgb(color::muted()))
                                 .child(detail)
                         },
                     )),
             )
-            .child(div().text_color(rgb(color::ACCENT)).child("▾"))
+            .child(div().text_color(rgb(color::accent())).child("▾"))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.space_picker = !this.space_picker;
                 cx.notify();
@@ -357,9 +357,9 @@ impl HerdrApp {
                 .mx_2()
                 .p_1()
                 .rounded_md()
-                .bg(rgb(color::PANEL))
+                .bg(rgb(color::panel()))
                 .border_1()
-                .border_color(rgb(color::BORDER))
+                .border_color(rgb(color::border()))
                 .children(
                     snapshot
                         .workspaces
@@ -377,11 +377,11 @@ impl HerdrApp {
                                 .py_1()
                                 .rounded_md()
                                 .cursor_pointer()
-                                .hover(|this| this.bg(rgb(color::HOVER)))
+                                .hover(|this| this.bg(rgb(color::hover())))
                                 .child(dot(workspace.agent_status))
                                 .child(
                                     div()
-                                        .text_color(rgb(color::TEXT))
+                                        .text_color(rgb(color::text()))
                                         .child(workspace.label.clone()),
                                 )
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -405,9 +405,9 @@ impl HerdrApp {
                 .py_0p5()
                 .rounded_md()
                 .text_xs()
-                .text_color(rgb(color::MUTED))
+                .text_color(rgb(color::muted()))
                 .cursor_pointer()
-                .hover(|this| this.bg(rgb(color::HOVER)).text_color(rgb(color::TEXT)))
+                .hover(|this| this.bg(rgb(color::hover())).text_color(rgb(color::text())))
                 .child(label)
         };
         let host_only = !space.as_ref().is_some_and(|space| space.off_host);
@@ -500,7 +500,7 @@ impl HerdrApp {
                     .flex_col()
                     .gap_1()
                     .px_2()
-                    .child(div().text_xs().text_color(rgb(color::MUTED)).child(label))
+                    .child(div().text_xs().text_color(rgb(color::muted())).child(label))
                     .child(Input::new(&self.prompt_input).small()),
             )
         });
@@ -523,7 +523,7 @@ impl HerdrApp {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(rgb(color::BLOCKED))
+                            .text_color(rgb(color::blocked()))
                             .child(format!("{} already here", upload.conflicts.join(", "))),
                     )
                     .child(
@@ -569,8 +569,17 @@ impl HerdrApp {
                 } else {
                     " "
                 };
+                let menu_path = row.path.clone();
                 div()
                     .id(("file", index))
+                    .on_mouse_down(
+                        gpui::MouseButton::Right,
+                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                            this.model.files.selected = Some(menu_path.clone());
+                            let items = this.file_menu(&menu_path, directory);
+                            this.open_menu(event.position, items, cx);
+                        }),
+                    )
                     .flex()
                     .flex_row()
                     .gap_1()
@@ -581,13 +590,13 @@ impl HerdrApp {
                     .cursor_pointer()
                     .text_sm()
                     .text_color(rgb(if row.ignored {
-                        color::MUTED
+                        color::muted()
                     } else {
-                        color::TEXT
+                        color::text()
                     }))
-                    .when(is_selected, |this| this.bg(rgb(color::SELECTED)))
-                    .hover(|this| this.bg(rgb(color::HOVER)))
-                    .child(div().w(px(10.)).text_color(rgb(color::MUTED)).child(icon))
+                    .when(is_selected, |this| this.bg(rgb(color::selected())))
+                    .hover(|this| this.bg(rgb(color::hover())))
+                    .child(div().w(px(10.)).text_color(rgb(color::muted())).child(icon))
                     .child(
                         div()
                             .flex_1()
@@ -610,7 +619,7 @@ impl HerdrApp {
                     })
                     .when(directory, |this| {
                         this.drag_over::<ExternalPaths>(|style, _, _, _| {
-                            style.bg(rgb(color::SELECTED))
+                            style.bg(rgb(color::selected()))
                         })
                         .on_drop(cx.listener(
                             move |this, paths: &ExternalPaths, _, cx| {
@@ -639,7 +648,7 @@ impl HerdrApp {
             .flex_1()
             .gap_2()
             .overflow_hidden()
-            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(color::HOVER)))
+            .drag_over::<ExternalPaths>(|style, _, _, _| style.bg(rgb(color::hover())))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 if let Some(directory) = this.target_directory() {
                     this.start_upload(paths.paths(), directory);
@@ -652,7 +661,7 @@ impl HerdrApp {
                 div()
                     .px_3()
                     .text_xs()
-                    .text_color(rgb(color::MUTED))
+                    .text_color(rgb(color::muted()))
                     .whitespace_nowrap()
                     .text_ellipsis()
                     .overflow_hidden()
@@ -670,7 +679,7 @@ impl HerdrApp {
         let Some(document) = self.model.document(path) else {
             return div()
                 .p_4()
-                .text_color(rgb(color::MUTED))
+                .text_color(rgb(color::muted()))
                 .child("loading…")
                 .into_any_element();
         };
@@ -684,9 +693,9 @@ impl HerdrApp {
             .px_3()
             .py_1()
             .text_xs()
-            .text_color(rgb(color::MUTED))
+            .text_color(rgb(color::muted()))
             .border_b_1()
-            .border_color(rgb(color::BORDER))
+            .border_color(rgb(color::border()))
             .child(
                 div()
                     .flex_1()
@@ -700,7 +709,7 @@ impl HerdrApp {
                 this.child(
                     div()
                         .id("reload")
-                        .text_color(rgb(color::BLOCKED))
+                        .text_color(rgb(color::blocked()))
                         .cursor_pointer()
                         .child("changed on disk · reload")
                         .on_click(cx.listener({
@@ -749,7 +758,7 @@ impl HerdrApp {
                         div()
                             .id("show-diff")
                             .cursor_pointer()
-                            .text_color(rgb(color::ACCENT))
+                            .text_color(rgb(color::accent()))
                             .child("diff")
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.show_diff(path.clone(), cx)),
@@ -763,7 +772,7 @@ impl HerdrApp {
                     div()
                         .id("open-preview")
                         .cursor_pointer()
-                        .text_color(rgb(color::ACCENT))
+                        .text_color(rgb(color::accent()))
                         .child("preview")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.model.open_preview(&path);
@@ -792,7 +801,7 @@ impl HerdrApp {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(color::PANEL))
+            .bg(rgb(color::panel()))
             .child(header)
             .child(body)
             .into_any_element()
@@ -899,12 +908,12 @@ impl HerdrApp {
             .px_3()
             .py_1()
             .text_xs()
-            .text_color(rgb(color::MUTED))
+            .text_color(rgb(color::muted()))
             .border_b_1()
-            .border_color(rgb(color::BORDER))
+            .border_color(rgb(color::border()))
             .child(
                 div()
-                    .text_color(rgb(color::TEXT))
+                    .text_color(rgb(color::text()))
                     .child(self.shown_path(path)),
             )
             .when(!crate::model::is_image(path), |this| {
@@ -912,7 +921,7 @@ impl HerdrApp {
                     div()
                         .id("preview-edit")
                         .cursor_pointer()
-                        .text_color(rgb(color::ACCENT))
+                        .text_color(rgb(color::accent()))
                         .child("edit")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.open_file(edit_path.clone(), cx);
@@ -933,12 +942,12 @@ impl HerdrApp {
                     .into_any_element(),
                 (None, Some(error)) => div()
                     .p_4()
-                    .text_color(rgb(color::BLOCKED))
+                    .text_color(rgb(color::blocked()))
                     .child(format!("{name} cannot be shown: {error}"))
                     .into_any_element(),
                 (None, None) => div()
                     .p_4()
-                    .text_color(rgb(color::MUTED))
+                    .text_color(rgb(color::muted()))
                     .child("loading image…")
                     .into_any_element(),
             }
@@ -968,7 +977,7 @@ impl HerdrApp {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(color::PANEL))
+            .bg(rgb(color::panel()))
             .child(header)
             .child(body)
             .into_any_element()
@@ -995,9 +1004,9 @@ impl HerdrApp {
             .px_3()
             .py_1()
             .text_xs()
-            .text_color(rgb(color::MUTED))
+            .text_color(rgb(color::muted()))
             .border_b_1()
-            .border_color(rgb(color::BORDER))
+            .border_color(rgb(color::border()))
             .child(
                 div()
                     .flex_1()
@@ -1011,7 +1020,7 @@ impl HerdrApp {
                 div()
                     .id("diff-back")
                     .cursor_pointer()
-                    .text_color(rgb(color::ACCENT))
+                    .text_color(rgb(color::accent()))
                     .child("edit")
                     .on_click(cx.listener({
                         let path = path.to_owned();
@@ -1024,12 +1033,12 @@ impl HerdrApp {
         let body = match self.model.diffs.get(path) {
             None => div()
                 .p_4()
-                .text_color(rgb(color::MUTED))
+                .text_color(rgb(color::muted()))
                 .child("reading the diff…")
                 .into_any_element(),
             Some(view) if view.text.is_empty() => div()
                 .p_4()
-                .text_color(rgb(color::MUTED))
+                .text_color(rgb(color::muted()))
                 .child("no changes against HEAD")
                 .into_any_element(),
             Some(view) => div()
@@ -1044,11 +1053,11 @@ impl HerdrApp {
                 .text_sm()
                 .children(view.text.lines().map(|line| {
                     let (fg, bg) = match crate::model::diff_line(line) {
-                        crate::model::DiffLine::Added => (color::DONE, Some(0x16261c)),
-                        crate::model::DiffLine::Removed => (color::BLOCKED, Some(0x2a1a1a)),
-                        crate::model::DiffLine::Hunk => (color::ACCENT, None),
-                        crate::model::DiffLine::Header => (color::MUTED, None),
-                        crate::model::DiffLine::Context => (color::TEXT, None),
+                        crate::model::DiffLine::Added => (color::done(), Some(0x16261c)),
+                        crate::model::DiffLine::Removed => (color::blocked(), Some(0x2a1a1a)),
+                        crate::model::DiffLine::Hunk => (color::accent(), None),
+                        crate::model::DiffLine::Header => (color::muted(), None),
+                        crate::model::DiffLine::Context => (color::text(), None),
                     };
                     div()
                         .whitespace_nowrap()
@@ -1063,7 +1072,7 @@ impl HerdrApp {
                 .when(view.truncated, |this| {
                     this.child(
                         div()
-                            .text_color(rgb(color::MUTED))
+                            .text_color(rgb(color::muted()))
                             .child("… the diff is longer than 1 MiB"),
                     )
                 })
@@ -1073,7 +1082,7 @@ impl HerdrApp {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(color::PANEL))
+            .bg(rgb(color::panel()))
             .child(header)
             .child(body)
             .into_any_element()
