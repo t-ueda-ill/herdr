@@ -68,7 +68,11 @@ pub fn utc_minute(millis: u64) -> String {
 }
 
 fn git_word(code: &str) -> Option<&'static str> {
-    let code = code.trim();
+    // Why before the first letter: porcelain spells an unmerged path as
+    // these pairs, and `AA` or `DD` would otherwise read as added or deleted.
+    if matches!(code, "AA" | "DD" | "AU" | "UA" | "DU" | "UD" | "UU") {
+        return Some("conflicted");
+    }
     match code.chars().find(|c| *c != ' ')? {
         '?' => Some("untracked"),
         'A' => Some("added"),
@@ -140,6 +144,17 @@ mod tests {
         assert_eq!(mode_string(0o1777), "rwxrwxrwt");
         assert_eq!(utc_minute(0), "1970-01-01 00:00 UTC");
         assert_eq!(utc_minute(1_700_000_000_000), "2023-11-14 22:13 UTC");
+    }
+
+    #[test]
+    fn unmerged_codes_read_as_conflicted_before_their_first_letter() {
+        for code in ["AA", "DD", "AU", "UA", "DU", "UD", "UU"] {
+            assert_eq!(git_word(code), Some("conflicted"), "{code}");
+        }
+        assert_eq!(git_word("A "), Some("added"));
+        assert_eq!(git_word(" D"), Some("deleted"));
+        assert_eq!(git_word(" M"), Some("modified"));
+        assert_eq!(git_word("??"), Some("untracked"));
     }
 
     #[test]

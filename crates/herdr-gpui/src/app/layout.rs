@@ -28,12 +28,27 @@ impl HerdrApp {
         cx.notify();
     }
 
+    /// Closes a document tab; one with unsaved edits asks for a second
+    /// press first, since closing drops the edits.
+    pub(super) fn close_document(&mut self, path: &str) {
+        if self.model.close_document_guarded(
+            path,
+            &mut self.close_guard,
+            std::time::Instant::now(),
+            CLOSE_CONFIRM,
+        ) {
+            self.editors.remove(path);
+        } else {
+            self.model.status = format!(
+                "{} has unsaved changes; close again to discard them",
+                path.rsplit('/').next().unwrap_or(path)
+            );
+        }
+    }
+
     pub(super) fn close_tab(&mut self, _: &CloseTab, _window: &mut Window, cx: &mut Context<Self>) {
         match self.model.main_tab() {
-            MainTab::Document(path) => {
-                self.model.close_document(&path);
-                self.editors.remove(&path);
-            }
+            MainTab::Document(path) => self.close_document(&path),
             MainTab::Search => {
                 self.cancel_search();
                 self.model.main = None;

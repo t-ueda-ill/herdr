@@ -546,8 +546,7 @@ impl HerdrApp {
                         .child("×")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
-                            this.model.close_document(&close_path);
-                            this.editors.remove(&close_path);
+                            this.close_document(&close_path);
                             cx.notify();
                         })),
                 )

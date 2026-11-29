@@ -3,10 +3,23 @@
 use super::*;
 
 impl HerdrApp {
+    /// Whether an upload runs, waits for the server to start it, or waits
+    /// for a choice about names already there. Why the wait counts: a
+    /// second upload started then would take the first one's answers.
+    pub(super) fn upload_busy(&self) -> bool {
+        self.upload.is_some()
+            || self.upload_collision.is_some()
+            || self.links.iter().any(|link| {
+                link.pending
+                    .values()
+                    .any(|pending| matches!(pending, Pending::UploadBegin(_)))
+            })
+    }
+
     /// Sends files dropped on the files layer into `destination`, through
     /// the space's pane when its files are not on the server's host.
     pub(super) fn start_upload(&mut self, paths: &[std::path::PathBuf], destination: String) {
-        if self.upload.is_some() {
+        if self.upload_busy() {
             self.model.status = "an upload is still running".into();
             return;
         }

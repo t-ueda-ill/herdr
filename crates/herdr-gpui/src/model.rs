@@ -1253,6 +1253,23 @@ impl Model {
         }
     }
 
+    /// Closes a document, but one with unsaved edits only on a second press
+    /// within `within`. Returns whether it closed.
+    pub fn close_document_guarded(
+        &mut self,
+        path: &str,
+        guard: &mut CloseGuard,
+        now: std::time::Instant,
+        within: std::time::Duration,
+    ) -> bool {
+        let dirty = self.document(path).is_some_and(Document::dirty);
+        if dirty && !guard.press(&format!("document:{path}"), now, within) {
+            return false;
+        }
+        self.close_document(path);
+        true
+    }
+
     pub fn close_document(&mut self, path: &str) {
         let Some(index) = self.documents.iter().position(|d| d.path == path) else {
             return;
@@ -2112,6 +2129,28 @@ mod tests {
             !tree.expanded.contains("/repo/src"),
             "left on an open folder closes it"
         );
+    }
+
+    #[test]
+    fn an_edited_document_closes_only_on_a_second_press_and_an_unedited_one_at_once() {
+        let mut model = Model::default();
+        let mut guard = CloseGuard::default();
+        let now = std::time::Instant::now();
+        let within = std::time::Duration::from_secs(2);
+        for path in ["/a", "/b"] {
+            model
+                .documents
+                .push(Document::new(path.into(), "text".into(), "r1".into()));
+        }
+        model.documents[0].text = "edited".into();
+        assert!(model.close_document_guarded("/b", &mut guard, now, within));
+        assert!(!model.close_document_guarded("/a", &mut guard, now, within));
+        assert!(
+            model.document("/a").is_some(),
+            "the edits stay after the first press"
+        );
+        assert!(model.close_document_guarded("/a", &mut guard, now, within));
+        assert!(model.document("/a").is_none());
     }
 
     #[test]

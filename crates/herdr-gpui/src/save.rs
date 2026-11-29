@@ -18,9 +18,15 @@ pub fn downloads_dir() -> Option<PathBuf> {
     Some(Path::new(&home).join("Downloads"))
 }
 
+/// Whether anything sits at `path`, a link included. Why not `exists`: it
+/// follows a link, and a dangling one would count as free.
+fn taken(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
 /// A name in `dir` that is not taken: `name`, then `name (1).ext`, ...
 pub fn free_name(dir: &Path, name: &str) -> String {
-    if !dir.join(name).exists() {
+    if !taken(&dir.join(name)) {
         return name.to_owned();
     }
     let (stem, ext) = match name.rsplit_once('.') {
@@ -29,7 +35,7 @@ pub fn free_name(dir: &Path, name: &str) -> String {
     };
     (1..)
         .map(|n| format!("{stem} ({n}){ext}"))
-        .find(|candidate| !dir.join(candidate).exists())
+        .find(|candidate| !taken(&dir.join(candidate)))
         .unwrap_or_else(|| name.to_owned())
 }
 
@@ -60,6 +66,8 @@ pub struct TreeSaver {
     /// (name the server sends, name written here).
     names: Vec<(String, String)>,
     open: Option<(String, File)>,
+    /// Top-level folders this saver created, so only those are written into.
+    claimed: Vec<PathBuf>,
     pub saved: Vec<PathBuf>,
 }
 
@@ -83,8 +91,20 @@ impl TreeSaver {
             dir,
             names: mapped,
             open: None,
+            claimed: Vec::new(),
             saved: Vec::new(),
         })
+    }
+
+    /// Creates a top-level folder the first time it is needed. Why
+    /// exclusively: whatever took the name since it was chosen, a link
+    /// included, is refused instead of written into.
+    fn claim(&mut self, top: &Path) -> io::Result<()> {
+        if !self.claimed.iter().any(|claimed| claimed == top) {
+            std::fs::create_dir(top)?;
+            self.claimed.push(top.to_owned());
+        }
+        Ok(())
     }
 
     /// Where a record's path lands, refusing any that would leave `dir`.
@@ -111,6 +131,13 @@ impl TreeSaver {
 
     pub fn write(&mut self, record: PaneDownloadRecord) -> io::Result<()> {
         let target = self.local_path(&record.path)?;
+        let nested = record.path.contains('/');
+        // `local_path` accepted the first part, so its folder is the top.
+        let top = target
+            .ancestors()
+            .find(|ancestor| ancestor.parent() == Some(self.dir.as_path()))
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| target.clone());
         let kind = record
             .entry
             .as_ref()
@@ -118,7 +145,10 @@ impl TreeSaver {
             .unwrap_or(PaneUploadEntryKind::File);
         match kind {
             PaneUploadEntryKind::Directory => {
-                std::fs::create_dir_all(&target)?;
+                self.claim(&top)?;
+                if nested {
+                    std::fs::create_dir_all(&target)?;
+                }
                 self.note(&record.path, target);
                 return Ok(());
             }
@@ -129,21 +159,29 @@ impl TreeSaver {
             }
             PaneUploadEntryKind::File | PaneUploadEntryKind::Unknown => {}
         }
-        if record.offset == 0
-            || self
-                .open
-                .as_ref()
-                .is_none_or(|(path, _)| *path != record.path)
-        {
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)?;
+        if record.offset == 0 {
+            if nested {
+                self.claim(&top)?;
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
             }
+            // Why create_new: a file or link that took the name since it was
+            // chosen is refused rather than overwritten or followed.
             let file = OpenOptions::new()
-                .create(true)
                 .write(true)
-                .truncate(record.offset == 0)
+                .create_new(true)
                 .open(&target)?;
             self.open = Some((record.path.clone(), file));
+        } else if self
+            .open
+            .as_ref()
+            .is_none_or(|(path, _)| *path != record.path)
+        {
+            return Err(io::Error::other(format!(
+                "{} continued without its start",
+                record.path
+            )));
         }
         let data = base64::engine::general_purpose::STANDARD
             .decode(&record.data)
@@ -283,6 +321,48 @@ mod tests {
             TreeSaver::new(dir.clone(), &["a:b.log".into()]).is_err(),
             cfg!(windows)
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_counts_as_taken_and_is_never_written_through() {
+        let dir = scratch("link");
+        std::fs::create_dir_all(&dir).unwrap();
+        let outside = dir.with_extension("outside");
+        let _ = std::fs::remove_file(&outside);
+        std::os::unix::fs::symlink(&outside, dir.join("note.txt")).unwrap();
+        assert_eq!(free_name(&dir, "note.txt"), "note (1).txt");
+        let mut saver = TreeSaver::new(dir.clone(), &["note.txt".into()]).unwrap();
+        saver
+            .write(record(
+                "note.txt",
+                Some(PaneUploadEntryKind::File),
+                0,
+                b"x",
+                true,
+            ))
+            .unwrap();
+        assert!(!outside.exists(), "nothing is written through the link");
+        assert_eq!(std::fs::read(dir.join("note (1).txt")).unwrap(), b"x");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_appears_under_the_reserved_name_is_not_overwritten() {
+        let dir = scratch("race");
+        let mut saver = TreeSaver::new(dir.clone(), &["a.txt".into()]).unwrap();
+        std::fs::write(dir.join("a.txt"), b"theirs").unwrap();
+        assert!(saver
+            .write(record(
+                "a.txt",
+                Some(PaneUploadEntryKind::File),
+                0,
+                b"ours",
+                true
+            ))
+            .is_err());
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap(), b"theirs");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

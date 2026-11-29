@@ -258,7 +258,7 @@ impl HerdrApp {
         if index == self.active || index >= self.links.len() {
             return index == self.active;
         }
-        if self.upload.is_some() {
+        if self.upload_busy() {
             self.model.status = "wait for the upload to finish before switching machines".into();
             cx.notify();
             return false;
