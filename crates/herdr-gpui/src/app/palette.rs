@@ -84,7 +84,14 @@ impl HerdrApp {
             C::NewTab => self.new_tab(&NewTab, window, cx),
             C::SplitRight => self.split_right(&SplitRight, window, cx),
             C::SplitDown => self.split_down(&SplitDown, window, cx),
-            C::ClosePane => self.close_pane(&ClosePane, window, cx),
+            C::ClosePane => {
+                // Why armed first: choosing the entry already confirms.
+                if let Some(pane) = self.focused_pane() {
+                    self.close_guard
+                        .arm(&format!("pane:{pane}"), std::time::Instant::now());
+                }
+                self.close_pane(&ClosePane, window, cx)
+            }
             C::NewSpace => self.new_space(&NewSpace, window, cx),
             C::ShowDiff => self.toggle_diff(&ShowDiff, window, cx),
             C::Save => self.save(&SaveFile, window, cx),
@@ -112,12 +119,8 @@ impl HerdrApp {
             }
             C::CloseTab => {
                 if let Some((tab_id, _)) = focused_tab {
-                    // Why one step: choosing the entry already confirms.
-                    self.close_guard.press(
-                        &format!("tab:{tab_id}"),
-                        std::time::Instant::now(),
-                        CLOSE_CONFIRM,
-                    );
+                    self.close_guard
+                        .arm(&format!("tab:{tab_id}"), std::time::Instant::now());
                     self.close_terminal_tab(&tab_id, cx);
                 }
             }
@@ -128,6 +131,8 @@ impl HerdrApp {
             }
             C::CloseSpace => {
                 if let Some((workspace_id, _)) = focused_space {
+                    self.close_guard
+                        .arm(&format!("space:{workspace_id}"), std::time::Instant::now());
                     self.close_space(&workspace_id, cx);
                 }
             }

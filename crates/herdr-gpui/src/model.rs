@@ -953,6 +953,13 @@ pub struct CloseGuard {
 }
 
 impl CloseGuard {
+    /// Counts as the first press on `target`, so the next press closes it.
+    /// Why apart from `press`: a choice from a menu already confirms, and
+    /// must not undo a first press made just before with a key.
+    pub fn arm(&mut self, target: &str, now: std::time::Instant) {
+        self.armed = Some((target.to_owned(), now));
+    }
+
     /// Whether this press on `target` confirms an earlier one; otherwise it
     /// becomes the first press.
     pub fn press(
@@ -1545,6 +1552,12 @@ mod tests {
         assert!(
             !guard.press("tab:t2", start + within * 3, within),
             "too late"
+        );
+        guard.press("pane:p1", start, within);
+        guard.arm("pane:p1", start);
+        assert!(
+            guard.press("pane:p1", start, within),
+            "an armed target closes on its press"
         );
     }
 
