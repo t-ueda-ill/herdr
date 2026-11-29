@@ -572,6 +572,10 @@ pub enum PaletteCommand {
     CloseSpace,
     FocusSpace(String),
     FocusAgent(String),
+    /// Show another machine.
+    SwitchMachine(usize),
+    /// Show another machine and focus one of its agents.
+    FocusAgentOn(usize, String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -669,6 +673,42 @@ pub fn palette_entries(snapshot: Option<&ClientShellSnapshot>) -> Vec<PaletteEnt
         hint: workspace.branch.clone().unwrap_or_default(),
         command: FocusSpace(workspace.workspace_id.clone()),
     }));
+    entries
+}
+
+/// The palette entries of machines other than the shown one: each machine,
+/// and its agents most urgent first. `machines` holds each machine's index,
+/// name and snapshot.
+pub fn machine_palette_entries(
+    machines: &[(usize, String, Option<&ClientShellSnapshot>)],
+    shown: usize,
+) -> Vec<PaletteEntry> {
+    let mut entries = Vec::new();
+    for (index, label, snapshot) in machines {
+        if *index == shown {
+            continue;
+        }
+        entries.push(PaletteEntry {
+            label: format!("Machine {label}"),
+            hint: String::new(),
+            command: PaletteCommand::SwitchMachine(*index),
+        });
+        let Some(snapshot) = snapshot else {
+            continue;
+        };
+        let mut agents = snapshot.agents.iter().collect::<Vec<_>>();
+        agents.sort_by_key(|agent| {
+            (
+                std::cmp::Reverse(status_rank(agent.agent_status)),
+                std::cmp::Reverse(agent.state_change_seq),
+            )
+        });
+        entries.extend(agents.into_iter().map(|agent| PaletteEntry {
+            label: format!("Agent {}", agent_label(agent)),
+            hint: format!("{:?} · {label}", agent.agent_status).to_lowercase(),
+            command: PaletteCommand::FocusAgentOn(*index, agent.pane_id.clone()),
+        }));
+    }
     entries
 }
 
@@ -1172,6 +1212,28 @@ mod tests {
             .iter()
             .any(|entry| entry.command == PaletteCommand::FocusSpace("b".into())));
         assert!(matches!(entries[0].command, PaletteCommand::ToggleLayer));
+    }
+
+    #[test]
+    fn the_palette_lists_other_machines_and_their_agents() {
+        let other = snapshot();
+        let machines = vec![
+            (0, "local".to_owned(), None),
+            (1, "build".to_owned(), Some(&other)),
+            (2, "gpu".to_owned(), None),
+        ];
+        let entries = machine_palette_entries(&machines, 0);
+        let commands = entries
+            .iter()
+            .map(|entry| &entry.command)
+            .collect::<Vec<_>>();
+        assert_eq!(commands[0], &PaletteCommand::SwitchMachine(1));
+        assert_eq!(commands[1], &PaletteCommand::FocusAgentOn(1, "p3".into()));
+        assert_eq!(commands.last(), Some(&&PaletteCommand::SwitchMachine(2)));
+        assert!(entries
+            .iter()
+            .all(|entry| entry.command != PaletteCommand::SwitchMachine(0)));
+        assert!(entries[1].hint.contains("build"));
     }
 
     #[test]

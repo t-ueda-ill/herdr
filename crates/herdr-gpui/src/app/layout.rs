@@ -269,6 +269,7 @@ impl HerdrApp {
     /// layout changes behind each other.
     pub(super) fn send_split_ratio(&mut self) {
         if self
+            .link()
             .pending
             .values()
             .any(|pending| matches!(pending, Pending::SplitRatio))

@@ -171,19 +171,22 @@ impl HerdrApp {
     }
 
     pub(super) fn poll(&mut self, cx: &mut Context<Self>) {
-        if self.connection.is_none() || self.model.snapshot.is_none() {
-            return;
+        for index in 0..self.links.len() {
+            let link = &mut self.links[index];
+            if let Some(lost) = link
+                .queue
+                .expire(std::time::Instant::now(), REQUEST_TIMEOUT)
+            {
+                link.pending.remove(&lost);
+                self.pump(index);
+            }
         }
-        if let Some(lost) = self
-            .queue
-            .expire(std::time::Instant::now(), REQUEST_TIMEOUT)
-        {
-            self.pending.remove(&lost);
-            self.pump();
+        if self.link().connection.is_none() || self.model.snapshot.is_none() {
+            return;
         }
         // Why only on an idle lane: a slow off-host link would otherwise pile
         // up rereads behind the reader's own requests.
-        if !self.queue.is_idle() {
+        if !self.link().queue.is_idle() {
             return;
         }
         if let Some(snapshot) = self.model.snapshot.as_ref() {
@@ -220,6 +223,7 @@ impl HerdrApp {
             return;
         }
         if self
+            .link()
             .pending
             .values()
             .any(|pending| matches!(pending, Pending::GitStatus(_)))

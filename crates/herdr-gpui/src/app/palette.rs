@@ -18,7 +18,17 @@ impl HerdrApp {
     }
 
     pub(super) fn palette_matches(&self, cx: &App) -> Vec<crate::model::PaletteEntry> {
-        let entries = crate::model::palette_entries(self.model.snapshot.as_ref());
+        let mut entries = crate::model::palette_entries(self.model.snapshot.as_ref());
+        let machines = self
+            .links
+            .iter()
+            .enumerate()
+            .map(|(index, link)| (index, link.label.clone(), link.snapshot.as_ref()))
+            .collect::<Vec<_>>();
+        entries.extend(crate::model::machine_palette_entries(
+            &machines,
+            self.active,
+        ));
         let query = self.palette_input.read(cx).value().to_string();
         crate::model::palette_filter(&query, &entries)
             .into_iter()
@@ -123,6 +133,15 @@ impl HerdrApp {
             }
             C::FocusSpace(workspace_id) => {
                 self.request(requests::focus_workspace(&workspace_id), Pending::Ignore)
+            }
+            C::SwitchMachine(machine) => {
+                self.switch_machine(machine, cx);
+            }
+            C::FocusAgentOn(machine, pane_id) => {
+                if self.switch_machine(machine, cx) {
+                    self.model.main = Some(MainTab::Terminals);
+                    self.request(requests::focus_pane(&pane_id), Pending::Ignore);
+                }
             }
             C::FocusAgent(pane_id) => {
                 self.model.main = Some(MainTab::Terminals);

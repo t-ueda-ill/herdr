@@ -61,14 +61,36 @@ impl HerdrApp {
     }
 
     pub(super) fn render_spaces(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(snapshot) = self.model.snapshot.as_ref() else {
+        let multi = self.links.len() > 1;
+        if !multi && self.model.snapshot.is_none() {
             return div()
                 .p_3()
                 .text_color(rgb(color::MUTED))
                 .child("waiting for the server…")
                 .into_any_element();
-        };
-        let rows = space_rows(snapshot);
+        }
+        // Each machine's header, then its spaces and agents; `None` marks
+        // a header. Why the shown machine reads the model's snapshot: it is
+        // the one the rest of the window acts on.
+        let mut rows: Vec<(usize, Option<SpaceRow>)> = Vec::new();
+        for (machine, link) in self.links.iter().enumerate() {
+            if multi {
+                rows.push((machine, None));
+            }
+            let snapshot = if machine == self.active {
+                self.model.snapshot.as_ref()
+            } else {
+                link.snapshot.as_ref()
+            };
+            if let Some(snapshot) = snapshot {
+                rows.extend(
+                    space_rows(snapshot)
+                        .into_iter()
+                        .map(|row| (machine, Some(row))),
+                );
+            }
+        }
+        let active = self.active;
         div()
             .id("spaces")
             .flex()
@@ -91,7 +113,55 @@ impl HerdrApp {
                         cx.listener(|this, _, window, cx| this.new_space(&NewSpace, window, cx)),
                     ),
             )
-            .children(rows.into_iter().enumerate().map(|(index, row)| {
+            .children(rows.into_iter().enumerate().map(|(index, (machine, row))| {
+                let Some(row) = row else {
+                    let link = &self.links[machine];
+                    let (state, tone) = match &link.status {
+                        links::LinkStatus::Connecting => ("connecting…".to_owned(), color::MUTED),
+                        links::LinkStatus::Connected => (String::new(), color::DONE),
+                        links::LinkStatus::Down(reason) => (reason.clone(), color::BLOCKED),
+                    };
+                    return div()
+                        .id(("machine", index))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .pt_2()
+                        .pb_1()
+                        .mt_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_xs()
+                        .when(machine == active, |this| this.bg(rgb(color::HOVER)))
+                        .hover(|this| this.bg(rgb(color::HOVER)))
+                        .child(div().size(px(6.)).rounded_full().bg(rgb(tone)))
+                        .child(
+                            div()
+                                .text_color(rgb(if machine == active {
+                                    color::TEXT
+                                } else {
+                                    color::MUTED
+                                }))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(link.label.clone()),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_color(rgb(tone))
+                                .child(state),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.switch_machine(machine, cx);
+                        }))
+                        .into_any_element();
+                };
+                let shown = machine == active;
                 match row {
                     SpaceRow::View { label } => div()
                         .id(("view", index))
@@ -136,7 +206,7 @@ impl HerdrApp {
                             .mt_1()
                             .rounded_md()
                             .cursor_pointer()
-                            .when(focused, |this| this.bg(rgb(color::SELECTED)))
+                            .when(focused && shown, |this| this.bg(rgb(color::SELECTED)))
                             .hover(|this| this.bg(rgb(color::HOVER)))
                             .child(
                                 div()
@@ -156,25 +226,29 @@ impl HerdrApp {
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .child(label),
                                     )
-                                    .child(action(("rename-space", index), "✎").on_click(
-                                        cx.listener(move |this, _, window, cx| {
-                                            cx.stop_propagation();
-                                            this.start_prompt(
-                                                Prompt::RenameSpace(
-                                                    rename_id.clone(),
-                                                    rename_label.clone(),
-                                                ),
-                                                window,
-                                                cx,
-                                            );
-                                        }),
-                                    ))
-                                    .child(action(("close-space", index), "×").on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.close_space(&close_id, cx);
-                                        }),
-                                    )),
+                                    .when(shown, |this| {
+                                        this.child(action(("rename-space", index), "✎").on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.start_prompt(
+                                                    Prompt::RenameSpace(
+                                                        rename_id.clone(),
+                                                        rename_label.clone(),
+                                                    ),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        ))
+                                        .child(
+                                            action(("close-space", index), "×").on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.close_space(&close_id, cx);
+                                                }),
+                                            ),
+                                        )
+                                    }),
                             )
                             .children(detail.map(|detail| {
                                 div()
@@ -184,10 +258,12 @@ impl HerdrApp {
                                     .child(detail)
                             }))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.request(
-                                    requests::focus_workspace(&workspace_id),
-                                    Pending::Ignore,
-                                );
+                                if this.switch_machine(machine, cx) {
+                                    this.request(
+                                        requests::focus_workspace(&workspace_id),
+                                        Pending::Ignore,
+                                    );
+                                }
                                 cx.notify();
                             }))
                             .into_any_element()
@@ -211,7 +287,7 @@ impl HerdrApp {
                         .rounded_md()
                         .cursor_pointer()
                         .text_sm()
-                        .when(focused, |this| this.bg(rgb(color::HOVER)))
+                        .when(focused && shown, |this| this.bg(rgb(color::HOVER)))
                         .hover(|this| this.bg(rgb(color::HOVER)))
                         .child(dot(status))
                         .child(div().text_color(rgb(color::TEXT)).child(label))
@@ -221,7 +297,9 @@ impl HerdrApp {
                                 .child(format!("· {tab}"))
                         }))
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.request(requests::focus_pane(&pane_id), Pending::Ignore);
+                            if this.switch_machine(machine, cx) {
+                                this.request(requests::focus_pane(&pane_id), Pending::Ignore);
+                            }
                             cx.notify();
                         }))
                         .into_any_element(),
@@ -462,7 +540,7 @@ impl HerdrApp {
     }
 
     pub(super) fn render_status(&self) -> impl IntoElement {
-        let connected = self.connection.is_some();
+        let connected = self.link().connection.is_some();
         div()
             .flex()
             .flex_row()
@@ -486,7 +564,14 @@ impl HerdrApp {
                     } else {
                         color::BLOCKED
                     })))
-                    .child(format!("{} · {}", self.target.label(), self.session)),
+                    .child({
+                        let link = self.link();
+                        if link.label.ends_with(&link.session) {
+                            link.label.clone()
+                        } else {
+                            format!("{} · {}", link.label, link.session)
+                        }
+                    }),
             )
             .child(
                 div()

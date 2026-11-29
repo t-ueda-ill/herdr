@@ -3,7 +3,7 @@
 //! space; files open as documents beside the terminals.
 //!
 //! ```text
-//! herdr-gpui [--target local|wsl:<distribution>|<ssh destination>] [--session <name>] [--herdr <program>]
+//! herdr-gpui [--target local|wsl:<distribution>|<ssh destination>] [--session <name>] [--herdr <program>] [--machine <target>[#<session>]]... [--no-saved-machines]
 //! ```
 
 // Why the GUI subsystem: started from Explorer or the Start menu, a console
@@ -30,6 +30,51 @@ struct Options {
     font_family: String,
     font_size: f32,
     startup: app::Startup,
+    /// More machines, as `<target>` or `<target>#<session>`.
+    machines: Vec<String>,
+    /// Whether the TUI's saved ssh machines are shown too.
+    saved_machines: bool,
+}
+
+/// The machines to connect to: the one asked for first, then each
+/// `--machine`, then the saved ones not already listed.
+fn machine_specs(
+    options: &Options,
+    saved: Vec<herdr::machines::SavedMachine>,
+) -> Result<Vec<app::MachineSpec>, String> {
+    let primary = connection::Target::parse(&options.target, &options.herdr)?;
+    let mut specs = vec![app::MachineSpec {
+        label: primary.label(),
+        target: primary,
+        session: options.session.clone(),
+    }];
+    for raw in &options.machines {
+        let (target, session) = raw.split_once('#').unwrap_or((raw, "default"));
+        let target = connection::Target::parse(target, &options.herdr)?;
+        specs.push(app::MachineSpec {
+            label: format!("{} · {session}", target.label()),
+            target,
+            session: session.to_owned(),
+        });
+    }
+    if options.saved_machines {
+        for machine in saved {
+            let target = connection::Target::Ssh {
+                destination: machine.target.clone(),
+            };
+            let listed = specs
+                .iter()
+                .any(|spec| spec.target == target && spec.session == machine.session);
+            if !listed {
+                specs.push(app::MachineSpec {
+                    target,
+                    session: machine.session,
+                    label: machine.label,
+                });
+            }
+        }
+    }
+    Ok(specs)
 }
 
 fn default_font_family() -> &'static str {
@@ -42,7 +87,7 @@ fn default_font_family() -> &'static str {
     }
 }
 
-const USAGE: &str = "usage: herdr-gpui [--target local|wsl:<distribution>|<ssh destination>] [--session <name>] [--herdr <program>] [--layer spaces|files] [--open <path>]... [--diff <path>] [--search <text> [--replace <text>]] [--upload <local path>]... [--font <family>] [--font-size <px>]";
+const USAGE: &str = "usage: herdr-gpui [--target local|wsl:<distribution>|<ssh destination>] [--session <name>] [--herdr <program>] [--machine <target>[#<session>]]... [--no-saved-machines] [--layer spaces|files] [--open <path>]... [--diff <path>] [--search <text> [--replace <text>]] [--upload <local path>]... [--font <family>] [--font-size <px>]";
 
 fn parse_options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut options = Options {
@@ -58,6 +103,8 @@ fn parse_options(mut args: impl Iterator<Item = String>) -> Result<Options, Stri
         font_family: default_font_family().into(),
         font_size: 14.0,
         startup: app::Startup::default(),
+        machines: Vec::new(),
+        saved_machines: true,
     };
     while let Some(arg) = args.next() {
         let mut value = |name: &str| {
@@ -68,6 +115,8 @@ fn parse_options(mut args: impl Iterator<Item = String>) -> Result<Options, Stri
             "--target" => options.target = value("--target")?,
             "--session" => options.session = value("--session")?,
             "--herdr" => options.herdr = value("--herdr")?,
+            "--machine" => options.machines.push(value("--machine")?),
+            "--no-saved-machines" => options.saved_machines = false,
             "--font" => options.font_family = value("--font")?,
             "--font-size" => {
                 options.font_size = value("--font-size")?
@@ -105,13 +154,22 @@ fn main() {
             std::process::exit(2);
         }
     };
-    let target = match connection::Target::parse(&options.target, &options.herdr) {
-        Ok(target) => target,
+    let saved = if options.saved_machines {
+        herdr::machines::saved().unwrap_or_else(|error| {
+            log::warn!("saved machines unreadable: {error}");
+            Vec::new()
+        })
+    } else {
+        Vec::new()
+    };
+    let mut machines = match machine_specs(&options, saved) {
+        Ok(machines) => machines,
         Err(message) => {
             eprintln!("{message}");
             std::process::exit(2);
         }
     };
+    let title = format!("herdr — {}", machines[0].label);
     gpui_platform::application().run(move |cx| {
         gpui_component::init(cx);
         gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
@@ -124,8 +182,7 @@ fn main() {
             "MS Gothic".into(),
         ]));
         let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-        let title = format!("herdr — {}", target.label());
-        let session = options.session.clone();
+        let title = title.clone();
         let font_size = px(options.font_size);
         let startup = options.startup.clone();
         let opened = cx.open_window(
@@ -140,8 +197,7 @@ fn main() {
             move |window, cx| {
                 let app = cx.new(|cx| {
                     app::HerdrApp::new(
-                        target.clone(),
-                        session.clone(),
+                        std::mem::take(&mut machines),
                         font,
                         font_size,
                         startup,
@@ -222,6 +278,50 @@ mod tests {
             ]
         );
         assert!(parse(&["--upload"]).is_err());
+    }
+
+    #[test]
+    fn machines_are_the_target_then_each_machine_then_new_saved_ones() {
+        let options = parse(&[
+            "--target",
+            "devbox",
+            "--session",
+            "work",
+            "--machine",
+            "local#other",
+            "--machine",
+            "build",
+        ])
+        .unwrap();
+        let saved = vec![
+            herdr::machines::SavedMachine {
+                label: "Dev".into(),
+                target: "devbox".into(),
+                session: "work".into(),
+            },
+            herdr::machines::SavedMachine {
+                label: "Gpu".into(),
+                target: "gpu-box".into(),
+                session: "default".into(),
+            },
+        ];
+        let specs = machine_specs(&options, saved.clone()).unwrap();
+        let shown = specs
+            .iter()
+            .map(|spec| (spec.label.as_str(), spec.session.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            shown,
+            [
+                ("devbox", "work"),
+                ("local · other", "other"),
+                ("build · default", "default"),
+                ("Gpu", "default")
+            ],
+            "the saved devbox#work is the target already"
+        );
+        let only = parse(&["--no-saved-machines"]).unwrap();
+        assert_eq!(machine_specs(&only, saved).unwrap().len(), 1);
     }
 
     #[test]

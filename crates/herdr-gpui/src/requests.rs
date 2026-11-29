@@ -227,6 +227,14 @@ pub fn close_pane(pane_id: &str) -> Option<Method> {
     method("pane.close", serde_json::json!({ "pane_id": pane_id }))
 }
 
+/// Starts or stops the pane surface stream of a connection.
+pub fn surface_active(active: bool) -> Option<Method> {
+    method(
+        "client_shell.surface.set",
+        serde_json::json!({ "active": active }),
+    )
+}
+
 pub fn rename_tab(tab_id: &str, label: &str) -> Option<Method> {
     method(
         "tab.rename",
@@ -535,6 +543,16 @@ mod tests {
         );
         assert!(
             matches!(new_space("/repo"), Some(Method::WorkspaceCreate(params)) if params.cwd.as_deref() == Some("/repo") && params.focus)
+        );
+    }
+
+    #[test]
+    fn a_hidden_machine_stops_its_surface_stream() {
+        assert!(
+            matches!(surface_active(false), Some(Method::ClientShellSurfaceSet(params)) if !params.active)
+        );
+        assert!(
+            matches!(surface_active(true), Some(Method::ClientShellSurfaceSet(params)) if params.active)
         );
     }
 

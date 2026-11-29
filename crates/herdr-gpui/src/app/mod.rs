@@ -31,6 +31,7 @@ use crate::terminal::{TerminalEvent, TerminalPane};
 
 mod files;
 mod layout;
+mod links;
 mod palette;
 mod render;
 mod replace;
@@ -240,15 +241,19 @@ enum Prompt {
     RenameSpace(String, String),
 }
 
+/// A machine to connect to: where, which session, and its name.
+pub struct MachineSpec {
+    pub target: Target,
+    pub session: String,
+    pub label: String,
+}
+
 pub struct HerdrApp {
-    target: Target,
-    session: String,
+    /// One connection per machine; the first is the one asked for.
+    links: Vec<links::Link>,
+    /// The machine shown.
+    active: usize,
     model: Model,
-    connection: Option<Connection>,
-    methods: Vec<String>,
-    pending: HashMap<String, Pending>,
-    queue: requests::RequestQueue,
-    next_request: u64,
     terminal: Entity<TerminalPane>,
     editors: HashMap<String, Entity<EditorState>>,
     images: HashMap<String, Arc<gpui::Image>>,
@@ -283,8 +288,7 @@ pub struct HerdrApp {
 
 impl HerdrApp {
     pub fn new(
-        target: Target,
-        session: String,
+        machines: Vec<MachineSpec>,
         font: Font,
         font_size: Pixels,
         startup: Startup,
@@ -340,15 +344,14 @@ impl HerdrApp {
                 _ => {}
             },
         ));
+        let links = machines
+            .into_iter()
+            .map(|machine| links::Link::new(machine.target, machine.session, machine.label))
+            .collect::<Vec<_>>();
         let mut app = Self {
-            target,
-            session,
+            links,
+            active: 0,
             model: Model::default(),
-            connection: None,
-            methods: Vec::new(),
-            pending: HashMap::new(),
-            queue: requests::RequestQueue::default(),
-            next_request: 0,
             terminal,
             editors: HashMap::new(),
             images: HashMap::new(),
@@ -374,91 +377,17 @@ impl HerdrApp {
         };
         app.model.layer = startup.layer;
         app.startup = Some(startup);
-        app.model.status = format!("connecting to {}…", app.target.label());
-        app.connect(window, cx);
+        app.model.status = format!("connecting to {}…", app.link().label);
+        for index in 0..app.links.len() {
+            app.connect(index, window, cx);
+        }
+        // Why the terminal: typing and the window's chords work at once,
+        // without a click to give some element the keys first.
+        app.terminal.update(cx, |terminal, cx| {
+            terminal.focus_handle(cx).focus(window, cx)
+        });
         app.start_polling(window, cx);
         app
-    }
-
-    fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (sender, receiver) = smol::channel::unbounded::<Event>();
-        let target = self.target.clone();
-        let session = self.session.clone();
-        let (cols, rows) = self.terminal.read(cx).grid().unwrap_or((100, 30));
-        let cell_px = self.terminal.read(cx).cell_px();
-        let opening = cx.background_spawn(async move {
-            Connection::open(
-                &target,
-                &session,
-                ClientSurfaceSize { cols, rows },
-                cell_px,
-                move |event| sender.send_blocking(event).is_ok(),
-            )
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            match opening.await {
-                Ok(connection) => {
-                    log::info!("connection opened");
-                    let _ = this.update(cx, |this, cx| {
-                        this.connection = Some(connection);
-                        this.model.status = format!("connected to {}", this.target.label());
-                        this.send_resize(cx);
-                        cx.notify();
-                    });
-                }
-                Err(error) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.model.status = format!("could not connect: {error}");
-                        cx.notify();
-                    });
-                    return;
-                }
-            }
-            while let Ok(event) = receiver.recv().await {
-                if this
-                    .update_in(cx, |this, window, cx| this.on_event(event, window, cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
-    fn send(&mut self, message: ClientMessage) {
-        if let Some(connection) = self.connection.as_mut() {
-            if let Err(error) = connection.send(&message) {
-                self.model.status = format!("send failed: {error}");
-                self.connection = None;
-            }
-        }
-    }
-
-    fn request(&mut self, method: Method, pending: Pending) {
-        let Some(boot_id) = self.model.snapshot.as_ref().map(|s| s.boot_id.clone()) else {
-            return;
-        };
-        let _ = boot_id;
-        self.next_request += 1;
-        let id = format!("gpui-{}", self.next_request);
-        self.pending.insert(id.clone(), pending);
-        self.queue.push(id, method);
-        self.pump();
-    }
-
-    /// Sends the next queued request when the lane is free.
-    fn pump(&mut self) {
-        let Some(boot_id) = self.model.snapshot.as_ref().map(|s| s.boot_id.clone()) else {
-            return;
-        };
-        if let Some((id, method)) = self.queue.next(std::time::Instant::now()) {
-            self.send(request_message(&boot_id, &id, method));
-        }
-    }
-
-    fn supports(&self, method: &str) -> bool {
-        self.methods.is_empty() || self.methods.iter().any(|m| m == method)
     }
 
     fn send_resize(&mut self, cx: &mut Context<Self>) {
@@ -473,48 +402,6 @@ impl HerdrApp {
             surface_size: ClientSurfaceSize { cols, rows },
             pixel_mouse: false,
         });
-    }
-
-    fn on_event(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
-        log::debug!(
-            "event {}",
-            format!("{event:?}").chars().take(60).collect::<String>()
-        );
-        match event {
-            Event::Connected { methods } => self.methods = methods,
-            Event::Snapshot(snapshot) => {
-                if let Some(workspace) = self.model.apply_snapshot(*snapshot) {
-                    self.list(workspace, None);
-                }
-            }
-            Event::Surface(surface) => {
-                let surface = Arc::new(*surface);
-                self.model.surface = Some((*surface).clone());
-                self.terminal
-                    .update(cx, |terminal, cx| terminal.set_surface(surface, cx));
-            }
-            Event::Response { request_id, result } => {
-                self.queue.finish(&request_id);
-                if let Some(pending) = self.pending.remove(&request_id) {
-                    self.on_response(pending, *result, window, cx);
-                }
-                self.pump();
-            }
-            Event::Notice(notice) => self.model.status = notice,
-            Event::Resync(reason) => {
-                log::debug!("surface resync: {reason}");
-                self.send_resize(cx);
-            }
-            Event::Closed(reason) => {
-                self.queue.clear();
-                self.pending.clear();
-                self.upload = None;
-                self.upload_collision = None;
-                self.model.status = reason;
-                self.connection = None;
-            }
-        }
-        cx.notify();
     }
 
     fn on_response(

@@ -1,0 +1,280 @@
+//! One connection per machine: its own request lane, answers and snapshot.
+//! The shown machine streams its pane surface; the others only keep their
+//! space lists current.
+
+use super::*;
+use herdr::protocol::ClientShellSnapshot;
+
+/// How a machine's connection stands.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum LinkStatus {
+    Connecting,
+    Connected,
+    /// Why the connection ended or never opened.
+    Down(String),
+}
+
+/// A machine and everything its connection carries.
+pub(super) struct Link {
+    pub(super) target: Target,
+    pub(super) session: String,
+    pub(super) label: String,
+    pub(super) status: LinkStatus,
+    pub(super) connection: Option<Connection>,
+    pub(super) methods: Vec<String>,
+    pub(super) pending: HashMap<String, Pending>,
+    pub(super) queue: requests::RequestQueue,
+    pub(super) next_request: u64,
+    pub(super) snapshot: Option<ClientShellSnapshot>,
+}
+
+impl Link {
+    pub(super) fn new(target: Target, session: String, label: String) -> Self {
+        Self {
+            target,
+            session,
+            label,
+            status: LinkStatus::Connecting,
+            connection: None,
+            methods: Vec::new(),
+            pending: HashMap::new(),
+            queue: requests::RequestQueue::default(),
+            next_request: 0,
+            snapshot: None,
+        }
+    }
+
+    pub(super) fn supports(&self, method: &str) -> bool {
+        self.methods.is_empty() || self.methods.iter().any(|m| m == method)
+    }
+}
+
+impl HerdrApp {
+    pub(super) fn link(&self) -> &Link {
+        &self.links[self.active]
+    }
+
+    pub(super) fn connect(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let (sender, receiver) = smol::channel::unbounded::<Event>();
+        let target = self.links[index].target.clone();
+        let session = self.links[index].session.clone();
+        let (cols, rows) = self.terminal.read(cx).grid().unwrap_or((100, 30));
+        let cell_px = self.terminal.read(cx).cell_px();
+        let opening = cx.background_spawn(async move {
+            Connection::open(
+                &target,
+                &session,
+                ClientSurfaceSize { cols, rows },
+                cell_px,
+                move |event| sender.send_blocking(event).is_ok(),
+            )
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            match opening.await {
+                Ok(connection) => {
+                    log::info!("connection {index} opened");
+                    let _ = this.update(cx, |this, cx| {
+                        let link = &mut this.links[index];
+                        link.connection = Some(connection);
+                        link.status = LinkStatus::Connected;
+                        if index == this.active {
+                            this.model.status = format!("connected to {}", this.link().label);
+                            this.send_resize(cx);
+                        }
+                        cx.notify();
+                    });
+                }
+                Err(error) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.links[index].status = LinkStatus::Down(error.to_string());
+                        if index == this.active {
+                            this.model.status = format!("could not connect: {error}");
+                        }
+                        cx.notify();
+                    });
+                    return;
+                }
+            }
+            while let Ok(event) = receiver.recv().await {
+                if this
+                    .update_in(cx, |this, window, cx| {
+                        this.on_link_event(index, event, window, cx)
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn send(&mut self, message: ClientMessage) {
+        self.send_to(self.active, message);
+    }
+
+    pub(super) fn send_to(&mut self, index: usize, message: ClientMessage) {
+        let link = &mut self.links[index];
+        if let Some(connection) = link.connection.as_mut() {
+            if let Err(error) = connection.send(&message) {
+                link.connection = None;
+                link.status = LinkStatus::Down(format!("send failed: {error}"));
+                if index == self.active {
+                    self.model.status = format!("send failed: {error}");
+                }
+            }
+        }
+    }
+
+    pub(super) fn request(&mut self, method: Method, pending: Pending) {
+        self.request_to(self.active, method, pending);
+    }
+
+    pub(super) fn request_to(&mut self, index: usize, method: Method, pending: Pending) {
+        let link = &mut self.links[index];
+        if link.snapshot.is_none() {
+            return;
+        }
+        link.next_request += 1;
+        let id = format!("gpui-{}", link.next_request);
+        link.pending.insert(id.clone(), pending);
+        link.queue.push(id, method);
+        self.pump(index);
+    }
+
+    /// Sends a machine's next queued request when its lane is free.
+    pub(super) fn pump(&mut self, index: usize) {
+        let link = &mut self.links[index];
+        let Some(boot_id) = link.snapshot.as_ref().map(|s| s.boot_id.clone()) else {
+            return;
+        };
+        if let Some((id, method)) = link.queue.next(std::time::Instant::now()) {
+            self.send_to(index, request_message(&boot_id, &id, method));
+        }
+    }
+
+    pub(super) fn supports(&self, method: &str) -> bool {
+        self.link().supports(method)
+    }
+
+    /// Starts or stops a machine's pane surface stream. Why stop it: a
+    /// machine not shown would otherwise send every frame of its terminals.
+    fn set_surface_active(&mut self, index: usize, active: bool) {
+        if !self.links[index].supports("client_shell.surface.set") {
+            return;
+        }
+        if let Some(method) = requests::surface_active(active) {
+            self.request_to(index, method, Pending::Ignore);
+        }
+    }
+
+    /// Shows another machine: its spaces, files and terminals. Refused
+    /// while a document holds unsaved edits, which would otherwise be
+    /// saved to the wrong machine.
+    pub(super) fn switch_machine(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
+        if index == self.active || index >= self.links.len() {
+            return index == self.active;
+        }
+        if self.model.documents.iter().any(|document| document.dirty()) {
+            self.model.status =
+                "save or close the changed documents before switching machines".into();
+            cx.notify();
+            return false;
+        }
+        let previous = self.active;
+        self.set_surface_active(previous, false);
+        self.active = index;
+        self.set_surface_active(index, true);
+        let layer = self.model.layer;
+        self.model = Model {
+            layer,
+            ..Model::default()
+        };
+        self.editors.clear();
+        self.images.clear();
+        self.image_errors.clear();
+        self.downloads.clear();
+        self.not_git = None;
+        if let Some(snapshot) = self.links[index].snapshot.clone() {
+            if let Some(workspace) = self.model.apply_snapshot(snapshot) {
+                self.list(workspace, None);
+            }
+        }
+        self.model.status = format!("showing {}", self.link().label);
+        self.send_resize(cx);
+        cx.notify();
+        true
+    }
+
+    pub(super) fn on_link_event(
+        &mut self,
+        index: usize,
+        event: Event,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        log::debug!(
+            "event {index} {}",
+            format!("{event:?}").chars().take(60).collect::<String>()
+        );
+        let shown = index == self.active;
+        match event {
+            Event::Connected { methods } => {
+                self.links[index].methods = methods;
+            }
+            Event::Snapshot(snapshot) => {
+                let first = self.links[index].snapshot.is_none();
+                self.links[index].snapshot = Some((*snapshot).clone());
+                if shown {
+                    if let Some(workspace) = self.model.apply_snapshot(*snapshot) {
+                        self.list(workspace, None);
+                    }
+                } else if first {
+                    self.set_surface_active(index, false);
+                }
+            }
+            Event::Surface(surface) if shown => {
+                let surface = Arc::new(*surface);
+                self.model.surface = Some((*surface).clone());
+                self.terminal
+                    .update(cx, |terminal, cx| terminal.set_surface(surface, cx));
+            }
+            Event::Surface(_) => {}
+            Event::Response { request_id, result } => {
+                let link = &mut self.links[index];
+                link.queue.finish(&request_id);
+                let pending = link.pending.remove(&request_id);
+                if let (true, Some(pending)) = (shown, pending) {
+                    self.on_response(pending, *result, window, cx);
+                }
+                self.pump(index);
+            }
+            Event::Notice(notice) => {
+                self.model.status = if shown {
+                    notice
+                } else {
+                    format!("{}: {notice}", self.links[index].label)
+                };
+            }
+            Event::Resync(reason) => {
+                log::debug!("surface resync: {reason}");
+                if shown {
+                    self.send_resize(cx);
+                }
+            }
+            Event::Closed(reason) => {
+                let link = &mut self.links[index];
+                link.queue.clear();
+                link.pending.clear();
+                link.connection = None;
+                link.status = LinkStatus::Down(reason.clone());
+                if shown {
+                    self.upload = None;
+                    self.upload_collision = None;
+                    self.model.status = reason;
+                }
+            }
+        }
+        cx.notify();
+    }
+}

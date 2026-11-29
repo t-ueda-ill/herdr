@@ -43,6 +43,9 @@ mod offhost;
 mod pane;
 mod preview;
 use ghostty_vt::pane_graphics_files;
+/// The client endpoint wire protocol, shared with other clients.
+/// The saved ssh machines the TUI lists, for other clients.
+pub mod machines;
 mod persist;
 mod platform;
 mod plugin_command;
@@ -50,7 +53,6 @@ mod plugin_installations;
 mod plugin_paths;
 mod popup_size;
 mod product_announcements;
-/// The client endpoint wire protocol, shared with other clients.
 pub mod protocol;
 mod pty;
 mod raw_input;

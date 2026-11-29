@@ -41,7 +41,17 @@ herdr-gpui --session work --layer files --open src/main.rs --search TODO
 herdr-gpui --diff src/main.rs             # open with a file's changes shown
 herdr-gpui --search TODO --replace DONE   # preview a replacement
 herdr-gpui --upload ./report.pdf          # send a file into the space's root
+herdr-gpui --machine devbox --machine wsl:Ubuntu#work   # more machines beside this one
 ```
+
+Besides the target, the window connects to each `--machine`
+(`<target>` or `<target>#<session>`) and to the ssh machines the TUI has
+saved, unless `--no-saved-machines`. The Spaces layer then lists each
+machine with its spaces and agents under it; clicking a machine, or a space
+or agent of one, shows that machine's files and terminals. Only the shown
+machine streams its terminals; the others keep their lists current. A
+machine is not switched to while a document has unsaved edits, so they are
+never saved to the wrong one. The palette lists every machine's agents.
 
 The window starts `herdr remote-client-bridge` on the target and speaks the
 stable client endpoint protocol over its stdio, so the target needs a herdr
@@ -134,9 +144,6 @@ interop.
   the WSL server; typing through a Japanese IME there, dropping from
   Explorer, and selecting or dragging splits with a real mouse have not been
   tried.
-- One server at a time: the TUI's grouping of spaces by machine, and its
-  Navigator across machines, have no counterpart; the palette lists the
-  agents of the one server.
 - The TUI's help, goto results, worktree, previews, assist, open picker and
   settings overlays, the files details band, notifications and the bell,
   images drawn inside terminals, and the tab bar's right-hand status.
