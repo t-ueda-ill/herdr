@@ -30,7 +30,7 @@ def parse_archive_root(archive: Path) -> str:
 
 
 def git_head(repo: Path) -> str:
-    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True, encoding="utf-8").strip()
 
 
 def require_clean_checkout(repo: Path) -> None:
@@ -38,6 +38,7 @@ def require_clean_checkout(repo: Path) -> None:
         ["git", "status", "--porcelain", "--untracked-files=all"],
         cwd=repo,
         text=True,
+        encoding="utf-8",
     ).strip()
     if status:
         raise ValueError(f"refusing to vendor from dirty checkout {repo}:\n{status}")

@@ -89,7 +89,7 @@ def decide(run: Run, latest: Attempt | None) -> Decision:
 
 def gh_api(*args: str) -> object:
     output = subprocess.run(
-        ["gh", "api", *args], check=True, capture_output=True, text=True
+        ["gh", "api", *args], check=True, capture_output=True, text=True, encoding="utf-8"
     ).stdout
     return json.loads(output) if output.strip() else None
 
