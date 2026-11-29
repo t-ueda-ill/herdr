@@ -32,7 +32,9 @@ use crate::terminal::{TerminalEvent, TerminalPane};
 mod files;
 mod layout;
 mod links;
+mod overlay;
 mod palette;
+mod panes;
 mod render;
 mod replace;
 mod upload;
@@ -51,7 +53,17 @@ actions!(
         SplitDown,
         ClosePane,
         NewSpace,
-        OpenPalette
+        OpenPalette,
+        ZoomPane,
+        FocusLeft,
+        FocusRight,
+        FocusUp,
+        FocusDown,
+        GrowLeft,
+        GrowRight,
+        GrowUp,
+        GrowDown,
+        OpenHelp
     ]
 );
 
@@ -75,6 +87,16 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-x", ClosePane, Some("Terminal")),
         // Why from anywhere: the palette is how to find every other key.
         KeyBinding::new("ctrl-shift-p", OpenPalette, None),
+        KeyBinding::new("ctrl-shift-z", ZoomPane, Some("Terminal")),
+        KeyBinding::new("f1", OpenHelp, None),
+        KeyBinding::new("ctrl-alt-left", FocusLeft, Some("Terminal")),
+        KeyBinding::new("ctrl-alt-right", FocusRight, Some("Terminal")),
+        KeyBinding::new("ctrl-alt-up", FocusUp, Some("Terminal")),
+        KeyBinding::new("ctrl-alt-down", FocusDown, Some("Terminal")),
+        KeyBinding::new("ctrl-alt-shift-left", GrowLeft, Some("Terminal")),
+        KeyBinding::new("ctrl-alt-shift-right", GrowRight, Some("Terminal")),
+        KeyBinding::new("ctrl-alt-shift-up", GrowUp, Some("Terminal")),
+        KeyBinding::new("ctrl-alt-shift-down", GrowDown, Some("Terminal")),
     ]);
 }
 
@@ -209,6 +231,26 @@ enum Pending {
     ReplaceApply {
         originals: Vec<FileChange>,
     },
+    /// The start of the word around `point`, asked first.
+    WordStart {
+        pane_id: String,
+        point: (u32, u16),
+    },
+    /// The end of that word, once its start is known.
+    WordEnd {
+        pane_id: String,
+        point: (u32, u16),
+        start: (u32, u16),
+    },
+    /// The agent integrations, for their card.
+    Integrations,
+    /// An integration installed; the card is read again.
+    IntegrationInstalled,
+    /// Matches of a search in a pane's text.
+    PaneSearch {
+        pane_id: String,
+        query: String,
+    },
     /// A dragged split ratio; the next one waits for it.
     SplitRatio,
     /// Selected text to put on the clipboard.
@@ -239,6 +281,10 @@ enum Prompt {
     RenameTab(String, String),
     /// A space's new name: its id and current name.
     RenameSpace(String, String),
+    /// A pane's new name: its id and current name; empty clears it.
+    RenamePane(String, String),
+    /// Text to find in a pane, searching up from its bottom.
+    FindInPane(String),
 }
 
 /// A machine to connect to: where, which session, and its name.
@@ -278,6 +324,12 @@ pub struct HerdrApp {
     not_git: Option<String>,
     /// Previews a replacement once the running search answers.
     preview_after_search: bool,
+    /// The card over the window, if one is open.
+    overlay: Option<overlay::Overlay>,
+    /// Notices closed this session, not shown again.
+    closed_notices: Vec<overlay::Dismiss>,
+    /// The last search in a pane and where its match starts, for the next.
+    last_find: Option<(String, String, (u32, u16))>,
     /// The split ratio to send once the one in flight is answered.
     split_next: Option<(Vec<bool>, f32)>,
     startup: Option<Startup>,
@@ -370,6 +422,9 @@ impl HerdrApp {
             not_git: None,
             preview_after_search: false,
             split_next: None,
+            overlay: None,
+            closed_notices: Vec::new(),
+            last_find: None,
             startup: None,
             focus: cx.focus_handle(),
             rail_focus: cx.focus_handle(),
@@ -584,6 +639,28 @@ impl HerdrApp {
             }
             Pending::UploadWrite => self.continue_upload(),
             Pending::SplitRatio => self.send_split_ratio(),
+            Pending::Integrations => {
+                if let ResponseResult::IntegrationList { integrations } = result {
+                    if matches!(self.overlay, Some(overlay::Overlay::Integrations(_))) {
+                        self.overlay = Some(overlay::Overlay::Integrations(Some(integrations)));
+                    }
+                }
+            }
+            Pending::IntegrationInstalled => {
+                self.model.status = "integration installed".into();
+                if let Some(method) = requests::list_integrations() {
+                    self.request(method, Pending::Integrations);
+                }
+            }
+            Pending::PaneSearch { pane_id, query } => self.show_match(pane_id, query, result, cx),
+            Pending::WordStart { pane_id, point } => {
+                self.finish_word(pane_id, point, None, result, cx)
+            }
+            Pending::WordEnd {
+                pane_id,
+                point,
+                start,
+            } => self.finish_word(pane_id, point, Some(start), result, cx),
             Pending::CopySelection => {
                 if let ResponseResult::PaneSelection { text, .. } = result {
                     let count = text.chars().count();
@@ -746,7 +823,9 @@ impl HerdrApp {
     fn start_prompt(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<Self>) {
         let initial = match &prompt {
             Prompt::Rename(path) => path.rsplit('/').next().unwrap_or_default().to_owned(),
-            Prompt::RenameTab(_, label) | Prompt::RenameSpace(_, label) => label.clone(),
+            Prompt::RenameTab(_, label)
+            | Prompt::RenameSpace(_, label)
+            | Prompt::RenamePane(_, label) => label.clone(),
             _ => String::new(),
         };
         self.prompt = Some(prompt);
@@ -757,11 +836,31 @@ impl HerdrApp {
         cx.notify();
     }
 
-    fn finish_prompt(&mut self, value: String, _window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_prompt(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(prompt) = self.prompt.take() else {
             return;
         };
+        // Why back to the terminal: the field goes away with the prompt,
+        // and without a focused element no key reaches the window.
+        self.terminal.update(cx, |terminal, cx| {
+            terminal.focus_handle(cx).focus(window, cx)
+        });
         let name = value.trim();
+        if let Prompt::FindInPane(pane_id) = &prompt {
+            if !name.is_empty() {
+                self.find_in_pane(pane_id.clone(), name.to_owned(), None);
+            }
+            cx.notify();
+            return;
+        }
+        // Why before the empty check: an empty pane name clears it.
+        if let Prompt::RenamePane(pane_id, _) = &prompt {
+            if let Some(method) = requests::rename_pane(pane_id, name) {
+                self.request(method, Pending::Ignore);
+            }
+            cx.notify();
+            return;
+        }
         if name.is_empty() {
             cx.notify();
             return;
@@ -789,7 +888,10 @@ impl HerdrApp {
             _ => {}
         }
         let method = match prompt {
-            Prompt::RenameTab(..) | Prompt::RenameSpace(..) => return,
+            Prompt::RenameTab(..)
+            | Prompt::RenameSpace(..)
+            | Prompt::RenamePane(..)
+            | Prompt::FindInPane(..) => return,
             Prompt::NewFile(directory) => requests::operate(
                 FileOperation::CreateFile,
                 vec![join_path(&directory, name)],

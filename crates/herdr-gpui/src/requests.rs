@@ -227,6 +227,199 @@ pub fn close_pane(pane_id: &str) -> Option<Method> {
     method("pane.close", serde_json::json!({ "pane_id": pane_id }))
 }
 
+/// A neighbour of a pane, as the layout methods name it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Direction {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+            Self::Up => "up",
+            Self::Down => "down",
+        }
+    }
+}
+
+/// Focuses the pane beside the focused one.
+pub fn focus_direction(direction: Direction) -> Option<Method> {
+    method(
+        "pane.focus_direction",
+        serde_json::json!({ "direction": direction.name() }),
+    )
+}
+
+/// Moves the focused pane's edge toward `direction`.
+pub fn resize_pane(direction: Direction) -> Option<Method> {
+    method(
+        "pane.resize",
+        serde_json::json!({ "direction": direction.name() }),
+    )
+}
+
+/// Swaps the focused pane with its neighbour.
+pub fn swap_pane(direction: Direction) -> Option<Method> {
+    method(
+        "pane.swap",
+        serde_json::json!({ "direction": direction.name() }),
+    )
+}
+
+/// Zooms the focused pane over its tab, or back.
+pub fn toggle_zoom() -> Option<Method> {
+    method("pane.zoom", serde_json::json!({ "mode": "toggle" }))
+}
+
+pub fn rename_pane(pane_id: &str, label: &str) -> Option<Method> {
+    let label = (!label.is_empty()).then_some(label);
+    method(
+        "pane.rename",
+        serde_json::json!({ "pane_id": pane_id, "label": label }),
+    )
+}
+
+/// Opens a pane's scrollback in `$EDITOR`.
+pub fn edit_scrollback(pane_id: &str) -> Option<Method> {
+    method(
+        "pane.edit_scrollback",
+        serde_json::json!({ "pane_id": pane_id }),
+    )
+}
+
+/// Who gets a right click in a pane: the program there, or herdr.
+pub fn right_click_to_program(pane_id: &str, program: bool) -> Option<Method> {
+    method(
+        "pane.input.set",
+        serde_json::json!({
+            "pane_id": pane_id,
+            "right_click": if program { "pane" } else { "herdr" },
+        }),
+    )
+}
+
+/// Opens the link under a viewport cell of a pane.
+pub fn activate_link(pane_id: &str, col: u16, viewport_row: u16) -> Option<Method> {
+    method(
+        "pane.link.activate",
+        serde_json::json!({ "pane_id": pane_id, "col": col, "viewport_row": viewport_row }),
+    )
+}
+
+pub fn move_tab(tab_id: &str, insert_index: usize) -> Option<Method> {
+    method(
+        "tab.move",
+        serde_json::json!({ "tab_id": tab_id, "insert_index": insert_index }),
+    )
+}
+
+pub fn move_space(workspace_id: &str, insert_index: usize) -> Option<Method> {
+    method(
+        "workspace.move",
+        serde_json::json!({ "workspace_id": workspace_id, "insert_index": insert_index }),
+    )
+}
+
+/// Moves spaces together, before another space or to the end.
+pub fn move_spaces(workspace_ids: &[String], before: Option<&str>) -> Option<Method> {
+    method(
+        "workspace.move_block",
+        serde_json::json!({ "workspace_ids": workspace_ids, "before_workspace_id": before }),
+    )
+}
+
+pub fn reload_config() -> Option<Method> {
+    method("server.reload_config", serde_json::json!({}))
+}
+
+/// Runs a custom command from the configuration where the reader is.
+pub fn invoke_command(
+    command_id: &str,
+    workspace_id: Option<&str>,
+    tab_id: Option<&str>,
+    pane_id: Option<&str>,
+) -> Option<Method> {
+    method(
+        "command.invoke",
+        serde_json::json!({
+            "command_id": command_id,
+            "workspace_id": workspace_id,
+            "tab_id": tab_id,
+            "pane_id": pane_id,
+        }),
+    )
+}
+
+pub fn list_integrations() -> Option<Method> {
+    method("integration.list", serde_json::json!({}))
+}
+
+pub fn install_integration(target: &str) -> Option<Method> {
+    method(
+        "integration.install",
+        serde_json::json!({ "target": target }),
+    )
+}
+
+pub fn dismiss_announcement(id: &str, version: &str) -> Option<Method> {
+    method(
+        "product_announcement.dismiss",
+        serde_json::json!({ "id": id, "version": version }),
+    )
+}
+
+pub fn dismiss_release_notes(version: &str) -> Option<Method> {
+    method(
+        "release_notes.dismiss",
+        serde_json::json!({ "version": version }),
+    )
+}
+
+/// The word around a point of a pane, from its start to its end: two
+/// motions, to the word's start and then to its end.
+pub fn word_motion(
+    pane_id: &str,
+    row: u32,
+    col: u16,
+    forward: bool,
+    content_revision: u64,
+) -> Option<Method> {
+    method(
+        "pane.copy_motion",
+        serde_json::json!({
+            "pane_id": pane_id,
+            "cursor": { "row": row, "col": col },
+            "motion": if forward { "next_word_end" } else { "previous_word_start" },
+            "content_revision": content_revision,
+        }),
+    )
+}
+
+/// Finds `query` in a pane's text from a point, toward the end or start.
+pub fn search_pane(
+    pane_id: &str,
+    query: &str,
+    from: (u32, u16),
+    forward: bool,
+    content_revision: u64,
+) -> Option<Method> {
+    method(
+        "pane.copy_search",
+        serde_json::json!({
+            "pane_id": pane_id,
+            "query": query,
+            "cursor": { "row": from.0, "col": from.1 },
+            "direction": if forward { "forward" } else { "backward" },
+            "content_revision": content_revision,
+        }),
+    )
+}
+
 /// Starts or stops the pane surface stream of a connection.
 pub fn surface_active(active: bool) -> Option<Method> {
     method(
@@ -543,6 +736,72 @@ mod tests {
         );
         assert!(
             matches!(new_space("/repo"), Some(Method::WorkspaceCreate(params)) if params.cwd.as_deref() == Some("/repo") && params.focus)
+        );
+    }
+
+    #[test]
+    fn layout_and_pane_methods_carry_their_targets() {
+        use herdr::api::schema::PaneDirection;
+        assert!(
+            matches!(focus_direction(Direction::Left), Some(Method::PaneFocusDirection(p)) if p.direction == PaneDirection::Left)
+        );
+        assert!(
+            matches!(resize_pane(Direction::Down), Some(Method::PaneResize(p)) if p.direction == PaneDirection::Down)
+        );
+        assert!(
+            matches!(swap_pane(Direction::Right), Some(Method::PaneSwap(p)) if p.direction == Some(PaneDirection::Right))
+        );
+        assert!(matches!(toggle_zoom(), Some(Method::PaneZoom(_))));
+        assert!(
+            matches!(rename_pane("p1", ""), Some(Method::PaneRename(p)) if p.pane_id == "p1" && p.label.is_none())
+        );
+        assert!(
+            matches!(edit_scrollback("p1"), Some(Method::PaneEditScrollback(t)) if t.pane_id == "p1")
+        );
+        assert!(matches!(
+            right_click_to_program("p1", true),
+            Some(Method::PaneInputSet(_))
+        ));
+        assert!(
+            matches!(activate_link("p1", 3, 4), Some(Method::PaneLinkActivate(p)) if p.col == 3 && p.viewport_row == 4)
+        );
+        assert!(
+            matches!(move_tab("t1", 2), Some(Method::TabMove(p)) if p.tab_id == "t1" && p.insert_index == 2)
+        );
+        assert!(
+            matches!(move_space("w1", 0), Some(Method::WorkspaceMove(p)) if p.workspace_id == "w1")
+        );
+        assert!(
+            matches!(move_spaces(&["w1".into()], Some("w2")), Some(Method::WorkspaceMoveBlock(p)) if p.before_workspace_id.as_deref() == Some("w2"))
+        );
+        assert!(matches!(
+            reload_config(),
+            Some(Method::ServerReloadConfig(_))
+        ));
+        assert!(
+            matches!(invoke_command("c1", Some("w1"), None, Some("p1")), Some(Method::CommandInvoke(p)) if p.command_id == "c1" && p.pane_id.as_deref() == Some("p1"))
+        );
+        assert!(matches!(
+            list_integrations(),
+            Some(Method::IntegrationList(_))
+        ));
+        assert!(matches!(
+            install_integration("claude"),
+            Some(Method::IntegrationInstall(_))
+        ));
+        assert!(matches!(
+            dismiss_announcement("a", "1"),
+            Some(Method::ProductAnnouncementDismiss(_))
+        ));
+        assert!(matches!(
+            dismiss_release_notes("1.0"),
+            Some(Method::ReleaseNotesDismiss(_))
+        ));
+        assert!(
+            matches!(word_motion("p1", 5, 2, true, 7), Some(Method::PaneCopyMotion(p)) if p.cursor.row == 5 && p.content_revision == Some(7))
+        );
+        assert!(
+            matches!(search_pane("p1", "err", (9, 0), false, 7), Some(Method::PaneCopySearch(p)) if p.query == "err" && p.content_revision == 7)
         );
     }
 

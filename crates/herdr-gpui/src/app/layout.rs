@@ -255,6 +255,12 @@ impl HerdrApp {
                 self.split_next = Some((path.clone(), *ratio));
                 self.send_split_ratio();
             }
+            TerminalEvent::WordAt { pane_id, point } => self.select_word(pane_id, *point),
+            TerminalEvent::LinkAt {
+                pane_id,
+                column,
+                row,
+            } => self.open_link(pane_id, *column, *row),
             TerminalEvent::Copy(params) => {
                 self.request(
                     Method::PaneSelectionRead(params.clone()),

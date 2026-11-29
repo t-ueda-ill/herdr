@@ -486,7 +486,10 @@ impl HerdrApp {
                 Prompt::NewFile(_) => "New file name",
                 Prompt::NewFolder(_) => "New folder name",
                 Prompt::Rename(_) => "Rename to",
-                Prompt::RenameTab(..) | Prompt::RenameSpace(..) => return None,
+                Prompt::RenameTab(..)
+                | Prompt::RenameSpace(..)
+                | Prompt::RenamePane(..)
+                | Prompt::FindInPane(..) => return None,
             };
             Some(
                 div()

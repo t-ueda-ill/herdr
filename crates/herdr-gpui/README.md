@@ -72,6 +72,10 @@ that supports endpoint generation 1. `--herdr <program>` (or
 | `Ctrl+Shift+N` | New space where the current one starts new spaces (also `+ New space`) |
 | `Ctrl+Shift+D` | Switch the shown document between its text and its changes against `HEAD` |
 | `↑` `↓` `←` `→` `Enter` | Walk the sidebar |
+| `Ctrl+Shift+Z` | Zoom the focused pane over its tab, or back |
+| `Ctrl+Alt+←→↑↓` | Focus the pane beside the focused one |
+| `Ctrl+Alt+Shift+←→↑↓` | Grow the focused pane toward that side |
+| `F1` | Every action and its key |
 | `Ctrl+Shift+C` | Copy the text selected in a terminal |
 | `Ctrl+Shift+V` | Paste into the terminal |
 
@@ -83,6 +87,14 @@ document never triggers them.
 `Editor` in the files toolbar opens the selected file in `$EDITOR` over the
 space's terminal, on the host or in its ssh host or container, and
 `↗ editor` beside a match opens it at that line.
+
+Double-clicking a word in a terminal selects it, and `Ctrl`-clicking a link
+opens it. The palette also swaps panes, moves tabs and spaces, renames a
+pane, opens a pane's scrollback in the editor, sets who gets right clicks,
+finds text in a pane (`Find text in the focused pane`, then `Find the
+previous match`), reloads the server's configuration, runs the custom
+commands of its configuration, and lists agent integrations to install. The
+server's announcements and release notes show as a card until closed.
 
 Dragging in a terminal selects its text, unless the program there takes
 the mouse; hold `Shift` to select over such a program. Drag the line between

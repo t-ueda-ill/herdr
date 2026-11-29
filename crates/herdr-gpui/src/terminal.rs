@@ -53,6 +53,14 @@ pub enum TerminalEvent {
     SplitRatio { path: Vec<bool>, ratio: f32 },
     /// Copy the selected text, read from the pane.
     Copy(PaneSelectionReadParams),
+    /// A double click: select the word around this point of the pane.
+    WordAt { pane_id: String, point: (u32, u16) },
+    /// A ctrl-click: open the link at this viewport cell of the pane.
+    LinkAt {
+        pane_id: String,
+        column: u16,
+        row: u16,
+    },
 }
 
 pub struct TerminalPane {
@@ -100,8 +108,28 @@ impl TerminalPane {
     }
 
     pub fn set_surface(&mut self, surface: Arc<PaneSurfaceFrame>, cx: &mut Context<Self>) {
+        // Why dropped when its pane changes size: the text rewraps, and
+        // the selected rows and columns no longer hold the selected text.
+        if let Some(selection) = &self.selection {
+            let size = |frame: &PaneSurfaceFrame| {
+                frame
+                    .panes
+                    .iter()
+                    .find(|pane| pane.pane_id == selection.pane_id)
+                    .map(|pane| (pane.inner_rect.width, pane.inner_rect.height))
+            };
+            let before = self.surface.as_deref().and_then(size);
+            if before.is_some() && before != size(&surface) {
+                self.selection = None;
+            }
+        }
         self.surface = Some(surface);
         cx.notify();
+    }
+
+    /// Shows `selection`, as a double click's word.
+    pub fn set_selection(&mut self, selection: Selection) {
+        self.selection = Some(selection);
     }
 
     /// What copying the current selection reads, if text is selected.
@@ -246,11 +274,28 @@ impl TerminalPane {
                     });
                     return;
                 }
+                if let Some(pane) = crate::requests::pane_at(&surface.panes, column, row)
+                    .filter(|_| event.modifiers.control)
+                {
+                    cx.emit(TerminalEvent::LinkAt {
+                        pane_id: pane.pane_id.clone(),
+                        column: column - pane.inner_rect.x,
+                        row: row - pane.inner_rect.y,
+                    });
+                    return;
+                }
                 // Why Shift selects even over a program that takes the
                 // mouse: it is the usual terminal way to copy from one.
                 if let Some(pane) = crate::requests::pane_at(&surface.panes, column, row)
                     .filter(|pane| !pane.mouse_reporting || event.modifiers.shift)
                 {
+                    if event.click_count == 2 {
+                        cx.emit(TerminalEvent::WordAt {
+                            pane_id: pane.pane_id.clone(),
+                            point: selection::point_in(pane, column, row),
+                        });
+                        return;
+                    }
                     self.selection = Some(Selection::new(
                         pane.pane_id.clone(),
                         selection::point_in(pane, column, row),

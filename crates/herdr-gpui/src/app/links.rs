@@ -229,6 +229,7 @@ impl HerdrApp {
                     if let Some(workspace) = self.model.apply_snapshot(*snapshot) {
                         self.list(workspace, None);
                     }
+                    self.show_notice();
                 } else if first {
                     self.set_surface_active(index, false);
                 }

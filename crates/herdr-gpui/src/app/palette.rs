@@ -134,6 +134,33 @@ impl HerdrApp {
             C::FocusSpace(workspace_id) => {
                 self.request(requests::focus_workspace(&workspace_id), Pending::Ignore)
             }
+            C::FocusPaneToward(direction) => self.focus_toward(direction, cx),
+            C::ResizePane(direction) => self.grow_toward(direction, cx),
+            C::SwapPane(direction) => self.swap_toward(direction, cx),
+            C::ToggleZoom => self.toggle_zoom(&ZoomPane, window, cx),
+            C::RenamePane => {
+                if let Some((pane_id, label)) = self.focused_pane_label() {
+                    self.start_prompt(Prompt::RenamePane(pane_id, label), window, cx);
+                }
+            }
+            C::EditScrollback => self.edit_scrollback(cx),
+            C::RightClickToProgram(program) => self.right_click_to_program(program, cx),
+            C::MoveTab(delta) => self.move_tab_by(delta, cx),
+            C::MoveSpace(delta) => self.move_space_by(delta, cx),
+            C::ReloadConfig => self.reload_config(cx),
+            C::Help => self.open_help(&OpenHelp, window, cx),
+            C::Integrations => self.open_integrations(cx),
+            C::FindInPane => {
+                if let Some(pane_id) = self.focused_pane() {
+                    self.start_prompt(Prompt::FindInPane(pane_id), window, cx);
+                }
+            }
+            C::FindPrevious => match self.last_find.clone() {
+                Some((pane_id, query, from)) => self.find_in_pane(pane_id, query, Some(from)),
+                None => self.model.status = "find something in a pane first".into(),
+            },
+            C::MoveSpaceToTop => self.move_space_to_top(cx),
+            C::Custom(command_id) => self.invoke_custom(&command_id, cx),
             C::SwitchMachine(machine) => {
                 self.switch_machine(machine, cx);
             }

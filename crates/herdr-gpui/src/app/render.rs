@@ -315,6 +315,9 @@ impl HerdrApp {
         let label = match self.prompt.as_ref()? {
             Prompt::RenameTab(_, current) => format!("Rename tab {current} to"),
             Prompt::RenameSpace(_, current) => format!("Rename space {current} to"),
+            Prompt::FindInPane(_) => "Find in the pane".to_owned(),
+            Prompt::RenamePane(_, current) if current.is_empty() => "Name the pane".to_owned(),
+            Prompt::RenamePane(_, current) => format!("Rename pane {current} to (empty clears it)"),
             _ => return None,
         };
         Some(
@@ -632,6 +635,34 @@ impl Render for HerdrApp {
             .on_action(cx.listener(Self::close_pane))
             .on_action(cx.listener(Self::new_space))
             .on_action(cx.listener(Self::open_palette))
+            .on_action(cx.listener(Self::toggle_zoom))
+            .on_action(cx.listener(Self::open_help))
+            .on_action(cx.listener(|this, _: &FocusLeft, _, cx| {
+                this.focus_toward(requests::Direction::Left, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusRight, _, cx| {
+                this.focus_toward(requests::Direction::Right, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusUp, _, cx| {
+                this.focus_toward(requests::Direction::Up, cx)
+            }))
+            .on_action(cx.listener(|this, _: &FocusDown, _, cx| {
+                this.focus_toward(requests::Direction::Down, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GrowLeft, _, cx| {
+                this.grow_toward(requests::Direction::Left, cx)
+            }))
+            .on_action(cx.listener(|this, _: &GrowRight, _, cx| {
+                this.grow_toward(requests::Direction::Right, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &GrowUp, _, cx| {
+                    this.grow_toward(requests::Direction::Up, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &GrowDown, _, cx| {
+                this.grow_toward(requests::Direction::Down, cx)
+            }))
             .relative()
             .size_full()
             .flex()
@@ -688,6 +719,7 @@ impl Render for HerdrApp {
                 ),
             )
             .child(self.render_status())
+            .children(self.render_overlay(cx))
             .children(self.render_palette(cx))
     }
 }

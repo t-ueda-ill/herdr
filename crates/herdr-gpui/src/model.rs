@@ -572,6 +572,28 @@ pub enum PaletteCommand {
     CloseSpace,
     FocusSpace(String),
     FocusAgent(String),
+    FocusPaneToward(crate::requests::Direction),
+    ResizePane(crate::requests::Direction),
+    SwapPane(crate::requests::Direction),
+    ToggleZoom,
+    RenamePane,
+    EditScrollback,
+    /// Gives right clicks in the focused pane to its program, or to herdr.
+    RightClickToProgram(bool),
+    /// Moves the shown tab one place left or right.
+    MoveTab(isize),
+    /// Moves the shown space one place up or down.
+    MoveSpace(isize),
+    ReloadConfig,
+    Help,
+    Integrations,
+    FindInPane,
+    /// The match of the last pane search before the one shown.
+    FindPrevious,
+    /// Moves the shown space to the top of the list.
+    MoveSpaceToTop,
+    /// A custom command from the server's configuration.
+    Custom(String),
     /// Show another machine.
     SwitchMachine(usize),
     /// Show another machine and focus one of its agents.
@@ -637,10 +659,107 @@ pub fn palette_entries(snapshot: Option<&ClientShellSnapshot>) -> Vec<PaletteEnt
         action("New space", "Ctrl+Shift+N", NewSpace),
         action("Rename this space", "✎ on the space", RenameSpace),
         action("Close this space", "× on the space", CloseSpace),
+        action(
+            "Focus the pane on the left",
+            "Ctrl+Alt+←",
+            FocusPaneToward(crate::requests::Direction::Left),
+        ),
+        action(
+            "Focus the pane on the right",
+            "Ctrl+Alt+→",
+            FocusPaneToward(crate::requests::Direction::Right),
+        ),
+        action(
+            "Focus the pane above",
+            "Ctrl+Alt+↑",
+            FocusPaneToward(crate::requests::Direction::Up),
+        ),
+        action(
+            "Focus the pane below",
+            "Ctrl+Alt+↓",
+            FocusPaneToward(crate::requests::Direction::Down),
+        ),
+        action(
+            "Grow the pane left",
+            "Ctrl+Alt+Shift+←",
+            ResizePane(crate::requests::Direction::Left),
+        ),
+        action(
+            "Grow the pane right",
+            "Ctrl+Alt+Shift+→",
+            ResizePane(crate::requests::Direction::Right),
+        ),
+        action(
+            "Grow the pane up",
+            "Ctrl+Alt+Shift+↑",
+            ResizePane(crate::requests::Direction::Up),
+        ),
+        action(
+            "Grow the pane down",
+            "Ctrl+Alt+Shift+↓",
+            ResizePane(crate::requests::Direction::Down),
+        ),
+        action(
+            "Swap the pane with the one on the left",
+            "",
+            SwapPane(crate::requests::Direction::Left),
+        ),
+        action(
+            "Swap the pane with the one on the right",
+            "",
+            SwapPane(crate::requests::Direction::Right),
+        ),
+        action(
+            "Swap the pane with the one above",
+            "",
+            SwapPane(crate::requests::Direction::Up),
+        ),
+        action(
+            "Swap the pane with the one below",
+            "",
+            SwapPane(crate::requests::Direction::Down),
+        ),
+        action(
+            "Zoom the pane over its tab, or back",
+            "Ctrl+Shift+Z",
+            ToggleZoom,
+        ),
+        action("Rename the focused pane", "", RenamePane),
+        action(
+            "Open the pane's scrollback in the editor",
+            "",
+            EditScrollback,
+        ),
+        action(
+            "Give right clicks to the pane's program",
+            "",
+            RightClickToProgram(true),
+        ),
+        action("Give right clicks to herdr", "", RightClickToProgram(false)),
+        action("Move the tab left", "", MoveTab(-1)),
+        action("Move the tab right", "", MoveTab(1)),
+        action("Move the space up", "", MoveSpace(-1)),
+        action("Move the space down", "", MoveSpace(1)),
+        action("Reload the server's configuration", "", ReloadConfig),
+        action("Move the space to the top", "", MoveSpaceToTop),
+        action("Find text in the focused pane", "", FindInPane),
+        action("Find the previous match in the pane", "", FindPrevious),
+        action("Agent integrations", "", Integrations),
+        action("Actions and keys", "F1", Help),
     ];
     let Some(snapshot) = snapshot else {
         return entries;
     };
+    entries.extend(snapshot.commands.iter().map(|command| {
+        PaletteEntry {
+            label: command
+                .description
+                .clone()
+                .unwrap_or_else(|| command.command_id.clone()),
+            hint: command.binding_label.clone(),
+            command: Custom(command.command_id.clone()),
+        }
+    }));
     let space_label = |workspace_id: &str| {
         snapshot
             .workspaces
@@ -1212,6 +1331,23 @@ mod tests {
             .iter()
             .any(|entry| entry.command == PaletteCommand::FocusSpace("b".into())));
         assert!(matches!(entries[0].command, PaletteCommand::ToggleLayer));
+        assert!(entries
+            .iter()
+            .any(|entry| entry.command == PaletteCommand::ToggleZoom));
+        let mut with_command = snapshot();
+        with_command
+            .commands
+            .push(herdr::protocol::ClientShellCommand {
+                command_id: "deploy".into(),
+                binding_label: "prefix+D".into(),
+                binding_labels: Vec::new(),
+                action: herdr::protocol::ClientShellCommandAction::Shell,
+                description: Some("Deploy the app".into()),
+            });
+        assert!(palette_entries(Some(&with_command)).iter().any(|entry| {
+            entry.command == PaletteCommand::Custom("deploy".into())
+                && entry.label == "Deploy the app"
+        }));
     }
 
     #[test]
