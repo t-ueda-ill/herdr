@@ -306,7 +306,9 @@ pub(super) fn render_nested_agents(
 ) -> u16 {
     let rows = rows.map_or(&[][..], Vec::as_slice);
     for (index, row) in rows.iter().enumerate().skip(skip) {
-        let height = row.rows.len().max(1).min(u16::MAX as usize) as u16;
+        // Why clamped: a row taller than the body would never fit, so it
+        // and every agent after it would go undrawn.
+        let height = (row.rows.len().max(1).min(u16::MAX as usize) as u16).min(area.height);
         if y.saturating_add(height) > area.bottom() {
             break;
         }

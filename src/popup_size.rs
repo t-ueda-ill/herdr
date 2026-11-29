@@ -169,9 +169,61 @@ impl schemars::JsonSchema for PopupSize {
     }
 }
 
+/// Where a server popup sits over a pane surface of `cols` by `rows` cells,
+/// as (outer frame, inner terminal), for clients that draw it themselves.
+pub fn popup_surface_geometry(
+    width: Option<crate::protocol::ClientShellPopupSize>,
+    height: Option<crate::protocol::ClientShellPopupSize>,
+    cols: u16,
+    rows: u16,
+) -> Option<(crate::protocol::SurfaceRect, crate::protocol::SurfaceRect)> {
+    let size = |size: crate::protocol::ClientShellPopupSize| match size {
+        crate::protocol::ClientShellPopupSize::Cells(cells) => PopupSize::Cells(cells),
+        crate::protocol::ClientShellPopupSize::Percent(percent) => PopupSize::Percent(percent),
+    };
+    let rect = |rect: Rect| crate::protocol::SurfaceRect {
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height,
+    };
+    let geometry = resolve_popup_geometry(
+        width.map(size),
+        height.map(size),
+        Rect::new(0, 0, cols, rows),
+    )?;
+    Some((rect(geometry.outer), rect(geometry.inner)))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::PopupSize;
+    use super::*;
+
+    #[test]
+    fn a_client_popup_sits_where_the_tui_draws_it() {
+        let (outer, inner) = popup_surface_geometry(
+            Some(crate::protocol::ClientShellPopupSize::Percent(50)),
+            Some(crate::protocol::ClientShellPopupSize::Cells(10)),
+            80,
+            24,
+        )
+        .expect("a popup that fits");
+        let tui = resolve_popup_geometry(
+            Some(PopupSize::Percent(50)),
+            Some(PopupSize::Cells(10)),
+            Rect::new(0, 0, 80, 24),
+        )
+        .unwrap();
+        assert_eq!(
+            (outer.x, outer.y, outer.width, outer.height),
+            (tui.outer.x, tui.outer.y, tui.outer.width, tui.outer.height)
+        );
+        assert_eq!(
+            (inner.x, inner.y, inner.width, inner.height),
+            (tui.inner.x, tui.inner.y, tui.inner.width, tui.inner.height)
+        );
+        assert!(popup_surface_geometry(None, None, 4, 2).is_none());
+    }
 
     #[test]
     fn parses_cells_and_percent() {

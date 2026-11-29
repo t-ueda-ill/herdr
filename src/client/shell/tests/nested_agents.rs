@@ -304,3 +304,18 @@ fn nested_agents_keep_the_configured_row_gap_between_them() {
         "no gap after the last agent"
     );
 }
+
+#[test]
+fn an_agent_row_taller_than_the_sidebar_still_draws_clipped() {
+    let mut config = Config::default();
+    config.ui.sidebar.agents.nested_rows = vec![vec![AgentSidebarToken::StateText]; 16];
+    let mut state = nested_state(config, two_space_snapshot());
+    state.compose(106, 12).expect("short sidebar frame");
+    // The first agent of the focused space, past its own rows.
+    state.workspace_scroll = 1;
+    state.compose(106, 12).expect("scrolled sidebar frame");
+    assert!(
+        !state.hits.agents.is_empty(),
+        "an agent row is drawn even though its rows exceed the body"
+    );
+}

@@ -50,6 +50,8 @@ pub mod machines;
 /// Key binding labels read as keys, for clients that handle keys
 /// themselves.
 pub use config::{direct_key, prefix_key, prefix_keys, DirectKey};
+/// Where a server popup sits, for clients that draw it themselves.
+pub use popup_size::popup_surface_geometry;
 
 /// Shows a notification through the desktop for other clients. Returns
 /// whether one was shown. On Windows it has no click action.
