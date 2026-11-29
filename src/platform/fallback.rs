@@ -287,6 +287,12 @@ pub fn show_desktop_notification(_title: &str, _body: Option<&str>) -> std::io::
     Ok(false)
 }
 
+/// A notification for another client, such as a desktop window; the same as
+/// the TUI's here.
+pub fn show_client_desktop_notification(title: &str, body: Option<&str>) -> std::io::Result<bool> {
+    show_desktop_notification(title, body)
+}
+
 pub(crate) fn trash_file(_path: &std::path::Path) -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::Unsupported,

@@ -111,8 +111,9 @@ custom command behind the prefix, the prefix key stays the program's. The
 server's announcements and release notes show as a card until closed.
 Notifications show in the top right corner for a while; clicking one about
 a pane shows it. While the window is behind others they also go to the
-desktop's notifications (`notify-send` on Linux) and the window asks for
-attention. A bell tints the terminal for a moment, text a program
+desktop's notifications (`notify-send` on Linux, a toast on Windows, which
+registers the `Herdr.Desktop` app name under the user's registry classes the
+first time) and the window asks for attention. A bell tints the terminal for a moment, text a program
 copies with OSC 52 reaches the clipboard, the shown pane's title names the
 window, and the server's tab bar status shows at the right of the tabs.
 
@@ -194,9 +195,9 @@ interop.
   the WSL server, and files dropped from Explorer upload there; typing
   through a Japanese IME, selecting or dragging splits with a real mouse,
   and the image preview tab have not been tried there.
-- Desktop notifications on Windows: herdr's Windows toasts need the bundled
-  ConPTY host beside the executable and register a click handler in the
-  registry, so the window flashes in the taskbar instead.
+- Clicking a Windows toast does nothing: the TUI's click handler needs the
+  bundled ConPTY host beside the executable. The toast on Linux and macOS
+  likewise only tells.
 - Sounds: the window has no audio, so a bell tints the terminal instead.
 - Search, replace, Git state and file operations in ssh and
   container spaces, which the TUI does not offer there either (uploads and

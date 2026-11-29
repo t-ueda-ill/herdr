@@ -50,16 +50,10 @@ impl Default for Settings {
     }
 }
 
-/// Whether this platform's desktop notifications are used. Why not on
-/// Windows: herdr's Windows toasts need the bundled ConPTY host beside the
-/// executable and register a click handler for it in the registry, neither
-/// of which this window has; there the taskbar flash asks for attention.
-pub const DESKTOP_NOTIFICATIONS: bool = !cfg!(windows);
-
 impl Settings {
     /// Whether a notification also goes to the desktop's own list.
     pub fn sends_to_desktop(&self, window_active: bool) -> bool {
-        DESKTOP_NOTIFICATIONS && self.desktop_notifications && !window_active
+        self.desktop_notifications && !window_active
     }
 }
 
@@ -127,7 +121,7 @@ mod tests {
     #[test]
     fn a_notification_reaches_the_desktop_only_while_the_window_is_behind() {
         let on = Settings::default();
-        assert_eq!(on.sends_to_desktop(false), DESKTOP_NOTIFICATIONS);
+        assert!(on.sends_to_desktop(false));
         assert!(!on.sends_to_desktop(true));
         let off = Settings {
             desktop_notifications: false,

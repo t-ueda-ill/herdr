@@ -954,15 +954,13 @@ impl HerdrApp {
                                         cx.notify();
                                     }),
                                 ))
-                                .when(crate::settings::DESKTOP_NOTIFICATIONS, |this| {
-                                    this.child(choice("toast-desktop", "Also on the desktop", settings.desktop_notifications).on_click(
-                                        cx.listener(|this, _, _, cx| {
-                                            this.settings.desktop_notifications = !this.settings.desktop_notifications;
-                                            this.save_settings();
-                                            cx.notify();
-                                        }),
-                                    ))
-                                }),
+                                .child(choice("toast-desktop", "Also on the desktop", settings.desktop_notifications).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.settings.desktop_notifications = !this.settings.desktop_notifications;
+                                        this.save_settings();
+                                        cx.notify();
+                                    }),
+                                )),
                         )
                         .child(
                             row()

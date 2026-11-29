@@ -51,10 +51,10 @@ pub mod machines;
 /// themselves.
 pub use config::{direct_key, prefix_key, prefix_keys, DirectKey};
 
-/// Shows a notification through the desktop the way the TUI does, for
-/// other clients. Returns whether one was shown.
+/// Shows a notification through the desktop for other clients. Returns
+/// whether one was shown. On Windows it has no click action.
 pub fn show_desktop_notification(title: &str, body: Option<&str>) -> std::io::Result<bool> {
-    platform::show_desktop_notification(title, body)
+    platform::show_client_desktop_notification(title, body)
 }
 
 mod persist;
