@@ -273,6 +273,10 @@ impl HerdrApp {
                 column,
                 row,
             } => self.open_link(pane_id, *column, *row),
+            TerminalEvent::LinkHover(probe) => {
+                self.link_probe = Some(probe.clone());
+                self.resolve_next_link();
+            }
             TerminalEvent::Copy(params) => {
                 self.request(
                     Method::PaneSelectionRead(params.clone()),

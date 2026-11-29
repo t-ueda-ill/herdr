@@ -336,6 +336,26 @@ pub fn activate_link(pane_id: &str, col: u16, viewport_row: u16) -> Option<Metho
     )
 }
 
+/// The link regions at a viewport cell, for the content the pointer saw.
+pub fn resolve_link(
+    pane_id: &str,
+    col: u16,
+    viewport_row: u16,
+    content_revision: u64,
+    offset_from_bottom: Option<u64>,
+) -> Option<Method> {
+    method(
+        "pane.link.resolve",
+        serde_json::json!({
+            "pane_id": pane_id,
+            "col": col,
+            "viewport_row": viewport_row,
+            "content_revision": content_revision,
+            "offset_from_bottom": offset_from_bottom,
+        }),
+    )
+}
+
 pub fn move_tab(tab_id: &str, insert_index: usize) -> Option<Method> {
     method(
         "tab.move",
@@ -852,6 +872,16 @@ mod tests {
             panic!("a files.search");
         };
         assert_eq!(started.search_id, search_id());
+    }
+
+    #[test]
+    fn a_link_is_resolved_at_the_cell_and_content_the_pointer_saw() {
+        let Some(Method::PaneLinkResolve(params)) = resolve_link("p1", 4, 2, 6, Some(10)) else {
+            panic!("a pane.link.resolve");
+        };
+        assert_eq!((params.col, params.viewport_row), (4, 2));
+        assert_eq!(params.content_revision, Some(6));
+        assert_eq!(params.offset_from_bottom, Some(10));
     }
 
     #[test]

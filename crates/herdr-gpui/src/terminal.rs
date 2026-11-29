@@ -5,6 +5,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     canvas, div, fill, point, px, rgb, size, App, Bounds, ClipboardItem, Context,
     ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
@@ -31,6 +32,7 @@ enum Gesture {
 
 /// The selection's tint over the cells, translucent so the text shows.
 const SELECTION_TINT: u32 = 0x5b7bd6;
+const LINK_UNDERLINE: u32 = 0x58a6ff;
 
 /// What the pane surface asks the window to do.
 #[derive(Debug)]
@@ -58,12 +60,34 @@ pub enum TerminalEvent {
     /// A right click where the program does not take the mouse: the
     /// pane's menu, at this window position.
     Menu { position: gpui::Point<Pixels> },
+    /// The pointer moved, ctrl held, onto this viewport cell of the pane:
+    /// find the link there, for the content shown.
+    LinkHover(LinkProbe),
     /// A ctrl-click: open the link at this viewport cell of the pane.
     LinkAt {
         pane_id: String,
         column: u16,
         row: u16,
     },
+}
+
+/// A viewport cell to find a link at, with the content it showed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkProbe {
+    pub pane_id: String,
+    pub column: u16,
+    pub row: u16,
+    pub content_revision: u64,
+    pub offset_from_bottom: Option<u64>,
+}
+
+/// A link found under the pointer, underlined until the content changes
+/// or ctrl is let go.
+struct LinkHover {
+    pane_id: String,
+    content_revision: u64,
+    offset_from_bottom: Option<u64>,
+    regions: Vec<herdr::api::schema::PaneLinkRegion>,
 }
 
 pub struct TerminalPane {
@@ -84,6 +108,9 @@ pub struct TerminalPane {
     selection: Option<Selection>,
     /// Images programs placed over the cells.
     graphics: crate::graphics::GraphicsCache,
+    /// The last cell a link was looked for at.
+    probe: Option<LinkProbe>,
+    link: Option<LinkHover>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalPane {}
@@ -110,6 +137,8 @@ impl TerminalPane {
             gesture: None,
             selection: None,
             graphics: Default::default(),
+            probe: None,
+            link: None,
         }
     }
 
@@ -137,6 +166,97 @@ impl TerminalPane {
     /// Shows `selection`, as a double click's word.
     pub fn set_selection(&mut self, selection: Selection) {
         self.selection = Some(selection);
+    }
+
+    /// Underlines a found link, if the pointer still rests on the content
+    /// it was found for.
+    pub fn show_link(
+        &mut self,
+        probe: &LinkProbe,
+        regions: Vec<herdr::api::schema::PaneLinkRegion>,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.probe.as_ref().is_some_and(|now| {
+            now.pane_id == probe.pane_id
+                && now.content_revision == probe.content_revision
+                && now.offset_from_bottom == probe.offset_from_bottom
+        });
+        if current && !regions.is_empty() {
+            self.link = Some(LinkHover {
+                pane_id: probe.pane_id.clone(),
+                content_revision: probe.content_revision,
+                offset_from_bottom: probe.offset_from_bottom,
+                regions,
+            });
+            cx.notify();
+        }
+    }
+
+    /// Looks for a link under the pointer while ctrl is held, and drops
+    /// the underline otherwise.
+    fn hover_link(&mut self, event: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
+        let probe = event
+            .modifiers
+            .control
+            .then(|| self.cell_at(event.position))
+            .flatten()
+            .and_then(|(column, row)| {
+                let surface = self.surface.as_ref()?;
+                let pane = crate::requests::pane_at(&surface.panes, column, row)?;
+                Some(LinkProbe {
+                    pane_id: pane.pane_id.clone(),
+                    column: column - pane.inner_rect.x,
+                    row: row - pane.inner_rect.y,
+                    content_revision: pane.content_revision,
+                    offset_from_bottom: pane.scroll.map(|scroll| scroll.offset_from_bottom),
+                })
+            });
+        let Some(probe) = probe else {
+            self.probe = None;
+            if self.link.take().is_some() {
+                cx.notify();
+            }
+            return;
+        };
+        if self.probe.as_ref() == Some(&probe) {
+            return;
+        }
+        self.probe = Some(probe.clone());
+        let on_link = self.link.as_ref().is_some_and(|link| {
+            link.pane_id == probe.pane_id
+                && link.content_revision == probe.content_revision
+                && link.offset_from_bottom == probe.offset_from_bottom
+                && selection::link_contains(&link.regions, probe.column, probe.row)
+        });
+        if on_link {
+            return;
+        }
+        if self.link.take().is_some() {
+            cx.notify();
+        }
+        cx.emit(TerminalEvent::LinkHover(probe));
+    }
+
+    /// The surface cells under the found link.
+    fn link_cells(&self) -> Vec<(u16, u16, u16)> {
+        let Some(link) = self.link.as_ref() else {
+            return Vec::new();
+        };
+        self.surface
+            .as_ref()
+            .and_then(|surface| {
+                surface
+                    .panes
+                    .iter()
+                    .find(|pane| pane.pane_id == link.pane_id)
+            })
+            .filter(|pane| {
+                pane.content_revision == link.content_revision
+                    && pane.scroll.map(|scroll| scroll.offset_from_bottom)
+                        == link.offset_from_bottom
+            })
+            .map(|pane| selection::link_segments(&link.regions, pane.inner_rect))
+            .unwrap_or_default()
     }
 
     pub fn clear_selection(&mut self) {
@@ -420,6 +540,7 @@ impl TerminalPane {
                 }
                 cx.notify();
             }
+            self.hover_link(event, cx);
             return;
         };
         let Some(cell) = self.cell_at(event.position) else {
@@ -663,6 +784,8 @@ impl Render for TerminalPane {
         let focused = self.focus.is_focused(window);
         let marked = self.marked.clone();
         let highlight = self.selected_cells();
+        let link_cells = self.link_cells();
+        let link_color = rgb(LINK_UNDERLINE);
         let images = self.placed_images();
         div()
             .id("terminal")
@@ -683,6 +806,19 @@ impl Render for TerminalPane {
             .on_mouse_up(MouseButton::Right, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_modifiers_changed(cx.listener(
+                |this, event: &gpui::ModifiersChangedEvent, _, cx| {
+                    // Why here too: letting go of ctrl without moving the
+                    // pointer should drop the underline at once.
+                    if !event.modifiers.control {
+                        this.probe = None;
+                        if this.link.take().is_some() {
+                            cx.notify();
+                        }
+                    }
+                },
+            ))
+            .when(self.link.is_some(), |this| this.cursor_pointer())
             .on_scroll(cx.listener(Self::scroll))
             .children(rows)
             .child(
@@ -721,6 +857,14 @@ impl Render for TerminalPane {
                             );
                             let extent = size(cell.width * f32::from(*width), cell.height);
                             window.paint_quad(fill(Bounds::new(origin, extent), tint));
+                        }
+                        for (column, row, width) in &link_cells {
+                            let origin = point(
+                                bounds.origin.x + cell.width * f32::from(*column),
+                                bounds.origin.y + cell.height * f32::from(*row + 1) - px(1.5),
+                            );
+                            let extent = size(cell.width * f32::from(*width), px(1.5));
+                            window.paint_quad(fill(Bounds::new(origin, extent), link_color));
                         }
                         if let Some(cursor) = cursor {
                             let origin = point(

@@ -293,6 +293,8 @@ enum Pending {
     Integrations,
     /// An integration installed; the card is read again.
     IntegrationInstalled,
+    /// The link regions under the pointer.
+    LinkResolve(crate::terminal::LinkProbe),
     /// The prompt a jump found.
     PromptJump {
         pane_id: String,
@@ -405,6 +407,9 @@ pub struct HerdrApp {
     closed_notices: Vec<overlay::Dismiss>,
     /// The last search in a pane and where its match starts, for the next.
     last_find: Option<(String, String, (u32, u16))>,
+    /// The latest cell to look for a link at, waiting for the question
+    /// before it to be answered.
+    link_probe: Option<crate::terminal::LinkProbe>,
     /// The card listing something to act on, if one is open.
     picker: Option<pickers::Picker>,
     /// The menu at the pointer, if one is open.
@@ -538,6 +543,7 @@ impl HerdrApp {
             overlay: None,
             closed_notices: Vec::new(),
             last_find: None,
+            link_probe: None,
             startup: None,
             focus: cx.focus_handle(),
             rail_focus: cx.focus_handle(),
@@ -801,6 +807,7 @@ impl HerdrApp {
             }
             Pending::PaneSearch { pane_id, query } => self.show_match(pane_id, query, result, cx),
             Pending::PromptJump { pane_id } => self.show_prompt(pane_id, result, cx),
+            Pending::LinkResolve(probe) => self.show_link(probe, result, cx),
             Pending::CommandOutput { pane_id } => self.show_command_output(pane_id, result, cx),
             Pending::WordStart { pane_id, point } => {
                 self.finish_word(pane_id, point, None, result, cx)

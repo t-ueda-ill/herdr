@@ -126,6 +126,36 @@ pub fn split_grab(split: &PaneSurfaceSplit, column: u16, row: u16) -> i32 {
     i32::from(split.pos) - i32::from(pointer)
 }
 
+/// The cells to underline for a link's regions, as (column, row, width)
+/// on the surface; regions outside the pane are dropped.
+pub fn link_segments(
+    regions: &[herdr::api::schema::PaneLinkRegion],
+    inner: herdr::protocol::SurfaceRect,
+) -> Vec<(u16, u16, u16)> {
+    regions
+        .iter()
+        .filter(|region| {
+            region.row < inner.height
+                && region.start_col <= region.end_col
+                && region.end_col < inner.width
+        })
+        .map(|region| {
+            (
+                inner.x + region.start_col,
+                inner.y + region.row,
+                region.end_col - region.start_col + 1,
+            )
+        })
+        .collect()
+}
+
+/// Whether a viewport cell of the pane is on the link.
+pub fn link_contains(regions: &[herdr::api::schema::PaneLinkRegion], col: u16, row: u16) -> bool {
+    regions
+        .iter()
+        .any(|region| region.row == row && (region.start_col..=region.end_col).contains(&col))
+}
+
 /// Where a prompt jump or a command output lookup starts: the selection's
 /// start when it is in the pane, so a second jump goes on from the first;
 /// else the start of row `fallback`.
@@ -151,6 +181,34 @@ mod tests {
         assert_eq!(motion_origin(Some(&selection), "p1", 99), (12, 3));
         assert_eq!(motion_origin(Some(&selection), "p2", 99), (99, 0));
         assert_eq!(motion_origin(None, "p1", 99), (99, 0));
+    }
+
+    #[test]
+    fn a_link_underlines_its_cells_inside_its_pane_and_holds_the_pointer_cells() {
+        use herdr::api::schema::PaneLinkRegion;
+        let regions = [
+            PaneLinkRegion {
+                row: 1,
+                start_col: 5,
+                end_col: 9,
+            },
+            PaneLinkRegion {
+                row: 2,
+                start_col: 0,
+                end_col: 3,
+            },
+        ];
+        let inner = rect(10, 4, 20, 5);
+        assert_eq!(link_segments(&regions, inner), [(15, 5, 5), (10, 6, 4)]);
+        assert!(link_contains(&regions, 7, 1));
+        assert!(!link_contains(&regions, 4, 1));
+        assert!(!link_contains(&regions, 0, 3));
+        let outside = [PaneLinkRegion {
+            row: 9,
+            start_col: 0,
+            end_col: 1,
+        }];
+        assert!(link_segments(&outside, inner).is_empty());
     }
 
     fn rect(x: u16, y: u16, width: u16, height: u16) -> SurfaceRect {

@@ -475,6 +475,46 @@ impl HerdrApp {
         cx.notify();
     }
 
+    /// Asks for the link under the pointer, one question at a time. Why
+    /// one: every pointer move would otherwise queue a request ahead of
+    /// the person's own, and only the latest cell matters.
+    pub(super) fn resolve_next_link(&mut self) {
+        if !self.link().advertises("pane.link.resolve")
+            || self
+                .link()
+                .pending
+                .values()
+                .any(|pending| matches!(pending, Pending::LinkResolve(_)))
+        {
+            return;
+        }
+        let Some(probe) = self.link_probe.take() else {
+            return;
+        };
+        if let Some(method) = requests::resolve_link(
+            &probe.pane_id,
+            probe.column,
+            probe.row,
+            probe.content_revision,
+            probe.offset_from_bottom,
+        ) {
+            self.request(method, Pending::LinkResolve(probe));
+        }
+    }
+
+    pub(super) fn show_link(
+        &mut self,
+        probe: crate::terminal::LinkProbe,
+        result: ResponseResult,
+        cx: &mut Context<Self>,
+    ) {
+        if let ResponseResult::PaneLinkResolved { regions } = result {
+            self.terminal
+                .update(cx, |terminal, cx| terminal.show_link(&probe, regions, cx));
+        }
+        self.resolve_next_link();
+    }
+
     pub(super) fn open_link(&mut self, pane_id: &str, col: u16, row: u16) {
         if let Some(method) = requests::activate_link(pane_id, col, row) {
             self.request(method, Pending::Ignore);
