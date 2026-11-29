@@ -2037,16 +2037,18 @@ fn graceful_shutdown_sends_server_shutdown_to_client() {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    let result = read_server_message(&mut stream);
-    match result {
-        Ok((variant, _payload)) => {
-            assert_eq!(
-                variant, SERVER_MESSAGE_SERVER_SHUTDOWN,
-                "expected ServerShutdown, got variant {variant}"
-            );
-        }
-        Err(e) => {
-            panic!("expected ServerShutdown message before connection close, got error: {e}");
+    // Why frames are skipped: a surface patch drawn just before the signal
+    // can still be in flight, and only the close must be preceded by
+    // ServerShutdown.
+    let mut skipped = Vec::new();
+    loop {
+        match read_server_message(&mut stream) {
+            Ok((SERVER_MESSAGE_SERVER_SHUTDOWN, _payload)) => break,
+            Ok((variant, _payload)) => skipped.push(variant),
+            Err(e) => panic!(
+                "expected ServerShutdown message before connection close, got error: {e} \
+                 after variants {skipped:?}"
+            ),
         }
     }
 
