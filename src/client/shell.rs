@@ -19,6 +19,7 @@ mod endpoint_sidebar;
 mod endpoints;
 pub(super) use endpoints::*;
 mod file_viewer;
+mod files_layer;
 mod investigation;
 use file_viewer::{ClientFileViewerOverlay, FileViewerButton, FileViewerRequest};
 mod assists;

@@ -80,6 +80,9 @@ impl ClientShellState {
         self.mode = ClientShellMode::Terminal;
         self.workbench.tabs.push(tab);
         self.show_files(self.workbench.tabs.len() - 1);
+        if let Some(focused) = self.workbench.follow_focus.take() {
+            self.workbench.files_focused = focused;
+        }
     }
     /// Shows tab `index` and brings the files region forward, in the
     /// placement of its workspace.
@@ -156,6 +159,37 @@ impl ClientShellState {
             Some(active) if active > index => self.workbench.active = Some(active - 1),
             _ => {}
         }
+    }
+    /// Keeps the sidebar's files layer on the focused space: after a move to
+    /// a space without its files shown, shows its tab or lists it once.
+    pub(super) fn follow_files_space(&mut self, outcome: &mut ClientShellInput) {
+        if !self.workbench.visible
+            || self.workbench.placement.dock != FilesDock::Sidebar
+            || self.investigation_active()
+        {
+            self.workbench.following = None;
+            return;
+        }
+        let Some(workspace) = self
+            .snapshot
+            .as_deref()
+            .and_then(|snapshot| snapshot.focused_workspace_id.clone())
+        else {
+            return;
+        };
+        let target = (self.active_endpoint_id.clone(), workspace.clone());
+        if self.workbench.following.as_ref() == Some(&target) {
+            return;
+        }
+        self.workbench.following = Some(target);
+        let keep_focus = self.workbench.files_focused;
+        if self.toggle_investigation(outcome) {
+            self.workbench.files_focused = keep_focus;
+            outcome.repaint = true;
+            return;
+        }
+        self.workbench.follow_focus = Some(keep_focus);
+        self.open_file_viewer_for(Some(workspace), outcome);
     }
     /// Steps open_files through hidden, shown with focus, and hidden again.
     /// A split region shown beside a focused terminal takes focus first

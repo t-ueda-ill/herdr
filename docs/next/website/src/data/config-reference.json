@@ -1175,6 +1175,22 @@
           "description": "Blank terminal rows between expanded Agent sidebar entries. Set to 1 to restore the previous spacing."
         },
         {
+          "key": "ui.sidebar.agents.layout",
+          "type": "string",
+          "default": "\"nested\"",
+          "description": "Where the expanded sidebar lists agents: \"nested\" under the space each runs in, or \"panel\" in a separate list below the spaces. An active agent view always uses the panel.",
+          "values": [
+            "nested",
+            "panel"
+          ]
+        },
+        {
+          "key": "ui.sidebar.agents.nested_rows",
+          "type": "list of token rows",
+          "default": "[[\"state_icon\", \"agent\", \"tab\"]]",
+          "description": "Rows of an agent listed under its space, in the same token format as ui.sidebar.agents.rows. rows_by_agent overrides it for matching agents."
+        },
+        {
           "key": "ui.sidebar.agents.rows",
           "type": "list of token rows",
           "default": "[[\"state_icon\", \"machine\", \"workspace\", \"tab\"], [\"agent\"]]",

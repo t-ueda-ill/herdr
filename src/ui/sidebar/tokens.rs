@@ -62,6 +62,8 @@ pub(crate) struct AgentTokenContext<'a> {
     pub(crate) terminal_title_stripped: Option<&'a str>,
     pub(crate) canonical_agent: Option<crate::detect::Agent>,
     pub(crate) tokens: &'a std::collections::HashMap<String, String>,
+    /// The row sits under its space rather than in the agents panel.
+    pub(crate) nested: bool,
 }
 
 pub(crate) fn agent_rows(
@@ -70,7 +72,7 @@ pub(crate) fn agent_rows(
     state_text: &str,
 ) -> Vec<Vec<ResolvedToken>> {
     config
-        .rows_for_agent(context.canonical_agent)
+        .rows_for_agent(context.canonical_agent, context.nested)
         .iter()
         .filter_map(|row| {
             let resolved = row
@@ -227,6 +229,7 @@ mod tests {
             terminal_title_stripped: entry.terminal_title_stripped.as_deref(),
             canonical_agent: entry.canonical_agent,
             tokens: &entry.tokens,
+            nested: false,
         }
     }
 

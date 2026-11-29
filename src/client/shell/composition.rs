@@ -54,6 +54,7 @@ impl ClientShellState {
                 && self.endpoint_status(&self.active_endpoint_id)
                     == Some(ClientEndpointStatus::Online)
         });
+        let files_in_sidebar = self.files_in_sidebar(&layout);
         let mut render_state = render::ShellRenderState {
             machine_diagnostics: &self.machine_diagnostics,
             endpoints: &self.endpoints,
@@ -75,10 +76,23 @@ impl ClientShellState {
                 .filter(|_| valid_navigation_target)
                 .or_else(|| pending_workspace_highlight.map(|pending| &pending.target)),
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
+            reveal_agent_space: &mut self.reveal_agent_space,
+            files_layer: false,
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
         };
-        if let Some(snapshot) = local_snapshot {
+        let files_layer_snapshot = self.snapshot.as_deref().filter(|_| files_in_sidebar);
+        if let Some(snapshot) = files_layer_snapshot {
+            super::files_layer::render_files_layer_chrome(
+                &mut buffer,
+                sidebar,
+                snapshot,
+                &self.endpoints,
+                &self.active_endpoint_id,
+                &self.config,
+                &mut self.hits,
+            );
+        } else if let Some(snapshot) = local_snapshot {
             render::render_sidebar(
                 &mut buffer,
                 sidebar,
@@ -201,6 +215,7 @@ impl ClientShellState {
             return None;
         }
         let layout = self.layout(cols, rows);
+        let files_layer = self.files_in_sidebar(&layout);
         if self.last_tab_bar_width != Some(layout.tab_bar.width) {
             self.last_tab_bar_width = Some(layout.tab_bar.width);
             self.reveal_focused_tab = true;
@@ -246,6 +261,8 @@ impl ClientShellState {
                     .filter(|_| valid_navigation_target)
                     .or_else(|| pending_workspace_highlight.map(|pending| &pending.target)),
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
+                reveal_agent_space: &mut self.reveal_agent_space,
+                files_layer,
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
             },

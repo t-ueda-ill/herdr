@@ -88,12 +88,43 @@ pub(super) fn render_expanded(
 }
 
 impl ClientShellState {
+    /// Whether the expanded sidebar draws agents under their spaces now.
+    pub(super) fn nests_agents(&self) -> bool {
+        self.config.agents.layout == crate::config::AgentsSidebarLayout::Nested
+            && self
+                .snapshot
+                .as_deref()
+                .is_none_or(|snapshot| snapshot.agent_view_label.is_none())
+    }
+
     pub(super) fn reveal_endpoint_agent(
         &mut self,
         endpoint_id: &ClientEndpointId,
         pane_id: &str,
         body_height: u16,
     ) {
+        if self.nests_agents() {
+            // Nested rows scroll with their space, so reveal the agent there.
+            self.reveal_agent_space = self
+                .endpoints
+                .iter()
+                .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
+                .and_then(|endpoint| endpoint.snapshot.as_deref())
+                .and_then(|snapshot| {
+                    snapshot
+                        .agents
+                        .iter()
+                        .find(|agent| agent.pane_id == pane_id)
+                })
+                .map(|agent| {
+                    (
+                        endpoint_id.clone(),
+                        agent.workspace_id.clone(),
+                        Some(pane_id.to_owned()),
+                    )
+                });
+            return;
+        }
         if body_height == 0 {
             return;
         }
@@ -147,6 +178,7 @@ fn agent_rows(
                             &agent.pane_id,
                             config,
                             Some(&endpoint.label),
+                            false,
                         )
                     })
                     .map(|agent| ((endpoint.endpoint_id.clone(), agent.pane_id.clone()), agent))

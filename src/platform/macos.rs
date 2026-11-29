@@ -763,6 +763,12 @@ pub fn show_desktop_notification(title: &str, body: Option<&str>) -> std::io::Re
     show_desktop_notification_with_command(title, body, |program| Command::new(program))
 }
 
+/// A notification for another client, such as a desktop window; the same as
+/// the TUI's here.
+pub fn show_client_desktop_notification(title: &str, body: Option<&str>) -> std::io::Result<bool> {
+    show_desktop_notification(title, body)
+}
+
 fn show_desktop_notification_with_command(
     title: &str,
     body: Option<&str>,

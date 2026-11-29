@@ -262,6 +262,54 @@ fn create_window() -> io::Result<HWND> {
     Ok(window)
 }
 
+/// Shows a toast for another client, such as a desktop window, without the
+/// click handler: that needs the bundled ConPTY host and an activation
+/// protocol pointing back at this executable, which such a client lacks.
+/// Only the app identity is registered, since Windows drops toasts from an
+/// unregistered one.
+pub(crate) fn show_client_desktop_notification(
+    title: &str,
+    body: Option<&str>,
+) -> io::Result<bool> {
+    let (title, body) = (title.to_owned(), body.map(str::to_owned));
+    let (done, result) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("herdr-client-notification".into())
+        .spawn(move || {
+            let shown = (|| {
+                let _apartment = ComApartment::new()?;
+                RegistryKey::create(&format!(r"Software\Classes\AppUserModelId\{APP_ID}"))?
+                    .set("DisplayName", "Herdr")?;
+                let notifier = winrt(ToastNotificationManager::CreateToastNotifierWithId(
+                    &HSTRING::from(APP_ID),
+                ))?;
+                let xml = plain_notification_xml(&title, body.as_deref())?;
+                let notification = winrt(ToastNotification::CreateToastNotification(&xml))?;
+                winrt(notifier.Show(&notification))?;
+                Ok(true)
+            })();
+            let _ = done.send(shown);
+        })?;
+    result
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(io::Error::other)?
+}
+
+fn plain_notification_xml(title: &str, body: Option<&str>) -> io::Result<XmlDocument> {
+    let xml = winrt(XmlDocument::new())?;
+    winrt(xml.LoadXml(&HSTRING::from(
+        r#"<toast><visual><binding template="ToastGeneric"/></visual><audio silent="true"/></toast>"#,
+    )))?;
+    let binding = winrt(winrt(xml.GetElementsByTagName(&HSTRING::from("binding")))?.Item(0))?;
+    for text in std::iter::once(title).chain(body) {
+        let element = winrt(xml.CreateElement(&HSTRING::from("text")))?;
+        let node = winrt(xml.CreateTextNode(&HSTRING::from(text)))?;
+        winrt(element.AppendChild(&node))?;
+        winrt(binding.AppendChild(&element))?;
+    }
+    Ok(xml)
+}
+
 fn notification_xml(title: &str, body: Option<&str>, uri: &str) -> io::Result<XmlDocument> {
     let xml = winrt(XmlDocument::new())?;
     winrt(xml.LoadXml(&HSTRING::from(r#"<toast activationType="protocol"><visual><binding template="ToastGeneric"/></visual><audio silent="true"/></toast>"#)))?;

@@ -245,6 +245,19 @@ pub(crate) fn run_script_with(
     args: &[&str],
     deadline: Instant,
 ) -> Result<Vec<u8>, ExecError> {
+    run_script_with_input(programs, env, script, args, None, deadline)
+}
+
+/// `run_script_with` feeding `input` to the script's stdin, which `docker
+/// exec -i` and ssh both pass through.
+pub(crate) fn run_script_with_input(
+    programs: &Programs<'_>,
+    env: &PaneEnvironment,
+    script: &str,
+    args: &[&str],
+    input: Option<Vec<u8>>,
+    deadline: Instant,
+) -> Result<Vec<u8>, ExecError> {
     let (program, argv) = command_argv(&env.prepared_for_spawn(), script, args)?;
     let over_ssh = program == "ssh";
     let path = if over_ssh {
@@ -252,7 +265,7 @@ pub(crate) fn run_script_with(
     } else {
         programs.docker
     };
-    let output = run_with_deadline_raw(path, &argv, None, deadline).map_err(|err| match err {
+    let output = run_with_deadline_raw(path, &argv, input, deadline).map_err(|err| match err {
         RunError::NotFound if over_ssh => ExecError::SshNotFound,
         RunError::NotFound => ExecError::DockerNotFound,
         RunError::Timeout => {
@@ -337,6 +350,22 @@ pub(crate) struct EnvironmentRunner<'a> {
 impl super::ops::ScriptRunner for EnvironmentRunner<'_> {
     fn run(&self, script: &str, args: &[&str]) -> Result<Vec<u8>, ExecError> {
         run_script_with(&self.programs, self.env, script, args, self.deadline)
+    }
+
+    fn run_with_input(
+        &self,
+        script: &str,
+        args: &[&str],
+        input: Vec<u8>,
+    ) -> Result<Vec<u8>, ExecError> {
+        run_script_with_input(
+            &self.programs,
+            self.env,
+            script,
+            args,
+            Some(input),
+            self.deadline,
+        )
     }
 
     fn seconds_left(&self) -> Option<u64> {

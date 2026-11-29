@@ -59,6 +59,12 @@ pub(crate) struct ClientShellConfig {
     pub(super) startup_onboarding: bool,
 }
 
+/// Rows above the files in the sidebar: the layer switch and the space row.
+pub(super) const SIDEBAR_FILES_TOP: u16 = 2;
+/// Smallest files region the sidebar dock uses; narrower falls back left.
+const SIDEBAR_FILES_MIN_COLS: u16 = 16;
+const SIDEBAR_FILES_MIN_ROWS: u16 = 6;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ClientShellLayout {
     pub sidebar: Rect,
@@ -117,6 +123,12 @@ pub(super) struct ShellHitMap {
     pub(super) files_divider: Rect,
     pub(super) sidebar_section_divider: Rect,
     pub(super) sidebar_toggle: Rect,
+    /// The `spaces` switch of the files layer's header.
+    pub(super) sidebar_spaces_layer: Rect,
+    /// The `files` switch of the space list's header.
+    pub(super) sidebar_files_layer: Rect,
+    /// The files layer's row naming the space the files belong to.
+    pub(super) files_space_row: Rect,
     pub(super) new_workspace: Rect,
     pub(super) new_tab: Rect,
     pub(super) tab_scroll_left: Rect,
@@ -1396,6 +1408,9 @@ pub(crate) struct ClientShellState {
     pub(super) navigate_workspace_id: Option<WorkspaceNavigationTarget>,
     pub(super) pending_workspace_highlight: Option<PendingWorkspaceHighlight>,
     pub(super) reveal_navigation_workspace: bool,
+    /// The space whose nested agent rows the next frame scrolls into view.
+    /// A space to scroll into view, and the agent under it when known.
+    pub(super) reveal_agent_space: Option<(ClientEndpointId, String, Option<String>)>,
     pub(super) overlay: Option<ClientShellOverlay>,
     pub(super) previous_pane_id: Option<String>,
     pub(super) pane_mouse_gesture: Option<ClientPaneMouseGesture>,
@@ -1594,6 +1609,7 @@ impl ClientShellState {
             navigate_workspace_id: None,
             pending_workspace_highlight: None,
             reveal_navigation_workspace: false,
+            reveal_agent_space: None,
             overlay,
             previous_pane_id: None,
             pane_mouse_gesture: None,
@@ -1746,14 +1762,13 @@ impl ClientShellState {
         {
             return;
         }
-        let target = self.snapshot.as_deref().and_then(|snapshot| {
-            self.navigation_workspace_entries(snapshot)
-                .iter()
-                .position(|entry| snapshot.workspaces[entry.index].workspace_id == workspace_id)
-        });
-        if let Some(target) = target {
-            self.workspace_scroll = target.min(self.hits.workspace_max_scroll);
-        }
+        // Why left to the next render: the scroll counts rows a tall space
+        // splits into, which only the render lays out.
+        self.reveal_agent_space = Some((
+            self.active_endpoint_id.clone(),
+            workspace_id.to_owned(),
+            None,
+        ));
     }
 
     /// The layout with the pane surface whole, before any files region.
@@ -1800,6 +1815,17 @@ impl ClientShellState {
             && layout.mobile_header.is_empty()
             && self.investigation_active()
         {
+            // Why the whole surface for content search from the sidebar: the
+            // query, filters and match lines do not fit the sidebar's width.
+            // Why not the split instead: it would resize the panes the
+            // sidebar dock exists to leave alone, for a short-lived view.
+            if let Some(region) = self.sidebar_files_region(&layout) {
+                if self.investigation().is_some_and(|tab| tab.content_search) {
+                    return layout;
+                }
+                layout.files_region = Some(region);
+                return layout;
+            }
             if let Some(carve) = self.workbench.placement.carve(layout.pane_surface) {
                 layout.pane_surface = carve.terminal;
                 layout.files_region = Some(carve.files);
@@ -1807,6 +1833,32 @@ impl ClientShellState {
             }
         }
         layout
+    }
+
+    /// The files region inside the expanded sidebar for the sidebar dock:
+    /// below the layer switch and the current space row, above the collapse
+    /// toggle, short of the sidebar's divider column. `None` while the
+    /// sidebar is collapsed or too small, where the dock falls back to the
+    /// left of the panes.
+    fn sidebar_files_region(&self, layout: &ClientShellLayout) -> Option<Rect> {
+        if self.workbench.placement.dock != investigation::FilesDock::Sidebar
+            || self.sidebar_collapsed
+        {
+            return None;
+        }
+        let sidebar = layout.sidebar;
+        let width = sidebar.width.saturating_sub(1);
+        let height = sidebar.height.saturating_sub(SIDEBAR_FILES_TOP + 1);
+        (width >= SIDEBAR_FILES_MIN_COLS && height >= SIDEBAR_FILES_MIN_ROWS)
+            .then(|| Rect::new(sidebar.x, sidebar.y + SIDEBAR_FILES_TOP, width, height))
+    }
+
+    /// Whether `layout` draws the files in the sidebar, in place of the
+    /// space list.
+    pub(super) fn files_in_sidebar(&self, layout: &ClientShellLayout) -> bool {
+        layout.files_region.is_some_and(|region| {
+            region.x >= layout.sidebar.x && region.right() <= layout.sidebar.right()
+        }) && layout.sidebar.width > 0
     }
 
     /// The workbench covers the whole pane surface: chosen, or fallen back to

@@ -812,6 +812,8 @@ pub(super) struct RemoteSsh {
 
 impl RemoteSsh {
     fn new(target: String, manage_ssh_config: bool, session_name: String) -> Self {
+        // A WSL distribution takes no ssh options.
+        let manage_ssh_config = manage_ssh_config && super::wsl_distro(&target).is_none();
         let managed_config = if manage_ssh_config {
             write_managed_ssh_config(&target)
                 .inspect_err(|err| {
@@ -996,13 +998,22 @@ impl RemoteSsh {
         )
     }
 
+    /// The command a remote command line is appended to: ssh to the target,
+    /// or a login shell in the target WSL distribution.
     fn command(&self) -> Command {
+        if let Some(distro) = super::wsl_distro(&self.target) {
+            return super::wsl::wsl_shell_command(distro);
+        }
         let mut command = self.base_command();
         if self.noninteractive {
             apply_noninteractive_ssh_options(&mut command);
         }
         command.arg("-T").arg(&self.target);
         command
+    }
+
+    fn is_wsl(&self) -> bool {
+        super::wsl_distro(&self.target).is_some()
     }
 
     fn base_command(&self) -> Command {
@@ -1051,9 +1062,11 @@ impl RemoteSsh {
             return Err(super::process::cancelled());
         }
         let mut command = self.command();
-        command
+        if !self.is_wsl() {
             // Windows OpenSSH can still read the console with stdin redirected to NUL.
-            .arg("-n")
+            command.arg("-n");
+        }
+        command
             .arg(remote_command)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -3250,15 +3263,8 @@ fn bridge_connection(
     noninteractive: bool,
     bridge_stop: &Arc<AtomicBool>,
 ) -> io::Result<()> {
-    let mut command = Command::new("ssh");
-    apply_managed_ssh_options(&mut command, ssh_options);
-    if noninteractive {
-        apply_noninteractive_ssh_options(&mut command);
-    }
+    let mut command = bridge_command(target, remote_command, ssh_options, noninteractive);
     command
-        .arg("-T")
-        .arg(target)
-        .arg(remote_command)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(if noninteractive {
@@ -3268,6 +3274,30 @@ fn bridge_connection(
         });
 
     bridge_child(stream, command, bridge_stop)
+}
+
+/// The process whose stdio carries the bridge: ssh to the target, or a login
+/// shell in the target WSL distribution.
+fn bridge_command(
+    target: &str,
+    remote_command: &str,
+    ssh_options: Option<&ManagedSshOptions>,
+    noninteractive: bool,
+) -> Command {
+    let mut command = match super::wsl_distro(target) {
+        Some(distro) => super::wsl::wsl_shell_command(distro),
+        None => {
+            let mut command = Command::new("ssh");
+            apply_managed_ssh_options(&mut command, ssh_options);
+            if noninteractive {
+                apply_noninteractive_ssh_options(&mut command);
+            }
+            command.arg("-T").arg(target);
+            command
+        }
+    };
+    command.arg(remote_command);
+    command
 }
 
 fn bridge_child(
@@ -5999,6 +6029,51 @@ function Get-Process {
     fn socket_path_byte_len(path: &Path) -> usize {
         use std::os::unix::ffi::OsStrExt;
         path.as_os_str().as_bytes().len()
+    }
+
+    #[test]
+    fn wsl_targets_run_remote_commands_through_wsl_without_ssh_options() {
+        let remote = RemoteSsh::new("wsl:Ubuntu".into(), true, "default".into());
+        assert!(
+            remote.options().is_none(),
+            "a WSL target writes no ssh config"
+        );
+        let command = remote.command();
+        assert_eq!(command.get_program(), "wsl.exe");
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(args, ["--distribution", "Ubuntu", "--exec", "sh", "-lc"]);
+    }
+
+    #[test]
+    fn the_bridge_to_a_wsl_target_runs_the_bridge_command_in_its_login_shell() {
+        let command = bridge_command("wsl:", "herdr remote-client-bridge", None, true);
+        assert_eq!(command.get_program(), "wsl.exe");
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(args, ["--exec", "sh", "-lc", "herdr remote-client-bridge"]);
+    }
+
+    #[test]
+    fn the_bridge_to_an_ssh_target_still_uses_ssh() {
+        let command = bridge_command("devbox", "herdr remote-client-bridge", None, false);
+        assert_eq!(command.get_program(), "ssh");
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert!(
+            args.ends_with(&[
+                "-T".into(),
+                "devbox".into(),
+                "herdr remote-client-bridge".into()
+            ]),
+            "{args:?}"
+        );
     }
 
     #[cfg(unix)]

@@ -152,3 +152,31 @@ pub struct FileStat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_target: Option<String>,
 }
+
+/// `files.git_status`: the Git state of the files below a directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FilesGitStatusParams {
+    /// Directory inside a Git work tree; the status covers the paths below it.
+    pub root: String,
+}
+
+/// One changed path of `files.git_status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GitFileStatus {
+    /// Absolute path.
+    pub path: String,
+    /// The two-letter `git status --porcelain` code: index state, then work tree state.
+    pub code: String,
+}
+
+/// `file.diff`: how a file differs from the commit it was checked out from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FileDiffParams {
+    pub path: String,
+}
+
+/// `file.read_bytes`: a file's bytes, for files that are not text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FileReadBytesParams {
+    pub path: String,
+}

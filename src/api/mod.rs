@@ -1,5 +1,7 @@
 pub mod client;
 mod event_hub;
+/// Replacement text for content search matches.
+pub mod replace;
 pub mod schema;
 mod server;
 mod status;

@@ -63,7 +63,7 @@ def is_version_bump_only(changes: dict[str, tuple[str | None, str | None]]) -> b
 
 def git(*args: str) -> str:
     return subprocess.run(
-        ["git", *args], check=True, capture_output=True, text=True
+        ["git", *args], check=True, capture_output=True, text=True, encoding="utf-8"
     ).stdout
 
 

@@ -1,0 +1,132 @@
+//! The window's own preferences, kept apart from the server's
+//! configuration: they belong to this desktop, not to the machines.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    Dark,
+    Light,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Corner {
+    #[default]
+    TopRight,
+    BottomRight,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: Theme,
+    /// Where notifications show.
+    pub toast_corner: Corner,
+    /// Whether a bell tints the terminal.
+    pub bell_tint: bool,
+    /// Whether a bell or notification asks for attention when the window
+    /// is behind others.
+    pub attention: bool,
+    /// Whether a notification also goes to the desktop's own list while
+    /// the window is behind others.
+    pub desktop_notifications: bool,
+    /// Whether the first-run card has been closed.
+    pub onboarded: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::Dark,
+            toast_corner: Corner::TopRight,
+            bell_tint: true,
+            attention: true,
+            desktop_notifications: true,
+            onboarded: false,
+        }
+    }
+}
+
+impl Settings {
+    /// Whether a notification also goes to the desktop's own list.
+    pub fn sends_to_desktop(&self, window_active: bool) -> bool {
+        self.desktop_notifications && !window_active
+    }
+}
+
+/// Where the preferences live: the platform's per-user configuration
+/// folder. Why not herdr's own: these are the window's, and a Windows
+/// window has no herdr configuration of its own.
+pub fn path() -> Option<std::path::PathBuf> {
+    let base = if cfg!(windows) {
+        std::env::var_os("APPDATA").map(std::path::PathBuf::from)
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME").map(|home| std::path::Path::new(&home).join(".config"))
+            })
+    }?;
+    Some(base.join("herdr-gpui").join("settings.json"))
+}
+
+/// The saved preferences, or the defaults when there are none or they do
+/// not read.
+pub fn load_from(path: &std::path::Path) -> Settings {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_to(path: &std::path::Path, settings: &Settings) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let text = serde_json::to_string_pretty(settings).map_err(std::io::Error::other)?;
+    std::fs::write(path, text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preferences_round_trip_and_missing_ones_take_defaults() {
+        let dir = std::env::temp_dir().join(format!("herdr-gpui-settings-{}", std::process::id()));
+        let file = dir.join("settings.json");
+        assert_eq!(load_from(&file), Settings::default());
+        let changed = Settings {
+            theme: Theme::Light,
+            toast_corner: Corner::BottomRight,
+            bell_tint: false,
+            attention: false,
+            desktop_notifications: false,
+            onboarded: true,
+        };
+        save_to(&file, &changed).unwrap();
+        assert_eq!(load_from(&file), changed);
+        std::fs::write(&file, r#"{"theme":"light"}"#).unwrap();
+        let partial = load_from(&file);
+        assert_eq!(partial.theme, Theme::Light);
+        assert!(partial.bell_tint, "a missing field takes its default");
+        std::fs::write(&file, "not json").unwrap();
+        assert_eq!(load_from(&file), Settings::default());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_notification_reaches_the_desktop_only_while_the_window_is_behind() {
+        let on = Settings::default();
+        assert!(on.sends_to_desktop(false));
+        assert!(!on.sends_to_desktop(true));
+        let off = Settings {
+            desktop_notifications: false,
+            ..Settings::default()
+        };
+        assert!(!off.sends_to_desktop(false));
+    }
+}

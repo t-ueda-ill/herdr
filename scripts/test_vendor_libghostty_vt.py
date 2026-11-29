@@ -123,6 +123,7 @@ class VendorLibghosttyVtTests(unittest.TestCase):
                 ["git", "apply", "--check", "--reverse", str(patch.relative_to(project_root))],
                 cwd=project_root,
                 text=True,
+                encoding="utf-8",
                 capture_output=True,
             )
             self.assertEqual(

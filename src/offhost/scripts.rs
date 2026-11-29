@@ -236,6 +236,58 @@ head -c {cap} "$1"
     )
 }
 
+/// `$1` file, `$2` the revision the new text, read from stdin, replaces.
+///
+/// Tokens: `enoent`, `notfile` or `eacces`; `conflict rev` when the file no
+/// longer has `$2`; else `ok rev` with the revision after the write.
+/// `$3` is the text's length in bytes; `short` when fewer arrived, and the
+/// file is left as it was.
+/// Why written in place: an editor's save keeps the file's mode, owner and
+/// links, which a rename over the file would drop. Why staged first: writing
+/// straight from the connection empties the file at once, so a connection
+/// cut mid-save would leave it empty or cut. Why the revision is checked
+/// again after staging: the file may change while a slow connection
+/// delivers the text. Why `set -C` without `mktemp`: the fallback name is
+/// guessable, and a link planted there must not be written through. Why every early exit reads
+/// stdin: a writer refused before reading would see a broken pipe and report
+/// the refusal as a transport failure.
+pub(crate) fn write_script() -> String {
+    r#"
+printf 'HERDR-OFFHOST-1\0'
+if [ ! -e "$1" ]; then cat > /dev/null; printf 'enoent\0'; exit 0; fi
+if [ ! -f "$1" ]; then cat > /dev/null; printf 'notfile\0'; exit 0; fi
+if [ ! -w "$1" ]; then cat > /dev/null; printf 'eacces\0'; exit 0; fi
+set -- "$1" "$2" "$3" $(cksum < "$1")
+if [ "$2" != "cksum:$4:$5" ]; then
+  cat > /dev/null
+  printf 'conflict\0cksum:%s:%s\0' "$4" "$5"
+  exit 0
+fi
+staged=$(mktemp "${TMPDIR:-/tmp}/herdr-write.XXXXXX" 2>/dev/null) || {
+  staged="${TMPDIR:-/tmp}/herdr-write.$$"
+  (set -C; umask 077; : > "$staged") 2>/dev/null ||
+    { cat > /dev/null; printf 'eacces\0'; exit 0; }
+}
+cat > "$staged" || { rm -f "$staged"; cat > /dev/null; printf 'eacces\0'; exit 0; }
+if [ "$(wc -c < "$staged" | tr -d ' ')" != "$3" ]; then
+  rm -f "$staged"
+  printf 'short\0'
+  exit 0
+fi
+set -- "$1" "$2" "$3" $(cksum < "$1")
+if [ "$2" != "cksum:$4:$5" ]; then
+  rm -f "$staged"
+  printf 'conflict\0cksum:%s:%s\0' "$4" "$5"
+  exit 0
+fi
+cat "$staged" > "$1" || { rm -f "$staged"; printf 'eacces\0'; exit 0; }
+rm -f "$staged"
+set -- "$1" $(cksum < "$1")
+printf 'ok\0cksum:%s:%s\0' "$2" "$3"
+"#
+    .to_owned()
+}
+
 /// `$1` file, `$2` byte cap. The same tokens as `read_script`, except that a
 /// large file is not refused: only its first `$2` bytes follow `content -`.
 pub(crate) fn read_prefix_script() -> String {

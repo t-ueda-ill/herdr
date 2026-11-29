@@ -100,7 +100,7 @@ herdr pane read w1:p2 --source recent --lines 50
 | Worktree | `worktree.list`、`worktree.create`、`worktree.open`、`worktree.remove` |
 | コンテナ | `container.open`, `container.list`, `ssh.container.open`, `ssh.container.list` |
 | SSH ホスト | `ssh.open`, `ssh.hosts` |
-| ファイル | `directory.list`、`directory.index`、`files.stat`、`pane.open_editor`、`pane.open_file`、`pane.directory.list`、`pane.directory.index`、`pane.directory.open_editor`、`pane.directory.open_file`、`pane.file.read`、`pane.file.stat`、`pane.upload.begin`、`pane.upload.write`、`pane.upload.finish`、`pane.upload.cancel`、`pane.download.begin`、`pane.download.read`、`pane.download.cancel`、`preview.start`、`preview.list`、`preview.stop` |
+| ファイル | `directory.list`、`directory.index`、`files.stat`、`files.git_status`、`file.diff`、`file.read_bytes`、`pane.open_editor`、`pane.open_file`、`pane.directory.list`、`pane.directory.index`、`pane.directory.open_editor`、`pane.directory.open_file`、`pane.file.read`、`pane.file.stat`、`pane.file.write`、`pane.upload.begin`、`pane.upload.write`、`pane.upload.finish`、`pane.upload.cancel`、`pane.download.begin`、`pane.download.read`、`pane.download.cancel`、`preview.start`、`preview.list`、`preview.stop` |
 | タブ | `tab.create`、`tab.create_inherit`、`tab.list`、`tab.get`、`tab.focus`、`tab.rename`、`tab.move`、`tab.close` |
 | ペイン | `pane.split`、`pane.split_inherit`、`pane.swap`、`pane.move`、`pane.zoom`、`pane.layout`、`pane.process_info`、`pane.neighbor`、`pane.edges`、`pane.focus_direction`、`pane.resize`、`pane.list`、`pane.current`、`pane.get`、`pane.rename`、`pane.send_text`、`pane.send_keys`、`pane.send_input`、`pane.read`、`pane.report_agent`、`pane.report_agent_session`、`pane.report_metadata`、`pane.clear_agent_authority`、`pane.release_agent`、`pane.declare_agent`、`pane.close`、`pane.reconnect`、`pane.wait_for_output` |
 | ポップアップ | `popup.close` |
@@ -486,6 +486,14 @@ worktree コマンドはライフサイクルイベントも発行します。`w
 { "id": "req_3", "method": "pane.open_file", "params": { "path": "/home/me/app/src/main.rs", "line": 42, "mode": "pager" } }
 ```
 
+`files.git_status` は、Git の作業ツリーの中にある絶対パス `root` を受け取り、作業ツリーの `top` と、`root` 以下で変更のあるパスの一覧 `entries` を持つ `files_git_status` を返します。各要素は絶対パス `path` と、`git status --porcelain` の 2 文字の `code`（先がインデックス、後が作業ツリー。`" M"` は作業ツリーでの変更、`"A "` は追加、`"??"` は未追跡）を持ちます。名前を変えたパスは新しい名前で出します。作業ツリーの外では `file_error` を返します。
+
+`file.diff` は、ファイルの絶対パス `path` を受け取り、`HEAD` との unified diff を `diff` に入れた `file_diff` を返します。Git が追跡していないファイルは、全体を追加として出します。1 MiB を超える diff は切り詰め、`truncated` を true にします。
+
+`file.read_bytes` は、絶対パス `path` を受け取り、ファイルの `size` と、base64 でエンコードしたバイト列 `data` を持つ `file_bytes` を返します。`file.read` がテキストでないとして拒むファイル向けです。8 MiB を超えるファイルには `too_large` を返します。
+
+この 3 つはサーバー自身のファイルシステムを読み、ファイルビューアと同じ条件で提示されます。
+
 `files.stat` は必須の絶対パス `path` を受け取り、一覧には含まれない情報をそのパス 1 件について返します。結果の type は `file_stat` で、`stat` オブジェクトを持ちます。
 
 ```json
@@ -505,6 +513,8 @@ worktree コマンドはライフサイクルイベントも発行します。`w
 `pane.directory.list`、`pane.directory.index`、`pane.file.read`、`pane.file.stat`、`pane.directory.open_editor`、`pane.directory.open_file` は、ペインのシェルが SSH 越しやコンテナ内（SSH 先のコンテナを含む）で動いているときに、そのシェルから見えるファイルシステムに対して同じ操作を行います。上のメソッドは「このホストのファイルシステム」を意味し、形状も固定されているため、別のメソッドとして用意しています。`pane_id` は必須で、生きている off-host のペインを指さなければなりません。ホストのペインには `invalid_params` を返します。`path` はペインの環境内の POSIX 絶対パスで、`..` は含められません。サーバーはそこで固定の POSIX `sh` スクリプト（BusyBox で足ります）を、対話なしの接続（`BatchMode`）で実行します。`ssh_unavailable` はプロンプトなしでホストに接続できないこと、`container_unavailable` と `container_not_found` は docker がコンテナを扱えないこと、`offhost_shell_unavailable` はその環境に `sh` がないことを表します。
 
 どの結果にも `location`（`{ "kind": "ssh" | "container", "ssh_host"?, "container"? }`）が付きます。`ssh_host` はエイリアス、`container` は正規名です。`pane.directory.list` は `directory_list` から `pane_id` を除いた形の `pane_directory_list` を返します。`root` は、`path` を指定したときもペインの作業ディレクトリです（シェルが OSC 7 で報告した cwd、なければコンテナの作業ディレクトリ、なければ SSH のログインディレクトリ、なければ `/`）。`size` と `mtime` は引き続き省略し、`.git` は返さず、git がリポジトリを拒否したときの `git_error` は `untrusted repository` です。`pane.directory.index` は `pane_directory_index` を返し、`repo_root` 以下の追跡中・未追跡のファイルを並べます。`repo_root` は常にあり、git がなければ検索したディレクトリです（最大 50,000 件、無視されるファイルも含みます）。`pane.file.read` は `file.read` と同じ `document` を持つ `pane_file_document` を返します。`revision` は `cksum` のダイジェストで、ファイルのものと同じ `revision` を渡すと内容なしの `unchanged` を返します。`poll: true` はバックグラウンドの更新を表し、通常の期限（ローカルのコンテナは 5 秒、SSH 経由は 20 秒）の代わりに 5 秒の期限になります。`pane.directory.open_editor` は、`pane.open_editor` と同様に、ペインと同じシェルとログインモードでエディタをズームしたオーバーレイとして起動し、エディタペインの `pane_info` を返します。対象はアクティブなワークスペースのフォーカス中のペインでなければなりません。
+
+`pane.file.write` は、`pane_id`、`path`、置き換える本文を `pane.file.read` で読んだときの `revision`、新しい `text` を受け取ります。ファイルをその場で書き換えるので、権限と所有者は変わりません。結果は `location`、`path`、書き込み後の `revision` を持つ `pane_file_written` です。ファイルの revision が `revision` と一致しないときは何も書かずに `conflict` を返すので、その間に入った編集を上書きしません。ファイルは作成しません。`path` が存在しなければ `not_found`、ディレクトリなら `file_error`、シェルが書き込めなければ `permission_denied` を返します。
 
 `pane.file.stat` は、`location` と、`files.stat` と同じ `stat` を持つ `pane_file_stat` を返します。値は `ls -ldn` で読み取り、`children` は並べ替えない `ls` の出力を上限で打ち切って数えます。`owner` は常に数値の uid で、`mtime` はその環境に `stat` コマンドがあるときだけ付きます。読み取れないディレクトリでは `children` を省略します。`path` が存在しなければ `not_found`、検索権限のないフォルダの中にあれば `permission_denied` を返します。そのようなパスでも `pane.directory.open_file` はプログラムを起動し、エラーはプログラム自身が表示します。`pane.directory.open_file` は off-host のペイン向けの `pane.open_file` です。`pane_id`、`path` と、省略可能な `line`、`mode` を受け取り、ログイン環境の `EDITOR` と `PAGER` を使い、`pane_info` を返します。この 2 つは Unix のサーバーだけが提示します。`pane.directory.open_file` が提示されていないとき、クライアントは `pane.directory.open_editor` にフォールバックします。
 

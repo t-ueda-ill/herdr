@@ -146,6 +146,14 @@ Container shells need a Unix host; on Windows they return `platform_unsupported`
 
 SSH panes need OpenSSH ControlMaster, which Windows OpenSSH does not provide; on Windows they return `platform_unsupported`.
 
+To use container and SSH panes from Windows, run the Herdr server in a WSL distribution and attach to it from Windows Terminal:
+
+```powershell
+herdr --remote wsl:Ubuntu
+```
+
+`wsl:` names the default distribution. Setup and the bridge run through `wsl.exe` in the distribution's login shell, so no SSH server is needed and Herdr's SSH options do not apply. The distribution must have a Linux `herdr` on its login `PATH` or in `~/.local/bin`; interactive attach offers to install one, as for an SSH host.
+
 From Windows Terminal, use the same remote command as Linux and macOS:
 
 ```powershell

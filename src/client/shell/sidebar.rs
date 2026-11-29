@@ -211,10 +211,22 @@ pub(crate) fn render_sidebar(
     } else {
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
-    let (workspace_area, detail_area) =
-        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
-    hits.sidebar_section_divider =
-        crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
+    let nested = super::agent_sidebar::nests_agents(snapshot, config);
+    let (workspace_area, detail_area) = if nested {
+        (nested_sidebar_area(area), Rect::default())
+    } else {
+        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split)
+    };
+    hits.sidebar_section_divider = if nested {
+        Rect::default()
+    } else {
+        crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split)
+    };
+    let nested_agents = if nested {
+        super::agent_sidebar::nested_agent_rows(snapshot, config, None)
+    } else {
+        HashMap::new()
+    };
     put_text(
         buffer,
         workspace_area.x,
@@ -232,6 +244,12 @@ pub(crate) fn render_sidebar(
         Some(snapshot),
         palette,
     );
+    super::files_layer::render_files_switch(
+        buffer,
+        Rect::new(workspace_area.x, workspace_area.y, workspace_area.width, 1),
+        config,
+        hits,
+    );
 
     let entries = workspace_entries(snapshot, state.collapsed_groups);
     let labels = super::space_label::SpaceLabels::new(snapshot);
@@ -244,14 +262,14 @@ pub(crate) fn render_sidebar(
             .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
     );
     hits.workspace_body = body;
-    let row_heights = entries
+    let blocks = entries
         .iter()
         .map(|entry| {
             snapshot
                 .workspaces
                 .get(entry.index)
-                .map(|workspace| {
-                    workspace_rows(
+                .map(|workspace| super::scroll::ScrollBlock {
+                    header: workspace_rows(
                         &labels,
                         workspace,
                         displayed_workspace_status(snapshot, workspace, state.collapsed_groups),
@@ -260,9 +278,16 @@ pub(crate) fn render_sidebar(
                     )
                     .len()
                     .max(1)
-                    .min(u16::MAX as usize) as u16
+                    .min(u16::MAX as usize) as u16,
+                    agents: super::agent_sidebar::nested_agent_heights(
+                        nested_agents.get(&workspace.workspace_id),
+                        config.agents.row_gap,
+                    ),
                 })
-                .unwrap_or(1)
+                .unwrap_or(super::scroll::ScrollBlock {
+                    header: 1,
+                    agents: Vec::new(),
+                })
         })
         .collect::<Vec<_>>();
     let gaps = entries
@@ -274,31 +299,49 @@ pub(crate) fn render_sidebar(
                 .map_or(0, |next| u16::from(!next.indented) * config.spaces.row_gap)
         })
         .collect::<Vec<_>>();
+    let units = super::scroll::scroll_units(&blocks, &gaps, body.height);
+    let unit_heights = units.iter().map(|unit| unit.height).collect::<Vec<_>>();
+    let unit_gaps = units.iter().map(|unit| unit.gap).collect::<Vec<_>>();
     let mut metrics = super::scroll::list_scroll_metrics(
-        &row_heights,
-        &gaps,
+        &unit_heights,
+        &unit_gaps,
         body.height,
         *state.workspace_scroll,
     );
-    if !body.is_empty() && std::mem::take(state.reveal_focused_workspace) {
-        if let Some(target) = entries
-            .iter()
-            .position(|entry| snapshot.workspaces[entry.index].focused)
-        {
-            *state.workspace_scroll = super::scroll::list_scroll_start_to_reveal(
-                &row_heights,
-                &gaps,
+    let mut reveal = |target: Option<usize>, scroll: &mut usize| {
+        if let Some(target) = target {
+            *scroll = super::scroll::list_scroll_start_to_reveal(
+                &unit_heights,
+                &unit_gaps,
                 body.height,
-                *state.workspace_scroll,
+                *scroll,
                 target,
             );
-            metrics = super::scroll::list_scroll_metrics(
-                &row_heights,
-                &gaps,
-                body.height,
-                *state.workspace_scroll,
-            );
+            metrics =
+                super::scroll::list_scroll_metrics(&unit_heights, &unit_gaps, body.height, *scroll);
         }
+    };
+    if !body.is_empty() && std::mem::take(state.reveal_focused_workspace) {
+        let target = entries
+            .iter()
+            .position(|entry| snapshot.workspaces[entry.index].focused)
+            .and_then(|row| super::scroll::unit_to_reveal(&units, row, None));
+        reveal(target, state.workspace_scroll);
+    }
+    if let Some((_, workspace_id, pane_id)) = state.reveal_agent_space.take() {
+        let target = entries
+            .iter()
+            .position(|entry| snapshot.workspaces[entry.index].workspace_id == workspace_id)
+            .and_then(|row| {
+                let agent = pane_id.and_then(|pane_id| {
+                    nested_agents
+                        .get(&workspace_id)?
+                        .iter()
+                        .position(|agent| agent.pane_id == pane_id)
+                });
+                super::scroll::unit_to_reveal(&units, row, agent)
+            });
+        reveal(target, state.workspace_scroll);
     }
     hits.workspace_max_scroll = metrics.max_offset_from_bottom;
     hits.workspace_scroll_metrics = Some(metrics);
@@ -307,15 +350,58 @@ pub(crate) fn render_sidebar(
         .saturating_sub(metrics.offset_from_bottom);
     let show_scrollbar = metrics.max_offset_from_bottom > 0 && body.width > 1;
     let content_width = body.width.saturating_sub(u16::from(show_scrollbar));
+    let agents_area = Rect::new(body.x, body.y, content_width, body.height);
     let mut y = body.y;
-    for (entry_position, entry) in entries.iter().enumerate().skip(*state.workspace_scroll) {
+    let mut drawn_row = None;
+    for unit in units.iter().skip(*state.workspace_scroll) {
+        if drawn_row == Some(unit.row) {
+            continue;
+        }
+        drawn_row = Some(unit.row);
+        if y >= body.bottom() {
+            break;
+        }
+        let entry_position = unit.row;
+        let Some(entry) = entries.get(entry_position) else {
+            continue;
+        };
         let Some(workspace) = snapshot.workspaces.get(entry.index) else {
             continue;
         };
+        let agents = nested_agents.get(&workspace.workspace_id);
+        let gap = gaps.get(entry_position).copied().unwrap_or(0);
+        if let Some(first_agent) = unit.agent {
+            // The space's own rows scrolled above; its agents go on here.
+            let next = super::agent_sidebar::render_nested_agents(
+                buffer,
+                agents_area,
+                y,
+                nested_agent_indent(entry),
+                agents,
+                first_agent,
+                config,
+                |rect, row| hits.agents.push((rect, row.pane_id.clone())),
+            );
+            y = next.saturating_add(gap);
+            continue;
+        }
         let status = displayed_workspace_status(snapshot, workspace, state.collapsed_groups);
         let rows = workspace_rows(&labels, workspace, status, entry.indented, &config.spaces);
         let row_height = (rows.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
-        if y.saturating_add(row_height) > body.bottom() {
+        let split = units
+            .iter()
+            .any(|other| other.row == entry_position && other.agent.is_some());
+        let block_height = if split {
+            row_height
+        } else {
+            row_height
+                .saturating_add(super::agent_sidebar::nested_agent_lines(
+                    agents,
+                    config.agents.row_gap,
+                ))
+                .min(body.height)
+        };
+        if y.saturating_add(block_height) > body.bottom() {
             break;
         }
         let rect = Rect::new(body.x, y, content_width, row_height);
@@ -358,10 +444,17 @@ pub(crate) fn render_sidebar(
             indented: entry.indented,
             group_toggle,
         });
-        let gap = entries
-            .get(entry_position + 1)
-            .map_or(0, |next| u16::from(!next.indented) * config.spaces.row_gap);
-        y = y.saturating_add(row_height + gap);
+        let next = super::agent_sidebar::render_nested_agents(
+            buffer,
+            agents_area,
+            y.saturating_add(row_height),
+            nested_agent_indent(entry),
+            agents,
+            0,
+            config,
+            |rect, row| hits.agents.push((rect, row.pane_id.clone())),
+        );
+        y = next.saturating_add(gap);
     }
 
     if show_scrollbar {
@@ -385,6 +478,7 @@ pub(crate) fn render_sidebar(
     }
 
     let footer_y = workspace_area.bottom().saturating_sub(1);
+    let footer_area = nested_footer_area(workspace_area, nested);
     if config.mouse_capture {
         hits.new_workspace = Rect::new(
             workspace_area.x,
@@ -401,15 +495,15 @@ pub(crate) fn render_sidebar(
             Style::default().fg(palette.overlay0),
         );
         let attention = super::super::global_menu::global_menu_attention(snapshot);
-        let launcher_width = if attention { 8 } else { 6 }.min(workspace_area.width);
+        let launcher_width = if attention { 8 } else { 6 }.min(footer_area.width);
         hits.global_launcher = Rect::new(
-            workspace_area.right().saturating_sub(launcher_width),
+            footer_area.right().saturating_sub(launcher_width),
             footer_y,
             launcher_width,
             1,
         );
         if attention {
-            let start_x = workspace_area.right().saturating_sub(6);
+            let start_x = footer_area.right().saturating_sub(6);
             put_text(
                 buffer,
                 start_x,
@@ -431,7 +525,7 @@ pub(crate) fn render_sidebar(
         } else {
             put_right_text(
                 buffer,
-                workspace_area,
+                footer_area,
                 footer_y,
                 "menu",
                 Style::default().fg(palette.overlay0),
@@ -439,14 +533,16 @@ pub(crate) fn render_sidebar(
         }
     }
 
-    super::render_agent_panel(
-        buffer,
-        detail_area,
-        snapshot,
-        config,
-        state.agent_scroll,
-        hits,
-    );
+    if !nested {
+        super::render_agent_panel(
+            buffer,
+            detail_area,
+            snapshot,
+            config,
+            state.agent_scroll,
+            hits,
+        );
+    }
 
     hits.sidebar_toggle = Rect::new(
         area.right().saturating_sub(2),
@@ -462,6 +558,35 @@ pub(crate) fn render_sidebar(
         "«",
         Style::default().fg(palette.overlay0),
     );
+}
+
+/// The whole expanded sidebar but its right divider column, which the
+/// nested layout gives to the spaces alone.
+pub(in crate::client::shell) fn nested_sidebar_area(area: Rect) -> Rect {
+    Rect::new(area.x, area.y, area.width.saturating_sub(1), area.height)
+}
+
+/// The footer row's span. Why narrower when nested: the spaces then reach
+/// the bottom row, where the collapse toggle sits at the right edge.
+pub(in crate::client::shell) fn nested_footer_area(workspace_area: Rect, nested: bool) -> Rect {
+    if nested {
+        Rect {
+            width: workspace_area.width.saturating_sub(2),
+            ..workspace_area
+        }
+    } else {
+        workspace_area
+    }
+}
+
+/// Columns a nested agent row is shifted right of its space, so it reads as
+/// part of the space above it, worktree children one level deeper.
+pub(in crate::client::shell) fn nested_agent_indent(entry: &WorkspaceEntry) -> u16 {
+    if entry.indented {
+        6
+    } else {
+        2
+    }
 }
 
 pub(crate) fn workspace_entries(

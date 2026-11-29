@@ -249,10 +249,36 @@ pub(super) fn render_expanded(
     } else {
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
-    let (workspace_area, detail_area) =
-        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split);
-    hits.sidebar_section_divider =
-        crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split);
+    let nested = config.agents.layout == crate::config::AgentsSidebarLayout::Nested
+        && active_snapshot.is_none_or(|snapshot| snapshot.agent_view_label.is_none());
+    let (workspace_area, detail_area) = if nested {
+        (super::sidebar::nested_sidebar_area(area), Rect::default())
+    } else {
+        crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split)
+    };
+    hits.sidebar_section_divider = if nested {
+        Rect::default()
+    } else {
+        crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split)
+    };
+    // Indexed by endpoint, like `labels` below. Why the machine is left out of
+    // the rows: they sit under that machine's header already.
+    let nested_agents = state
+        .endpoints
+        .iter()
+        .map(|endpoint| match endpoint.snapshot.as_deref() {
+            Some(snapshot) if nested => {
+                let mut rows = super::agent_sidebar::nested_agent_rows(snapshot, config, None);
+                if &endpoint.endpoint_id != state.active_endpoint_id {
+                    for row in rows.values_mut().flatten() {
+                        row.focused = false;
+                    }
+                }
+                rows
+            }
+            _ => HashMap::new(),
+        })
+        .collect::<Vec<_>>();
     put_text(
         buffer,
         workspace_area.x,
@@ -269,6 +295,12 @@ pub(super) fn render_expanded(
         " machines",
         active_snapshot,
         palette,
+    );
+    super::files_layer::render_files_switch(
+        buffer,
+        Rect::new(workspace_area.x, workspace_area.y, workspace_area.width, 1),
+        config,
+        hits,
     );
 
     let empty_collapsed_groups = HashSet::new();
@@ -317,10 +349,13 @@ pub(super) fn render_expanded(
             .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
     );
     hits.workspace_body = body;
-    let row_heights = rows
+    let blocks = rows
         .iter()
         .map(|row| match row {
-            Row::Endpoint(_) => 1,
+            Row::Endpoint(_) => super::scroll::ScrollBlock {
+                header: 1,
+                agents: Vec::new(),
+            },
             Row::Workspace { endpoint, entry } => {
                 let endpoint_position = *endpoint;
                 let endpoint = &state.endpoints[endpoint_position];
@@ -331,8 +366,8 @@ pub(super) fn render_expanded(
                     .as_deref()
                     .and_then(|snapshot| {
                         let workspace = snapshot.workspaces.get(entry.index)?;
-                        Some(
-                            super::sidebar::workspace_rows(
+                        Some(super::scroll::ScrollBlock {
+                            header: super::sidebar::workspace_rows(
                                 labels.get(endpoint_position)?.as_ref()?,
                                 workspace,
                                 super::sidebar::displayed_workspace_status(
@@ -346,9 +381,18 @@ pub(super) fn render_expanded(
                             .len()
                             .max(1)
                             .min(u16::MAX as usize) as u16,
-                        )
+                            agents: super::agent_sidebar::nested_agent_heights(
+                                nested_agents
+                                    .get(endpoint_position)
+                                    .and_then(|rows| rows.get(&workspace.workspace_id)),
+                                config.agents.row_gap,
+                            ),
+                        })
                     })
-                    .unwrap_or(1)
+                    .unwrap_or(super::scroll::ScrollBlock {
+                        header: 1,
+                        agents: Vec::new(),
+                    })
             }
         })
         .collect::<Vec<_>>();
@@ -366,6 +410,9 @@ pub(super) fn render_expanded(
             _ => 0,
         })
         .collect::<Vec<_>>();
+    let units = super::scroll::scroll_units(&blocks, &gaps, body.height);
+    let unit_heights = units.iter().map(|unit| unit.height).collect::<Vec<_>>();
+    let unit_gaps = units.iter().map(|unit| unit.gap).collect::<Vec<_>>();
     let reveal_navigation = !body.is_empty() && std::mem::take(state.reveal_navigation_workspace);
     let reveal_focus = !body.is_empty() && std::mem::take(state.reveal_focused_workspace);
     if reveal_navigation || reveal_focus {
@@ -392,19 +439,54 @@ pub(super) fn render_expanded(
             }
             Row::Endpoint(_) => false,
         });
-        if let Some(selected_row) = selected_row {
+        if let Some(target) =
+            selected_row.and_then(|row| super::scroll::unit_to_reveal(&units, row, None))
+        {
             *state.workspace_scroll = super::scroll::list_scroll_start_to_reveal(
-                &row_heights,
-                &gaps,
+                &unit_heights,
+                &unit_gaps,
                 body.height,
                 *state.workspace_scroll,
-                selected_row,
+                target,
+            );
+        }
+    }
+    if let Some((agent_endpoint, workspace_id, pane_id)) = state.reveal_agent_space.take() {
+        let target_row = rows.iter().position(|row| match row {
+            Row::Workspace { endpoint, entry } => {
+                let endpoint = &state.endpoints[*endpoint];
+                endpoint.endpoint_id == agent_endpoint
+                    && endpoint
+                        .snapshot
+                        .as_deref()
+                        .and_then(|snapshot| snapshot.workspaces.get(entry.index))
+                        .is_some_and(|workspace| workspace.workspace_id == workspace_id)
+            }
+            Row::Endpoint(_) => false,
+        });
+        let target = target_row.and_then(|row| {
+            let agent = match (&rows[row], pane_id) {
+                (Row::Workspace { endpoint, .. }, Some(pane_id)) => nested_agents
+                    .get(*endpoint)
+                    .and_then(|spaces| spaces.get(&workspace_id))
+                    .and_then(|agents| agents.iter().position(|agent| agent.pane_id == pane_id)),
+                _ => None,
+            };
+            super::scroll::unit_to_reveal(&units, row, agent)
+        });
+        if let Some(target) = target.filter(|_| !body.is_empty()) {
+            *state.workspace_scroll = super::scroll::list_scroll_start_to_reveal(
+                &unit_heights,
+                &unit_gaps,
+                body.height,
+                *state.workspace_scroll,
+                target,
             );
         }
     }
     let metrics = super::scroll::list_scroll_metrics(
-        &row_heights,
-        &gaps,
+        &unit_heights,
+        &unit_gaps,
         body.height,
         *state.workspace_scroll,
     );
@@ -416,7 +498,16 @@ pub(super) fn render_expanded(
     let show_scrollbar = metrics.max_offset_from_bottom > 0 && body.width > 1;
     let content_width = body.width.saturating_sub(u16::from(show_scrollbar));
     let mut y = body.y;
-    for (row_index, row) in rows.iter().enumerate().skip(*state.workspace_scroll) {
+    let mut drawn_row = None;
+    for unit in units.iter().skip(*state.workspace_scroll) {
+        if drawn_row == Some(unit.row) {
+            continue;
+        }
+        drawn_row = Some(unit.row);
+        let row_index = unit.row;
+        let Some(row) = rows.get(row_index) else {
+            continue;
+        };
         match row {
             Row::Endpoint(index) => {
                 if y >= body.bottom() {
@@ -477,7 +568,57 @@ pub(super) fn render_expanded(
                     &config.spaces,
                 );
                 let height = (tokens.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
-                if y.saturating_add(height) > body.bottom() {
+                let agents = nested_agents
+                    .get(*endpoint_position)
+                    .and_then(|rows| rows.get(&workspace.workspace_id));
+                let gap = gaps.get(row_index).copied().unwrap_or(0);
+                if y >= body.bottom() {
+                    break;
+                }
+                if let Some(first_agent) = unit.agent {
+                    // The space's own rows scrolled above; its agents go on here.
+                    let endpoint_id = &endpoint.endpoint_id;
+                    let agents_bottom = super::agent_sidebar::render_nested_agents(
+                        buffer,
+                        Rect::new(body.x, body.y, content_width, body.height),
+                        y,
+                        2 + super::sidebar::nested_agent_indent(entry),
+                        agents,
+                        first_agent,
+                        config,
+                        |rect, row| {
+                            hits.endpoint_agents.push((
+                                rect,
+                                endpoint_id.clone(),
+                                row.pane_id.clone(),
+                            ))
+                        },
+                    );
+                    if endpoint.status != ClientEndpointStatus::Online && agents_bottom > y {
+                        buffer.set_style(
+                            Rect::new(body.x, y, content_width, agents_bottom - y),
+                            Style::default()
+                                .fg(palette.overlay0)
+                                .add_modifier(Modifier::DIM),
+                        );
+                    }
+                    y = agents_bottom.saturating_add(gap);
+                    continue;
+                }
+                let split = units
+                    .iter()
+                    .any(|other| other.row == row_index && other.agent.is_some());
+                let block_height = if split {
+                    height
+                } else {
+                    height
+                        .saturating_add(super::agent_sidebar::nested_agent_lines(
+                            agents,
+                            config.agents.row_gap,
+                        ))
+                        .min(body.height)
+                };
+                if y.saturating_add(block_height) > body.bottom() {
                     break;
                 }
                 let rect = Rect::new(body.x, y, content_width, height);
@@ -527,9 +668,36 @@ pub(super) fn render_expanded(
                     indented: entry.indented,
                     group_toggle,
                 });
-                y = y
-                    .saturating_add(height)
-                    .saturating_add(gaps.get(row_index).copied().unwrap_or(0));
+                let endpoint_id = &endpoint.endpoint_id;
+                let agents_top = y.saturating_add(height);
+                let agents_bottom = super::agent_sidebar::render_nested_agents(
+                    buffer,
+                    Rect::new(body.x, body.y, content_width, body.height),
+                    agents_top,
+                    // Spaces sit two columns right of their machine header.
+                    2 + super::sidebar::nested_agent_indent(entry),
+                    agents,
+                    0,
+                    config,
+                    |rect, row| {
+                        hits.endpoint_agents
+                            .push((rect, endpoint_id.clone(), row.pane_id.clone()))
+                    },
+                );
+                if endpoint.status != ClientEndpointStatus::Online && agents_bottom > agents_top {
+                    buffer.set_style(
+                        Rect::new(
+                            body.x,
+                            agents_top,
+                            content_width,
+                            agents_bottom - agents_top,
+                        ),
+                        Style::default()
+                            .fg(palette.overlay0)
+                            .add_modifier(Modifier::DIM),
+                    );
+                }
+                y = agents_bottom.saturating_add(gap);
             }
         }
     }
@@ -540,6 +708,7 @@ pub(super) fn render_expanded(
     }
 
     let footer_y = workspace_area.bottom().saturating_sub(1);
+    let footer_area = super::sidebar::nested_footer_area(workspace_area, nested);
     if config.mouse_capture {
         let label = format!(" new · {}", active_endpoint_label(state));
         hits.new_workspace = Rect::new(
@@ -557,16 +726,16 @@ pub(super) fn render_expanded(
             Style::default().fg(palette.overlay0),
         );
         let attention = active_snapshot.is_some_and(super::global_menu::global_menu_attention);
-        let width = if attention { 8 } else { 6 }.min(workspace_area.width);
+        let width = if attention { 8 } else { 6 }.min(footer_area.width);
         hits.global_launcher = Rect::new(
-            workspace_area.right().saturating_sub(width),
+            footer_area.right().saturating_sub(width),
             footer_y,
             width,
             1,
         );
         put_right_text(
             buffer,
-            workspace_area,
+            footer_area,
             footer_y,
             if attention { "● menu" } else { "menu" },
             Style::default().fg(if attention {
@@ -576,16 +745,18 @@ pub(super) fn render_expanded(
             }),
         );
     }
-    super::endpoint_agents::render_expanded(
-        buffer,
-        detail_area,
-        active_snapshot.and_then(|snapshot| snapshot.agent_view_label.as_deref()),
-        state.endpoints,
-        state.active_endpoint_id,
-        config,
-        state.agent_scroll,
-        hits,
-    );
+    if !nested {
+        super::endpoint_agents::render_expanded(
+            buffer,
+            detail_area,
+            active_snapshot.and_then(|snapshot| snapshot.agent_view_label.as_deref()),
+            state.endpoints,
+            state.active_endpoint_id,
+            config,
+            state.agent_scroll,
+            hits,
+        );
+    }
     hits.sidebar_toggle = Rect::new(
         area.right().saturating_sub(2),
         area.bottom().saturating_sub(1),

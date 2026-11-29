@@ -596,7 +596,7 @@ def fetch_release_payload(version: str, repo: str) -> dict[str, Any]:
         "--json",
         "tagName,isDraft,isPrerelease,body,assets",
     ]
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", check=False)
     if result.returncode != 0:
         stderr = result.stderr.strip() or result.stdout.strip() or "unknown gh error"
         raise ChangelogError(f"failed to read GitHub release v{normalized_version}: {stderr}")
@@ -623,7 +623,7 @@ def fetch_remote_json(url: str, label: str) -> dict[str, Any]:
         "20",
         url,
     ]
-    result = subprocess.run(command, capture_output=True, text=True, check=False)
+    result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", check=False)
     if result.returncode != 0:
         stderr = result.stderr.strip() or result.stdout.strip() or "unknown curl error"
         raise ChangelogError(f"failed to fetch {label}: {stderr}")
@@ -652,7 +652,7 @@ def verify_asset_urls_resolve(assets: dict[str, str], label: str) -> None:
             "30",
             url,
         ]
-        result = subprocess.run(command, capture_output=True, text=True, check=False)
+        result = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", check=False)
         if result.returncode != 0:
             stderr = result.stderr.strip() or result.stdout.strip() or "unknown curl error"
             raise ChangelogError(f"failed to verify {label} asset {target}: {stderr}")
@@ -674,6 +674,7 @@ def git_status_lines(path: Path) -> list[str]:
         ["git", "status", "--short", "--", str(path)],
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
     if result.returncode != 0:

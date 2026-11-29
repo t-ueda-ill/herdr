@@ -1,7 +1,6 @@
 use super::super::file_viewer::FileLocation;
 use super::*;
 use crate::api::schema::*;
-use regex::RegexBuilder;
 
 pub(in crate::client::shell) fn prepare_document(
     tab: &mut Investigation,
@@ -23,44 +22,20 @@ pub(in crate::client::shell) fn prepare_document(
             document.path
         ));
     }
-    let mut source = if tab.regex {
-        tab.query.to_string()
-    } else {
-        regex::escape(tab.query.as_str())
-    };
-    if tab.whole_word {
-        source = format!(r"\b(?:{source})\b");
-    }
-    let regex = RegexBuilder::new(&source)
-        .case_insensitive(!tab.case_sensitive)
-        .build()
-        .map_err(|e| e.to_string())?;
-    let offsets: std::collections::BTreeSet<_> =
-        selected.iter().map(|m| (m.start, m.end)).collect();
-    let mut edits = Vec::new();
-    for captures in regex.captures_iter(&document.text) {
-        let Some(found) = captures.get(0) else {
-            continue;
-        };
-        if !offsets.contains(&(found.start(), found.end())) {
-            continue;
-        }
-        let replacement = if tab.regex {
-            let mut value = String::new();
-            captures.expand(tab.replacement.as_str(), &mut value);
-            value
-        } else {
-            tab.replacement.to_string()
-        };
-        edits.push((found.start(), found.end(), replacement));
-    }
-    if edits.len() != selected.len() {
-        return Err("search matches changed; search again".into());
-    }
-    let mut after = document.text.clone();
-    for (start, end, replacement) in edits.into_iter().rev() {
-        after.replace_range(start..end, &replacement);
-    }
+    let offsets: Vec<_> = selected.iter().map(|m| (m.start, m.end)).collect();
+    let query = tab.query.to_string();
+    let replacement = tab.replacement.to_string();
+    let after = crate::api::replace::replaced_text(
+        &crate::api::replace::ReplaceQuery {
+            query: &query,
+            regex: tab.regex,
+            case_sensitive: tab.case_sensitive,
+            whole_word: tab.whole_word,
+            replacement: &replacement,
+        },
+        &document.text,
+        &offsets,
+    )?;
     if after != document.text {
         let before_lines: Vec<_> = document.text.lines().collect();
         let after_lines: Vec<_> = after.lines().collect();
@@ -288,10 +263,11 @@ impl ClientShellState {
             }
             // Why also switch to split: a dock only shows in split, so
             // choosing one from full screen would otherwise do nothing.
-            DOCK_LEFT | DOCK_RIGHT | DOCK_BOTTOM => {
+            DOCK_LEFT | DOCK_RIGHT | DOCK_BOTTOM | DOCK_SIDEBAR => {
                 self.workbench.placement.dock = match label {
                     DOCK_LEFT => FilesDock::Left,
                     DOCK_RIGHT => FilesDock::Right,
+                    DOCK_SIDEBAR => FilesDock::Sidebar,
                     _ => FilesDock::Bottom,
                 };
                 self.workbench.placement.presentation = FilesPresentation::Split;

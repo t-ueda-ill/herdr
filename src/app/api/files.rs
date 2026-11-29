@@ -96,6 +96,9 @@ impl App {
                     Method::FilesPlan(params) => crate::files::plan(params),
                     Method::FileRead(params) => crate::files::read_document(params),
                     Method::FileStat(params) => crate::files::stat(params),
+                    Method::FilesGitStatus(params) => crate::files::git_status(params),
+                    Method::FileDiff(params) => crate::files::diff(params),
+                    Method::FileReadBytes(params) => crate::files::read_bytes(params),
                     Method::FilesSearch(params) => match latest {
                         Some(latest) => crate::files::search(params, &latest),
                         None => Err(crate::files::failure("missing search generation")),

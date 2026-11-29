@@ -1,0 +1,2312 @@
+//! What the window shows, as plain data: the server's projection, the
+//! sidebar layer, the files of the current space and the open documents.
+//! Nothing here touches GPUI, so every rule is testable without a window.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use herdr::api::schema::{AgentStatus, DirectoryEntry, DirectoryEntryKind, FileChange, FileMatch};
+use herdr::protocol::{
+    ClientShellAgent, ClientShellSnapshot, ClientShellWorkspace, PaneSurfaceFrame,
+};
+
+/// Which list the sidebar shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layer {
+    #[default]
+    Spaces,
+    Files,
+}
+
+/// One row of the spaces layer: a space, or an agent listed under it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SpaceRow {
+    Space {
+        workspace_id: String,
+        label: String,
+        detail: Option<String>,
+        status: AgentStatus,
+        focused: bool,
+    },
+    Agent {
+        pane_id: String,
+        workspace_id: String,
+        label: String,
+        tab: Option<String>,
+        status: AgentStatus,
+        focused: bool,
+    },
+    /// The label of an active agent view, above its agents.
+    View { label: String },
+}
+
+/// Where the files of a space live, when not on the server's host.
+fn off_host_location(
+    snapshot: &ClientShellSnapshot,
+    workspace: &ClientShellWorkspace,
+) -> Option<String> {
+    let pane = snapshot
+        .panes
+        .iter()
+        .filter(|pane| {
+            pane.workspace_id == workspace.workspace_id && pane.tab_id == workspace.active_tab_id
+        })
+        .max_by_key(|pane| pane.focused)?;
+    match (pane.container.as_deref(), pane.ssh_host.as_deref()) {
+        (Some(container), Some(host)) => Some(format!("{container}@{host}")),
+        (Some(container), None) => Some(container.to_owned()),
+        (None, Some(host)) => Some(host.to_owned()),
+        (None, None) => None,
+    }
+}
+
+/// The second piece of a space's identity: its location off the host,
+/// else the branch of the pane on screen.
+fn space_detail(
+    snapshot: &ClientShellSnapshot,
+    workspace: &ClientShellWorkspace,
+) -> Option<String> {
+    if let Some(location) = off_host_location(snapshot, workspace) {
+        return Some(format!("⇢ {location}"));
+    }
+    workspace.shown_branch().map(str::to_owned)
+}
+
+fn agent_label(agent: &ClientShellAgent) -> String {
+    agent
+        .display_agent
+        .as_deref()
+        .or(agent.name.as_deref())
+        .or(agent.agent.as_deref())
+        .or(agent.title.as_deref())
+        .unwrap_or("agent")
+        .to_owned()
+}
+
+fn status_rank(status: AgentStatus) -> u8 {
+    match status {
+        AgentStatus::Blocked => 4,
+        AgentStatus::Done => 3,
+        AgentStatus::Working => 2,
+        AgentStatus::Idle => 1,
+        AgentStatus::Unknown => 0,
+    }
+}
+
+/// The rows left showing once the agents of the folded spaces are hidden.
+pub fn without_folded_agents(
+    rows: Vec<SpaceRow>,
+    folded: &std::collections::HashSet<String>,
+) -> Vec<SpaceRow> {
+    rows.into_iter()
+        .filter(|row| match row {
+            SpaceRow::Agent { workspace_id, .. } => !folded.contains(workspace_id),
+            _ => true,
+        })
+        .collect()
+}
+
+/// The spaces layer: each space followed by its agents, most urgent first.
+/// While an agent view is active, its label and its agents in its order
+/// instead, each naming its space: the view orders agents across spaces.
+pub fn space_rows(snapshot: &ClientShellSnapshot) -> Vec<SpaceRow> {
+    if let Some(label) = &snapshot.agent_view_label {
+        let mut rows = vec![SpaceRow::View {
+            label: label.clone(),
+        }];
+        for pane_id in &snapshot.agent_order {
+            let Some(agent) = snapshot
+                .agents
+                .iter()
+                .find(|agent| &agent.pane_id == pane_id)
+            else {
+                continue;
+            };
+            let space = snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.workspace_id == agent.workspace_id)
+                .map(|workspace| workspace.label.clone());
+            rows.push(SpaceRow::Agent {
+                pane_id: agent.pane_id.clone(),
+                workspace_id: agent.workspace_id.clone(),
+                label: agent_label(agent),
+                tab: space,
+                status: agent.agent_status,
+                focused: agent.focused,
+            });
+        }
+        return rows;
+    }
+    let mut rows = Vec::new();
+    for workspace in &snapshot.workspaces {
+        rows.push(SpaceRow::Space {
+            workspace_id: workspace.workspace_id.clone(),
+            label: workspace.label.clone(),
+            detail: space_detail(snapshot, workspace),
+            status: workspace.agent_status,
+            focused: snapshot.focused_workspace_id.as_deref()
+                == Some(workspace.workspace_id.as_str()),
+        });
+        let tab_count = snapshot
+            .tabs
+            .iter()
+            .filter(|tab| tab.workspace_id == workspace.workspace_id)
+            .count();
+        let mut agents = snapshot
+            .agents
+            .iter()
+            .filter(|agent| agent.workspace_id == workspace.workspace_id)
+            .collect::<Vec<_>>();
+        agents.sort_by_key(|agent| {
+            (
+                std::cmp::Reverse(status_rank(agent.agent_status)),
+                std::cmp::Reverse(agent.state_change_seq),
+            )
+        });
+        for agent in agents {
+            let tab = snapshot
+                .tabs
+                .iter()
+                .find(|tab| tab.tab_id == agent.tab_id)
+                .filter(|tab| tab_count > 1 || tab.custom_label)
+                .map(|tab| tab.label.clone());
+            rows.push(SpaceRow::Agent {
+                pane_id: agent.pane_id.clone(),
+                workspace_id: agent.workspace_id.clone(),
+                label: agent_label(agent),
+                tab,
+                status: agent.agent_status,
+                focused: agent.focused,
+            });
+        }
+    }
+    rows
+}
+
+/// Blocked agents outside the focused space, for the spaces switch's badge.
+pub fn blocked_elsewhere(snapshot: &ClientShellSnapshot) -> usize {
+    snapshot
+        .agents
+        .iter()
+        .filter(|agent| {
+            agent.agent_status == AgentStatus::Blocked
+                && snapshot.focused_workspace_id.as_deref() != Some(agent.workspace_id.as_str())
+        })
+        .count()
+}
+
+/// The focused space as the files layer names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CurrentSpace {
+    pub workspace_id: String,
+    pub label: String,
+    pub detail: Option<String>,
+    pub status: AgentStatus,
+    pub off_host: bool,
+}
+
+pub fn current_space(snapshot: &ClientShellSnapshot) -> Option<CurrentSpace> {
+    let id = snapshot.focused_workspace_id.as_deref()?;
+    let workspace = snapshot.workspaces.iter().find(|w| w.workspace_id == id)?;
+    Some(CurrentSpace {
+        workspace_id: workspace.workspace_id.clone(),
+        label: workspace.label.clone(),
+        detail: space_detail(snapshot, workspace),
+        status: workspace.agent_status,
+        off_host: off_host_location(snapshot, workspace).is_some(),
+    })
+}
+
+/// One visible row of the files tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileRow {
+    pub path: String,
+    pub name: String,
+    pub depth: usize,
+    pub directory: bool,
+    pub expanded: bool,
+    pub ignored: bool,
+}
+
+/// The files tree of one space: the listings received so far and which
+/// folders are open.
+#[derive(Clone, Debug, Default)]
+pub struct FilesTree {
+    pub workspace_id: Option<String>,
+    pub root: Option<String>,
+    pub listings: BTreeMap<String, Vec<DirectoryEntry>>,
+    pub expanded: BTreeSet<String>,
+    pub loading: BTreeSet<String>,
+    pub selected: Option<String>,
+    pub error: Option<String>,
+    /// Porcelain codes of changed paths, by absolute path.
+    pub git: BTreeMap<String, String>,
+    /// Folders holding a changed path somewhere below them.
+    pub changed_dirs: BTreeSet<String>,
+}
+
+/// How a changed path reads at a glance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    Modified,
+    Added,
+    Deleted,
+    Conflicted,
+}
+
+/// The change a two-letter porcelain code names.
+pub fn change_of(code: &str) -> Option<Change> {
+    let mut chars = code.chars();
+    let index = chars.next().unwrap_or(' ');
+    let tree = chars.next().unwrap_or(' ');
+    Some(match (index, tree) {
+        ('U', _) | (_, 'U') | ('A', 'A') | ('D', 'D') => Change::Conflicted,
+        ('?', '?') | ('A', _) => Change::Added,
+        ('D', _) | (_, 'D') => Change::Deleted,
+        (' ', ' ') | ('!', '!') => return None,
+        _ => Change::Modified,
+    })
+}
+
+pub fn join_path(directory: &str, name: &str) -> String {
+    if directory.ends_with('/') {
+        format!("{directory}{name}")
+    } else {
+        format!("{directory}/{name}")
+    }
+}
+
+fn is_directory(entry: &DirectoryEntry) -> bool {
+    entry.kind == DirectoryEntryKind::Dir
+        || (entry.kind == DirectoryEntryKind::Symlink
+            && entry.target_kind == Some(DirectoryEntryKind::Dir))
+}
+
+impl FilesTree {
+    /// Starts over for `workspace_id`, whose root the first listing names.
+    pub fn reset(&mut self, workspace_id: Option<String>) {
+        *self = Self {
+            workspace_id,
+            ..Self::default()
+        };
+    }
+
+    /// Records a listing. The first one fixes the root.
+    pub fn apply_listing(&mut self, root: &str, path: &str, entries: Vec<DirectoryEntry>) {
+        if self.root.is_none() {
+            self.root = Some(root.to_owned());
+        }
+        self.loading.remove(path);
+        self.error = None;
+        self.listings.insert(path.to_owned(), entries);
+    }
+
+    /// Opens or closes a folder. Returns the folder to list when its
+    /// contents are not known yet.
+    pub fn toggle(&mut self, path: &str) -> Option<String> {
+        if !self.expanded.remove(path) {
+            self.expanded.insert(path.to_owned());
+            if !self.listings.contains_key(path) && self.loading.insert(path.to_owned()) {
+                return Some(path.to_owned());
+            }
+        }
+        None
+    }
+
+    /// The tree in display order: folders first, as the server sorts them.
+    pub fn rows(&self) -> Vec<FileRow> {
+        let mut rows = Vec::new();
+        if let Some(root) = &self.root {
+            self.push_rows(root, 0, &mut rows);
+        }
+        rows
+    }
+
+    fn push_rows(&self, directory: &str, depth: usize, rows: &mut Vec<FileRow>) {
+        let Some(entries) = self.listings.get(directory) else {
+            return;
+        };
+        for entry in entries {
+            let path = join_path(directory, &entry.name);
+            let directory_entry = is_directory(entry);
+            let expanded = directory_entry && self.expanded.contains(&path);
+            rows.push(FileRow {
+                path: path.clone(),
+                name: entry.name.clone(),
+                depth,
+                directory: directory_entry,
+                expanded,
+                ignored: entry.ignored == Some(true),
+            });
+            if expanded {
+                self.push_rows(&path, depth + 1, rows);
+            }
+        }
+    }
+
+    /// Moves the selection `delta` rows through the visible tree, starting
+    /// at the first row when nothing is selected.
+    pub fn step(&mut self, delta: isize) {
+        let rows = self.rows();
+        if rows.is_empty() {
+            return;
+        }
+        let current = self
+            .selected
+            .as_ref()
+            .and_then(|selected| rows.iter().position(|row| &row.path == selected));
+        let next = match current {
+            Some(index) => (index as isize + delta).clamp(0, rows.len() as isize - 1) as usize,
+            None => 0,
+        };
+        self.selected = Some(rows[next].path.clone());
+    }
+
+    /// The selected row, if it is visible.
+    pub fn selected_row(&self) -> Option<FileRow> {
+        let selected = self.selected.as_ref()?;
+        self.rows().into_iter().find(|row| &row.path == selected)
+    }
+
+    /// Left on a row: closes an open folder, else selects the parent.
+    pub fn collapse_or_parent(&mut self) {
+        let Some(row) = self.selected_row() else {
+            return;
+        };
+        if row.directory && row.expanded {
+            self.expanded.remove(&row.path);
+            return;
+        }
+        if let Some((parent, _)) = row.path.rsplit_once('/') {
+            if self.root.as_deref() != Some(row.path.as_str())
+                && self.rows().iter().any(|candidate| candidate.path == parent)
+            {
+                self.selected = Some(parent.to_owned());
+            }
+        }
+    }
+
+    /// Records a `files.git_status` answer, marking every folder above a
+    /// changed path so a closed folder still shows it holds changes.
+    pub fn apply_git(&mut self, entries: impl IntoIterator<Item = (String, String)>) {
+        self.git.clear();
+        self.changed_dirs.clear();
+        for (path, code) in entries {
+            let mut parent = path.as_str();
+            while let Some((above, _)) = parent.rsplit_once('/') {
+                if above.is_empty() {
+                    break;
+                }
+                self.changed_dirs.insert(above.to_owned());
+                parent = above;
+            }
+            self.git.insert(path, code);
+        }
+    }
+
+    /// The change shown on a row: its own, or for a folder that it holds one.
+    pub fn row_change(&self, row: &FileRow) -> Option<Change> {
+        if let Some(code) = self.git.get(&row.path) {
+            return change_of(code);
+        }
+        (row.directory && self.changed_dirs.contains(&row.path)).then_some(Change::Modified)
+    }
+
+    /// Folders to list again after the tree may have changed on disk.
+    pub fn visible_directories(&self) -> Vec<String> {
+        let mut directories = Vec::new();
+        if let Some(root) = &self.root {
+            directories.push(root.clone());
+            for row in self.rows() {
+                if row.directory && row.expanded {
+                    directories.push(row.path);
+                }
+            }
+        }
+        directories
+    }
+}
+
+/// One file open in the main area.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Document {
+    pub path: String,
+    /// The text last read from or written to disk.
+    pub saved: String,
+    pub revision: String,
+    /// The text shown, edited or not.
+    pub text: String,
+    /// The file changed on disk while the shown text had edits.
+    pub conflict: bool,
+    /// The space the file was opened from. Why kept: rereads and saves must
+    /// reach the environment the file came from, an ssh host or container
+    /// included, even after the reader moves to another space.
+    pub workspace_id: Option<String>,
+}
+
+impl Document {
+    pub fn new(path: String, text: String, revision: String) -> Self {
+        Self {
+            path,
+            saved: text.clone(),
+            revision,
+            text,
+            conflict: false,
+            workspace_id: None,
+        }
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.text != self.saved
+    }
+
+    pub fn name(&self) -> &str {
+        self.path
+            .rsplit('/')
+            .find(|part| !part.is_empty())
+            .unwrap_or(&self.path)
+    }
+
+    /// A newer read of the file. Unedited text follows the disk; edited text
+    /// is kept and marked as conflicting, so nothing typed is lost.
+    pub fn apply_read(&mut self, text: String, revision: String) {
+        if revision == self.revision {
+            return;
+        }
+        if self.dirty() {
+            self.conflict = true;
+            return;
+        }
+        self.saved = text.clone();
+        self.text = text;
+        self.revision = revision;
+        self.conflict = false;
+    }
+
+    /// The write succeeded with `revision`.
+    pub fn apply_saved(&mut self, text: String, revision: String) {
+        self.saved = text;
+        self.revision = revision;
+        self.conflict = false;
+    }
+}
+
+/// What the main area shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MainTab {
+    /// The terminals of the focused space's active tab.
+    Terminals,
+    /// One open document, with the terminals beside it.
+    Document(String),
+    /// Content search results across the space.
+    Search,
+    /// How a file differs from `HEAD`.
+    Diff(String),
+    /// A file shown as it reads: a rendered Markdown file or an image, in
+    /// its own tab beside the document that edits it.
+    Preview(String),
+}
+
+/// A file's diff as last read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DiffView {
+    pub text: String,
+    pub truncated: bool,
+}
+
+/// How a diff line is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffLine {
+    Added,
+    Removed,
+    Hunk,
+    Header,
+    Context,
+}
+
+pub fn diff_line(line: &str) -> DiffLine {
+    if line.starts_with("+++")
+        || line.starts_with("---")
+        || line.starts_with("diff ")
+        || line.starts_with("index ")
+    {
+        DiffLine::Header
+    } else if line.starts_with('+') {
+        DiffLine::Added
+    } else if line.starts_with('-') {
+        DiffLine::Removed
+    } else if line.starts_with("@@") {
+        DiffLine::Hunk
+    } else {
+        DiffLine::Context
+    }
+}
+
+/// Whether a file is shown as an image rather than as text.
+pub fn is_image(path: &str) -> bool {
+    matches!(
+        path.rsplit('.')
+            .next()
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg")
+    )
+}
+
+/// Content search across the files of the current space.
+#[derive(Clone, Debug, Default)]
+pub struct Search {
+    pub query: String,
+    pub matches: Vec<FileMatch>,
+    pub searching: bool,
+    pub truncated: bool,
+    pub generation: u64,
+}
+
+/// What a command palette entry does when chosen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaletteCommand {
+    ToggleLayer,
+    Search,
+    Refresh,
+    NewTab,
+    SplitRight,
+    SplitDown,
+    ClosePane,
+    NewSpace,
+    ShowDiff,
+    Save,
+    CloseDocument,
+    OpenInEditor,
+    CopySelection,
+    RenameTab,
+    RenameSpace,
+    CloseTab,
+    CloseSpace,
+    FocusSpace(String),
+    FocusAgent(String),
+    FocusPaneToward(crate::requests::Direction),
+    ResizePane(crate::requests::Direction),
+    SwapPane(crate::requests::Direction),
+    ToggleZoom,
+    RenamePane,
+    EditScrollback,
+    /// Gives right clicks in the focused pane to its program, or to herdr.
+    RightClickToProgram(bool),
+    /// Moves the shown tab one place left or right.
+    MoveTab(isize),
+    /// Moves the shown space one place up or down.
+    MoveSpace(isize),
+    ReloadConfig,
+    Help,
+    Integrations,
+    FindInPane,
+    /// The match of the last pane search before the one shown.
+    FindPrevious,
+    /// The shell prompt above (`false`) or below (`true`) the selection.
+    JumpToPrompt(bool),
+    /// The palette lists the space's files by name instead of actions.
+    GoToFile,
+    /// Selects what the command at the selection printed.
+    SelectCommandOutput,
+    ClearPane,
+    /// Moves the shown space to the top of the list.
+    MoveSpaceToTop,
+    /// A custom command from the server's configuration.
+    Custom(String),
+    OpenPalette,
+    GoTo,
+    Worktrees,
+    Previews,
+    /// Serves a folder over HTTP for a browser.
+    StartPreviewAt(String),
+    Assist,
+    OpenSsh,
+    OpenContainer,
+    Settings,
+    Paste,
+    FileOpen(String),
+    FileEditor(String),
+    FilePreview(String),
+    FileRename(String),
+    FileTrash(String),
+    FileDiff(String),
+    /// Saves a file or folder of the space on this machine.
+    FileDownload(String),
+    /// Puts text on the clipboard.
+    CopyText(String),
+    /// Show another machine.
+    SwitchMachine(usize),
+    /// Show another machine and focus one of its agents.
+    FocusAgentOn(usize, String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaletteEntry {
+    pub label: String,
+    /// The key, or where the agent or space is.
+    pub hint: String,
+    pub command: PaletteCommand,
+}
+
+fn action(label: &str, hint: &str, command: PaletteCommand) -> PaletteEntry {
+    PaletteEntry {
+        label: label.to_owned(),
+        hint: hint.to_owned(),
+        command,
+    }
+}
+
+/// Every palette entry: the window's actions with their keys, then the
+/// agents of every space most urgent first, then the spaces. Why agents
+/// across spaces here: it is the one list that ranks them all together.
+pub fn palette_entries(snapshot: Option<&ClientShellSnapshot>) -> Vec<PaletteEntry> {
+    use PaletteCommand::*;
+    let mut entries = vec![
+        action(
+            "Switch between Spaces and Files",
+            "Ctrl+Shift+E",
+            ToggleLayer,
+        ),
+        action("Search the files of this space", "Ctrl+Shift+F", Search),
+        action("Save the shown document", "Ctrl+S", Save),
+        action(
+            "Close the shown document or search",
+            "Ctrl+Shift+W",
+            CloseDocument,
+        ),
+        action(
+            "Show the document's changes against HEAD",
+            "Ctrl+Shift+D",
+            ShowDiff,
+        ),
+        action("List the files again", "Ctrl+Shift+R", Refresh),
+        action(
+            "Open the selected file in the terminal's editor",
+            "",
+            OpenInEditor,
+        ),
+        action("New terminal tab", "Ctrl+Shift+T", NewTab),
+        action("Split the focused pane right", "Ctrl+Shift+L", SplitRight),
+        action("Split the focused pane down", "Ctrl+Shift+J", SplitDown),
+        action("Close the focused pane", "Ctrl+Shift+X twice", ClosePane),
+        action(
+            "Copy the selected terminal text",
+            "Ctrl+Shift+C",
+            CopySelection,
+        ),
+        action("Rename the shown tab", "double-click the tab", RenameTab),
+        action("Close the shown tab", "× on the tab", CloseTab),
+        action("New space", "Ctrl+Shift+N", NewSpace),
+        action("Rename this space", "✎ on the space", RenameSpace),
+        action("Close this space", "× on the space", CloseSpace),
+        action(
+            "Focus the pane on the left",
+            "Ctrl+Alt+←",
+            FocusPaneToward(crate::requests::Direction::Left),
+        ),
+        action(
+            "Focus the pane on the right",
+            "Ctrl+Alt+→",
+            FocusPaneToward(crate::requests::Direction::Right),
+        ),
+        action(
+            "Focus the pane above",
+            "Ctrl+Alt+↑",
+            FocusPaneToward(crate::requests::Direction::Up),
+        ),
+        action(
+            "Focus the pane below",
+            "Ctrl+Alt+↓",
+            FocusPaneToward(crate::requests::Direction::Down),
+        ),
+        action(
+            "Grow the pane left",
+            "Ctrl+Alt+Shift+←",
+            ResizePane(crate::requests::Direction::Left),
+        ),
+        action(
+            "Grow the pane right",
+            "Ctrl+Alt+Shift+→",
+            ResizePane(crate::requests::Direction::Right),
+        ),
+        action(
+            "Grow the pane up",
+            "Ctrl+Alt+Shift+↑",
+            ResizePane(crate::requests::Direction::Up),
+        ),
+        action(
+            "Grow the pane down",
+            "Ctrl+Alt+Shift+↓",
+            ResizePane(crate::requests::Direction::Down),
+        ),
+        action(
+            "Swap the pane with the one on the left",
+            "",
+            SwapPane(crate::requests::Direction::Left),
+        ),
+        action(
+            "Swap the pane with the one on the right",
+            "",
+            SwapPane(crate::requests::Direction::Right),
+        ),
+        action(
+            "Swap the pane with the one above",
+            "",
+            SwapPane(crate::requests::Direction::Up),
+        ),
+        action(
+            "Swap the pane with the one below",
+            "",
+            SwapPane(crate::requests::Direction::Down),
+        ),
+        action(
+            "Zoom the pane over its tab, or back",
+            "Ctrl+Shift+Z",
+            ToggleZoom,
+        ),
+        action("Rename the focused pane", "", RenamePane),
+        action(
+            "Open the pane's scrollback in the editor",
+            "",
+            EditScrollback,
+        ),
+        action(
+            "Give right clicks to the pane's program",
+            "",
+            RightClickToProgram(true),
+        ),
+        action("Give right clicks to herdr", "", RightClickToProgram(false)),
+        action("Move the tab left", "", MoveTab(-1)),
+        action("Move the tab right", "", MoveTab(1)),
+        action("Move the space up", "", MoveSpace(-1)),
+        action("Move the space down", "", MoveSpace(1)),
+        action("Reload the server's configuration", "", ReloadConfig),
+        action("Move the space to the top", "", MoveSpaceToTop),
+        action("Find text in the focused pane", "", FindInPane),
+        action("Find the previous match in the pane", "", FindPrevious),
+        action("Go to a file by name", "", GoToFile),
+        action("Jump to the previous prompt", "", JumpToPrompt(false)),
+        action("Jump to the next prompt", "", JumpToPrompt(true)),
+        action("Select the command's output", "", SelectCommandOutput),
+        action("Clear the focused pane", "", ClearPane),
+        action("Agent integrations", "", Integrations),
+        action("Actions and keys", "F1", Help),
+        action(
+            "Go to an agent, with its request and result",
+            "Ctrl+Shift+G",
+            GoTo,
+        ),
+        action("Worktrees of this space", "", Worktrees),
+        action("Previews served for a browser", "", Previews),
+        action("Ask AI about the focused pane", "", Assist),
+        action("Open a space on an ssh host", "", OpenSsh),
+        action("Open a space in a container", "", OpenContainer),
+        action("Settings", "", Settings),
+    ];
+    let Some(snapshot) = snapshot else {
+        return entries;
+    };
+    entries.extend(snapshot.commands.iter().map(|command| {
+        PaletteEntry {
+            label: command
+                .description
+                .clone()
+                .unwrap_or_else(|| command.command_id.clone()),
+            hint: command.binding_label.clone(),
+            command: Custom(command.command_id.clone()),
+        }
+    }));
+    let space_label = |workspace_id: &str| {
+        snapshot
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.workspace_id == workspace_id)
+            .map(|workspace| workspace.label.clone())
+            .unwrap_or_default()
+    };
+    let mut agents = snapshot.agents.iter().collect::<Vec<_>>();
+    agents.sort_by_key(|agent| {
+        (
+            std::cmp::Reverse(status_rank(agent.agent_status)),
+            std::cmp::Reverse(agent.state_change_seq),
+        )
+    });
+    entries.extend(agents.into_iter().map(|agent| {
+        PaletteEntry {
+            label: format!("Agent {}", agent_label(agent)),
+            hint: format!(
+                "{:?} · {}",
+                agent.agent_status,
+                space_label(&agent.workspace_id)
+            )
+            .to_lowercase(),
+            command: FocusAgent(agent.pane_id.clone()),
+        }
+    }));
+    entries.extend(snapshot.workspaces.iter().map(|workspace| PaletteEntry {
+        label: format!("Space {}", workspace.label),
+        hint: workspace.branch.clone().unwrap_or_default(),
+        command: FocusSpace(workspace.workspace_id.clone()),
+    }));
+    entries
+}
+
+/// The palette entries of machines other than the shown one: each machine,
+/// and its agents most urgent first. `machines` holds each machine's index,
+/// name and snapshot.
+pub fn machine_palette_entries(
+    machines: &[(usize, String, Option<&ClientShellSnapshot>)],
+    shown: usize,
+) -> Vec<PaletteEntry> {
+    let mut entries = Vec::new();
+    for (index, label, snapshot) in machines {
+        if *index == shown {
+            continue;
+        }
+        entries.push(PaletteEntry {
+            label: format!("Machine {label}"),
+            hint: String::new(),
+            command: PaletteCommand::SwitchMachine(*index),
+        });
+        let Some(snapshot) = snapshot else {
+            continue;
+        };
+        let mut agents = snapshot.agents.iter().collect::<Vec<_>>();
+        agents.sort_by_key(|agent| {
+            (
+                std::cmp::Reverse(status_rank(agent.agent_status)),
+                std::cmp::Reverse(agent.state_change_seq),
+            )
+        });
+        entries.extend(agents.into_iter().map(|agent| PaletteEntry {
+            label: format!("Agent {}", agent_label(agent)),
+            hint: format!("{:?} · {label}", agent.agent_status).to_lowercase(),
+            command: PaletteCommand::FocusAgentOn(*index, agent.pane_id.clone()),
+        }));
+    }
+    entries
+}
+
+/// How well `query` matches `text`, ignoring case: its characters must
+/// appear in order. A match at the start ranks first, then every typed word
+/// starting a word of the text, then a match at a word's start, then any
+/// other; `None` when they do not all appear.
+fn palette_score(query: &str, text: &str) -> Option<u8> {
+    let text = text.to_lowercase();
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Some(0);
+    }
+    if text.starts_with(&query) {
+        return Some(4);
+    }
+    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).collect();
+    if query
+        .split_whitespace()
+        .all(|typed| words.iter().any(|word| word.starts_with(typed)))
+    {
+        return Some(3);
+    }
+    if text
+        .match_indices(&query)
+        .any(|(at, _)| text[..at].ends_with(|c: char| !c.is_alphanumeric()))
+    {
+        return Some(2);
+    }
+    let mut chars = text.chars();
+    query
+        .chars()
+        .all(|wanted| chars.any(|c| c == wanted))
+        .then_some(1)
+}
+
+/// The entries matching `query`, best first, keeping their order within a
+/// rank.
+pub fn palette_filter<'a>(query: &str, entries: &'a [PaletteEntry]) -> Vec<&'a PaletteEntry> {
+    let mut ranked = entries
+        .iter()
+        .filter_map(|entry| {
+            let text = format!("{} {}", entry.label, entry.hint);
+            palette_score(query, &text).map(|score| (score, entry))
+        })
+        .collect::<Vec<_>>();
+    ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    ranked.into_iter().map(|(_, entry)| entry).collect()
+}
+
+/// A notification shown in the window's corner for a while.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toast {
+    pub title: String,
+    pub body: Option<String>,
+    /// The machine it came from and the pane it is about, for a click.
+    pub machine: usize,
+    pub pane_id: Option<String>,
+    pub at: std::time::Instant,
+}
+
+/// The notifications on screen, newest first.
+#[derive(Clone, Debug, Default)]
+pub struct Toasts {
+    pub shown: Vec<Toast>,
+}
+
+impl Toasts {
+    /// How long a notification stays.
+    pub const LIFE: std::time::Duration = std::time::Duration::from_secs(8);
+    /// How many stay at once; older ones give way.
+    pub const MAX: usize = 4;
+
+    pub fn push(&mut self, toast: Toast) {
+        self.shown.insert(0, toast);
+        self.shown.truncate(Self::MAX);
+    }
+
+    /// Drops the ones shown long enough. Returns whether any went.
+    pub fn expire(&mut self, now: std::time::Instant) -> bool {
+        let before = self.shown.len();
+        self.shown
+            .retain(|toast| now.duration_since(toast.at) < Self::LIFE);
+        self.shown.len() != before
+    }
+}
+
+/// Closing that ends processes waits for a second press on the same thing
+/// within a short time, so one stray click or chord never ends them.
+#[derive(Clone, Debug, Default)]
+pub struct CloseGuard {
+    armed: Option<(String, std::time::Instant)>,
+}
+
+impl CloseGuard {
+    /// Counts as the first press on `target`, so the next press closes it.
+    /// Why apart from `press`: a choice from a menu already confirms, and
+    /// must not undo a first press made just before with a key.
+    pub fn arm(&mut self, target: &str, now: std::time::Instant) {
+        self.armed = Some((target.to_owned(), now));
+    }
+
+    /// Whether this press on `target` confirms an earlier one; otherwise it
+    /// becomes the first press.
+    pub fn press(
+        &mut self,
+        target: &str,
+        now: std::time::Instant,
+        within: std::time::Duration,
+    ) -> bool {
+        let confirmed = self
+            .armed
+            .as_ref()
+            .is_some_and(|(armed, at)| armed == target && now.duration_since(*at) <= within);
+        self.armed = if confirmed {
+            None
+        } else {
+            Some((target.to_owned(), now))
+        };
+        confirmed
+    }
+}
+
+/// The most files one replacement may change, as `files.replace` allows.
+const MAX_REPLACE_FILES: usize = 1000;
+
+impl Search {
+    /// The files a replacement of every match reads, each once. Why refused
+    /// when truncated: the matches past the limit would stay as they were.
+    pub fn replace_paths(&self) -> Result<Vec<String>, String> {
+        if self.searching {
+            return Err("wait for the search to finish".into());
+        }
+        if self.truncated {
+            return Err("narrow the search; it stopped at the match limit".into());
+        }
+        let paths: BTreeSet<_> = self.matches.iter().map(|m| m.path.clone()).collect();
+        if paths.is_empty() {
+            return Err("nothing to replace".into());
+        }
+        if paths.len() > MAX_REPLACE_FILES {
+            return Err(format!(
+                "narrow the search to at most {MAX_REPLACE_FILES} files"
+            ));
+        }
+        Ok(paths.into_iter().collect())
+    }
+
+    /// One file's change, `None` when the replacement leaves it as it is.
+    /// The window searches literally and ignores case, so the replacement
+    /// does too.
+    pub fn plan_file(
+        &self,
+        replacement: &str,
+        path: &str,
+        revision: &str,
+        text: &str,
+    ) -> Result<Option<Replacement>, String> {
+        let found: Vec<_> = self.matches.iter().filter(|m| m.path == path).collect();
+        if found.iter().any(|m| m.revision != revision) {
+            return Err(format!("{path} changed; search again before replacing"));
+        }
+        let offsets: Vec<_> = found.iter().map(|m| (m.start, m.end)).collect();
+        let after = herdr::api::replace::replaced_text(
+            &herdr::api::replace::ReplaceQuery {
+                query: &self.query,
+                regex: false,
+                case_sensitive: false,
+                whole_word: false,
+                replacement,
+            },
+            text,
+            &offsets,
+        )?;
+        if after == text {
+            return Ok(None);
+        }
+        let change = |text: String| FileChange {
+            path: path.to_owned(),
+            revision: revision.to_owned(),
+            text,
+        };
+        Ok(Some(Replacement {
+            lines: changed_lines(text, &after),
+            before: change(text.to_owned()),
+            after: change(after),
+        }))
+    }
+}
+
+/// One file of a replacement, as read and as it will be written.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replacement {
+    pub before: FileChange,
+    pub after: FileChange,
+    /// (line number, old line, new line) for each line that differs.
+    pub lines: Vec<(usize, Option<String>, Option<String>)>,
+}
+
+/// A replacement being prepared from the files it reads, then applied.
+#[derive(Clone, Debug, Default)]
+pub struct ReplacePlan {
+    pub replacement: String,
+    /// Files still being read.
+    pub waiting: BTreeSet<String>,
+    pub files: Vec<Replacement>,
+    pub error: Option<String>,
+    /// The search generation the plan follows; a newer search drops it.
+    pub generation: u64,
+}
+
+impl ReplacePlan {
+    pub fn ready(&self) -> bool {
+        self.waiting.is_empty() && self.error.is_none()
+    }
+}
+
+/// Lines that differ between two versions, compared by position as the
+/// replacement keeps the line count unless the replacement holds newlines.
+pub fn changed_lines(before: &str, after: &str) -> Vec<(usize, Option<String>, Option<String>)> {
+    let old: Vec<_> = before.lines().collect();
+    let new: Vec<_> = after.lines().collect();
+    (0..old.len().max(new.len()))
+        .filter(|&index| old.get(index) != new.get(index))
+        .map(|index| {
+            (
+                index + 1,
+                old.get(index).map(|line| (*line).to_owned()),
+                new.get(index).map(|line| (*line).to_owned()),
+            )
+        })
+        .collect()
+}
+
+/// What undoing an applied replacement writes: each original text against
+/// the revision the replacement left, for the files it changed.
+pub fn undo_changes(
+    originals: &[FileChange],
+    written: &[(String, Option<String>)],
+) -> Vec<FileChange> {
+    written
+        .iter()
+        .filter_map(|(path, revision)| {
+            let revision = revision.clone()?;
+            let original = originals.iter().find(|change| &change.path == path)?;
+            Some(FileChange {
+                path: path.clone(),
+                revision,
+                text: original.text.clone(),
+            })
+        })
+        .collect()
+}
+
+/// The window's whole state.
+#[derive(Default)]
+pub struct Model {
+    /// A pane clicked whose focus the server has not reported yet.
+    requested_focus: Option<String>,
+    pub snapshot: Option<ClientShellSnapshot>,
+    pub surface: Option<PaneSurfaceFrame>,
+    pub layer: Layer,
+    pub files: FilesTree,
+    pub documents: Vec<Document>,
+    pub main: Option<MainTab>,
+    pub search: Search,
+    /// Files open in preview tabs, in the order they were opened.
+    pub previews: Vec<String>,
+    /// A replacement of the search's matches being prepared.
+    pub replace: Option<ReplacePlan>,
+    /// What undoes the last applied replacement.
+    pub replace_undo: Vec<FileChange>,
+    pub diffs: std::collections::HashMap<String, DiffView>,
+    pub status: String,
+}
+
+impl Model {
+    /// A fresh model for another machine, keeping what belongs to the
+    /// window: the shown layer, and the search generation. Why the
+    /// generation: the server keeps one latest generation per window and
+    /// answers an older search as cancelled, so counting again from zero
+    /// would empty every search after coming back.
+    pub fn for_another_machine(&self) -> Model {
+        Model {
+            layer: self.layer,
+            search: Search {
+                generation: self.search.generation,
+                ..Search::default()
+            },
+            ..Model::default()
+        }
+    }
+
+    pub fn main_tab(&self) -> MainTab {
+        self.main.clone().unwrap_or(MainTab::Terminals)
+    }
+
+    pub fn document(&self, path: &str) -> Option<&Document> {
+        self.documents.iter().find(|document| document.path == path)
+    }
+
+    pub fn document_mut(&mut self, path: &str) -> Option<&mut Document> {
+        self.documents
+            .iter_mut()
+            .find(|document| document.path == path)
+    }
+
+    /// The focused space changed, or a first snapshot arrived. Returns the
+    /// workspace whose files should now be listed: the files follow the space.
+    /// The pane typing goes to. Why the clicked pane first: until the
+    /// server reports its focus, the snapshot still names the old pane, and
+    /// a command typed right after the click would run there.
+    pub fn input_pane(&self) -> Option<String> {
+        self.requested_focus.clone().or_else(|| {
+            self.snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.focused_pane_id.clone())
+        })
+    }
+
+    pub fn request_focus(&mut self, pane_id: &str) {
+        self.requested_focus = Some(pane_id.to_owned());
+    }
+
+    /// The server refused to focus `pane_id`; typing goes where it focuses.
+    pub fn focus_failed(&mut self, pane_id: &str) {
+        if self.requested_focus.as_deref() == Some(pane_id) {
+            self.requested_focus = None;
+        }
+    }
+
+    pub fn apply_snapshot(&mut self, snapshot: ClientShellSnapshot) -> Option<String> {
+        if let Some(requested) = self.requested_focus.as_deref() {
+            let acknowledged = snapshot.focused_pane_id.as_deref() == Some(requested);
+            let gone = !snapshot.panes.iter().any(|pane| pane.pane_id == requested);
+            if acknowledged || gone {
+                self.requested_focus = None;
+            }
+        }
+        let focused = snapshot.focused_workspace_id.clone();
+        self.snapshot = Some(snapshot);
+        if focused.is_some() && self.files.workspace_id != focused {
+            self.files.reset(focused.clone());
+            return focused;
+        }
+        None
+    }
+
+    /// Opens `path` in the main area, or brings it forward. Returns whether
+    /// it still has to be read.
+    pub fn open_document(&mut self, path: &str) -> bool {
+        self.main = Some(MainTab::Document(path.to_owned()));
+        self.document(path).is_none()
+    }
+
+    /// The documents to read again for changes made on disk: the unedited
+    /// ones, with the revision each was read at.
+    pub fn documents_to_poll(&self) -> Vec<(String, String, Option<String>)> {
+        self.documents
+            .iter()
+            .filter(|document| !document.revision.is_empty())
+            .map(|document| {
+                (
+                    document.path.clone(),
+                    document.revision.clone(),
+                    document.workspace_id.clone(),
+                )
+            })
+            .collect()
+    }
+
+    /// Closes a document tab and shows its neighbour.
+    /// Shows `path` in its preview tab, opening one when it has none.
+    pub fn open_preview(&mut self, path: &str) {
+        if !self.previews.iter().any(|open| open == path) {
+            self.previews.push(path.to_owned());
+        }
+        self.main = Some(MainTab::Preview(path.to_owned()));
+    }
+
+    /// Closes `path`'s preview tab, showing the neighbouring preview, or
+    /// the document it previewed, when it was the one shown.
+    pub fn close_preview(&mut self, path: &str) {
+        let Some(index) = self.previews.iter().position(|open| open == path) else {
+            return;
+        };
+        self.previews.remove(index);
+        if self.main == Some(MainTab::Preview(path.to_owned())) {
+            self.main = self
+                .previews
+                .get(index.min(self.previews.len().saturating_sub(1)))
+                .map(|open| MainTab::Preview(open.clone()))
+                .or_else(|| {
+                    self.document(path)
+                        .map(|document| MainTab::Document(document.path.clone()))
+                });
+        }
+    }
+
+    /// Closes a document, but one with unsaved edits only on a second press
+    /// within `within`. Returns whether it closed.
+    pub fn close_document_guarded(
+        &mut self,
+        path: &str,
+        guard: &mut CloseGuard,
+        now: std::time::Instant,
+        within: std::time::Duration,
+    ) -> bool {
+        let dirty = self.document(path).is_some_and(Document::dirty);
+        if dirty && !guard.press(&format!("document:{path}"), now, within) {
+            return false;
+        }
+        self.close_document(path);
+        true
+    }
+
+    pub fn close_document(&mut self, path: &str) {
+        let Some(index) = self.documents.iter().position(|d| d.path == path) else {
+            return;
+        };
+        self.documents.remove(index);
+        if self.main == Some(MainTab::Document(path.to_owned())) {
+            self.main = self
+                .documents
+                .get(index.min(self.documents.len().saturating_sub(1)))
+                .map(|document| MainTab::Document(document.path.clone()));
+        }
+    }
+
+    /// A read answer for `path`, opened from `workspace_id` when new.
+    pub fn apply_document(
+        &mut self,
+        path: String,
+        text: String,
+        revision: String,
+        workspace_id: Option<String>,
+    ) {
+        match self.document_mut(&path) {
+            Some(document) => document.apply_read(text, revision),
+            None => self.documents.push(Document {
+                workspace_id,
+                ..Document::new(path, text, revision)
+            }),
+        }
+    }
+}
+
+/// The files whose path holds every word of `query`, ignoring case: those
+/// with the first word in their own name first, then shorter paths.
+pub fn file_matches<'a>(entries: &'a [String], query: &str, limit: usize) -> Vec<&'a str> {
+    let words = query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>();
+    let mut found = entries
+        .iter()
+        .filter_map(|entry| {
+            let lower = entry.to_lowercase();
+            if !words.iter().all(|word| lower.contains(word.as_str())) {
+                return None;
+            }
+            let name = lower.rsplit('/').next().unwrap_or(&lower);
+            let in_name = words
+                .first()
+                .is_none_or(|word| name.contains(word.as_str()));
+            Some((!in_name, entry.len(), entry.as_str()))
+        })
+        .collect::<Vec<_>>();
+    found.sort_unstable();
+    found
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, entry)| entry)
+        .collect()
+}
+
+/// Whether a pressed key is the one a binding names. A symbol such as `+`
+/// that the keyboard types with shift matches by the character it types,
+/// since the binding names the character, not the key under it.
+pub fn key_matches(binding: &herdr::DirectKey, pressed: &gpui::Keystroke) -> bool {
+    let held = &pressed.modifiers;
+    if held.control != binding.ctrl
+        || held.alt != binding.alt
+        || held.platform != binding.platform
+        || held.function
+    {
+        return false;
+    }
+    if pressed.key.eq_ignore_ascii_case(&binding.key) && held.shift == binding.shift {
+        return true;
+    }
+    let symbol = binding.key.chars().count() == 1
+        && !binding.key.chars().all(char::is_alphanumeric)
+        && !binding.shift;
+    symbol && pressed.key_char.as_deref() == Some(binding.key.as_str())
+}
+
+/// What a key does in the prefix sequence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrefixStep {
+    /// Not part of a sequence: the key goes on as usual.
+    Pass,
+    /// The prefix: wait for the next key.
+    Arm,
+    /// The key after the prefix runs this custom command.
+    Run(String),
+    /// The prefix twice: send the prefix itself to the program.
+    Literal,
+    /// A key after the prefix that names nothing.
+    Drop,
+}
+
+/// Where a key falls in the prefix sequence, `armed` after a prefix.
+/// Why the prefix passes through when no custom command sits behind it:
+/// the window's own chords need no prefix, so taking the key would only
+/// cost the program under it.
+pub fn prefix_step(
+    armed: bool,
+    snapshot: &ClientShellSnapshot,
+    pressed: &gpui::Keystroke,
+) -> PrefixStep {
+    let behind = snapshot
+        .commands
+        .iter()
+        .filter_map(|command| {
+            let keys = command
+                .binding_labels
+                .iter()
+                .filter_map(|label| herdr::prefix_key(label))
+                .collect::<Vec<_>>();
+            (!keys.is_empty()).then_some((command, keys))
+        })
+        .collect::<Vec<_>>();
+    if behind.is_empty() {
+        return PrefixStep::Pass;
+    }
+    let is_prefix = herdr::prefix_keys(snapshot.server_keybindings_toml.as_deref())
+        .iter()
+        .any(|key| key_matches(key, pressed));
+    if !armed {
+        return if is_prefix {
+            PrefixStep::Arm
+        } else {
+            PrefixStep::Pass
+        };
+    }
+    if is_prefix {
+        return PrefixStep::Literal;
+    }
+    behind
+        .iter()
+        .find(|(_, keys)| keys.iter().any(|key| key_matches(key, pressed)))
+        .map(|(command, _)| PrefixStep::Run(command.command_id.clone()))
+        .unwrap_or(PrefixStep::Drop)
+}
+
+/// The custom command whose key, pressed without the prefix, this is.
+/// Why prefix keys are left to the palette: this window has no prefix
+/// mode, and inventing one would take a key from every terminal program.
+pub fn custom_command_for(
+    snapshot: &ClientShellSnapshot,
+    pressed: &gpui::Keystroke,
+) -> Option<String> {
+    snapshot
+        .commands
+        .iter()
+        .find(|command| {
+            command
+                .binding_labels
+                .iter()
+                .filter_map(|label| herdr::direct_key(label))
+                .any(|binding| key_matches(&binding, pressed))
+        })
+        .map(|command| command.command_id.clone())
+}
+
+#[cfg(test)]
+pub(crate) mod tests_support {
+    use super::*;
+    use herdr::protocol::{ClientShellPane, ClientShellTab};
+
+    pub(crate) fn workspace(id: &str, label: &str, focused: bool) -> ClientShellWorkspace {
+        ClientShellWorkspace {
+            workspace_id: id.into(),
+            active_tab_id: format!("tab_{id}"),
+            new_workspace_cwd: "/".into(),
+            number: 1,
+            label: label.into(),
+            custom_label: false,
+            branch: Some("main".into()),
+            git_ahead_behind: None,
+            tokens: Vec::new(),
+            worktree: None,
+            focused,
+            agent_status: AgentStatus::Idle,
+            pane_git: None,
+        }
+    }
+
+    pub(crate) fn agent(
+        pane: &str,
+        workspace: &str,
+        name: &str,
+        status: AgentStatus,
+        seq: u64,
+    ) -> ClientShellAgent {
+        ClientShellAgent {
+            pane_id: pane.into(),
+            workspace_id: workspace.into(),
+            tab_id: format!("tab_{workspace}"),
+            name: Some(name.into()),
+            display_agent: None,
+            agent: None,
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: None,
+            agent_status: status,
+            state_change_seq: seq,
+            state_labels: Vec::new(),
+            tokens: Vec::new(),
+            focused: false,
+        }
+    }
+
+    pub(crate) fn pane(id: &str, workspace: &str) -> ClientShellPane {
+        ClientShellPane {
+            pane_id: id.into(),
+            workspace_id: workspace.into(),
+            tab_id: format!("tab_{workspace}"),
+            label: None,
+            cwd: None,
+            foreground_cwd: None,
+            focused: true,
+            right_click_passthrough: false,
+            container: None,
+            ssh_host: None,
+            disconnected: None,
+            recording: None,
+        }
+    }
+
+    pub(crate) fn snapshot() -> ClientShellSnapshot {
+        ClientShellSnapshot {
+            boot_id: "boot".into(),
+            revision: 1,
+            config_diagnostic: None,
+            product_announcement: None,
+            update_available: None,
+            update_install_command: String::new(),
+            server_keybindings_toml: None,
+            latest_release_notes_available: false,
+            integration_updates_available: false,
+            worktree_directory: String::new(),
+            release_notes: None,
+            focused_workspace_id: Some("a".into()),
+            focused_tab_id: Some("tab_a".into()),
+            focused_pane_id: Some("pa".into()),
+            tab_bar_right: Vec::new(),
+            tab_bar_right_separator: String::new(),
+            agent_view_label: None,
+            agent_order: Vec::new(),
+            workspaces: vec![workspace("a", "alpha", true), workspace("b", "beta", false)],
+            tabs: ["a", "b"]
+                .into_iter()
+                .map(|id| ClientShellTab {
+                    tab_id: format!("tab_{id}"),
+                    workspace_id: id.into(),
+                    number: 1,
+                    label: "1".into(),
+                    custom_label: false,
+                    zoomed: false,
+                    focused: id == "a",
+                    agent_status: AgentStatus::Idle,
+                })
+                .collect(),
+            panes: vec![pane("pa", "a"), pane("pb", "b")],
+            agents: vec![
+                agent("p1", "a", "first", AgentStatus::Idle, 1),
+                agent("p2", "a", "second", AgentStatus::Blocked, 2),
+                agent("p3", "b", "third", AgentStatus::Blocked, 3),
+            ],
+            commands: Vec::new(),
+        }
+    }
+
+    pub(crate) fn entry(name: &str, kind: DirectoryEntryKind) -> DirectoryEntry {
+        DirectoryEntry {
+            name: name.into(),
+            kind,
+            target_kind: None,
+            size: None,
+            mtime: None,
+            hidden: false,
+            ignored: Some(false),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tests_support::*;
+    use super::*;
+
+    fn found(path: &str, revision: &str, start: usize, end: usize) -> FileMatch {
+        FileMatch {
+            path: path.into(),
+            revision: revision.into(),
+            start,
+            end,
+            line: 1,
+            text: String::new(),
+            matched: String::new(),
+            replacement: None,
+            context: None,
+        }
+    }
+
+    fn searched(matches: Vec<FileMatch>) -> Search {
+        Search {
+            query: "foo".into(),
+            matches,
+            ..Search::default()
+        }
+    }
+
+    #[test]
+    fn the_palette_ranks_agents_across_spaces_after_the_actions() {
+        let entries = palette_entries(Some(&snapshot()));
+        let agents = entries
+            .iter()
+            .filter_map(|entry| match &entry.command {
+                PaletteCommand::FocusAgent(pane) => Some(pane.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(agents, ["p3", "p2", "p1"], "blocked first, newest first");
+        assert!(entries
+            .iter()
+            .any(|entry| entry.command == PaletteCommand::FocusSpace("b".into())));
+        assert!(matches!(entries[0].command, PaletteCommand::ToggleLayer));
+        assert!(entries
+            .iter()
+            .any(|entry| entry.command == PaletteCommand::ToggleZoom));
+        for command in [
+            PaletteCommand::GoToFile,
+            PaletteCommand::JumpToPrompt(false),
+            PaletteCommand::JumpToPrompt(true),
+            PaletteCommand::SelectCommandOutput,
+            PaletteCommand::ClearPane,
+        ] {
+            assert!(entries.iter().any(|entry| entry.command == command));
+        }
+        let mut with_command = snapshot();
+        with_command
+            .commands
+            .push(herdr::protocol::ClientShellCommand {
+                command_id: "deploy".into(),
+                binding_label: "prefix+D".into(),
+                binding_labels: Vec::new(),
+                action: herdr::protocol::ClientShellCommandAction::Shell,
+                description: Some("Deploy the app".into()),
+            });
+        assert!(palette_entries(Some(&with_command)).iter().any(|entry| {
+            entry.command == PaletteCommand::Custom("deploy".into())
+                && entry.label == "Deploy the app"
+        }));
+    }
+
+    fn pressed(key: &str, key_char: Option<&str>, control: bool, shift: bool) -> gpui::Keystroke {
+        gpui::Keystroke {
+            modifiers: gpui::Modifiers {
+                control,
+                shift,
+                ..Default::default()
+            },
+            key: key.into(),
+            key_char: key_char.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn another_machine_starts_fresh_but_keeps_the_layer_and_the_search_generation() {
+        let mut model = Model {
+            layer: Layer::Files,
+            ..Model::default()
+        };
+        model.search.generation = 7;
+        model.search.query = "fn".into();
+        model.status = "old".into();
+        let next = model.for_another_machine();
+        assert_eq!(next.layer, Layer::Files);
+        assert_eq!(
+            next.search.generation, 7,
+            "the server drops a search older than one it has seen"
+        );
+        assert!(next.search.query.is_empty());
+        assert!(next.status.is_empty());
+    }
+
+    #[test]
+    fn files_match_every_word_and_names_come_before_folders() {
+        let entries: Vec<String> = [
+            "src/app/render.rs",
+            "docs/render/notes.md",
+            "src/render.rs",
+            "README.md",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(
+            file_matches(&entries, "render", 10),
+            ["src/render.rs", "src/app/render.rs", "docs/render/notes.md"]
+        );
+        assert_eq!(
+            file_matches(&entries, "APP rend", 10),
+            ["src/app/render.rs"]
+        );
+        assert_eq!(file_matches(&entries, "render", 1), ["src/render.rs"]);
+        assert_eq!(
+            file_matches(&entries, "", 2).len(),
+            2,
+            "no words lists the first files"
+        );
+    }
+
+    #[test]
+    fn the_prefix_waits_for_a_custom_command_key_and_twice_sends_itself() {
+        let mut with = snapshot();
+        with.server_keybindings_toml = Some("[keys]\nprefix = \"ctrl+a\"\n".into());
+        let ctrl_a = pressed("a", None, true, false);
+        let plain_g = pressed("g", Some("g"), false, false);
+        assert_eq!(
+            prefix_step(false, &with, &ctrl_a),
+            PrefixStep::Pass,
+            "without a command behind the prefix, the key stays the program's"
+        );
+        with.commands.push(herdr::protocol::ClientShellCommand {
+            command_id: "lazygit".into(),
+            binding_label: "prefix+g".into(),
+            binding_labels: vec!["prefix+g".into()],
+            action: herdr::protocol::ClientShellCommandAction::Pane,
+            description: None,
+        });
+        assert_eq!(prefix_step(false, &with, &ctrl_a), PrefixStep::Arm);
+        assert_eq!(prefix_step(false, &with, &plain_g), PrefixStep::Pass);
+        assert_eq!(
+            prefix_step(true, &with, &plain_g),
+            PrefixStep::Run("lazygit".into())
+        );
+        assert_eq!(prefix_step(true, &with, &ctrl_a), PrefixStep::Literal);
+        assert_eq!(
+            prefix_step(true, &with, &pressed("x", Some("x"), false, false)),
+            PrefixStep::Drop
+        );
+    }
+
+    #[test]
+    fn a_custom_command_runs_from_its_direct_key_but_not_from_a_prefix_key() {
+        let mut with = snapshot();
+        for (id, labels) in [
+            ("deploy", vec!["ctrl+shift+d"]),
+            ("lint", vec!["prefix+l", "ctrl++"]),
+        ] {
+            with.commands.push(herdr::protocol::ClientShellCommand {
+                command_id: id.into(),
+                binding_label: labels.join(" / "),
+                binding_labels: labels.into_iter().map(str::to_owned).collect(),
+                action: herdr::protocol::ClientShellCommandAction::Shell,
+                description: None,
+            });
+        }
+        assert_eq!(
+            custom_command_for(&with, &pressed("d", Some("D"), true, true)).as_deref(),
+            Some("deploy")
+        );
+        assert_eq!(
+            custom_command_for(&with, &pressed("d", Some("d"), true, false)),
+            None
+        );
+        assert_eq!(
+            custom_command_for(&with, &pressed("l", Some("l"), false, false)),
+            None
+        );
+        assert_eq!(
+            custom_command_for(&with, &pressed("=", Some("+"), true, true)).as_deref(),
+            Some("lint"),
+            "a symbol typed with shift matches by the character it types"
+        );
+    }
+
+    #[test]
+    fn the_palette_lists_other_machines_and_their_agents() {
+        let other = snapshot();
+        let machines = vec![
+            (0, "local".to_owned(), None),
+            (1, "build".to_owned(), Some(&other)),
+            (2, "gpu".to_owned(), None),
+        ];
+        let entries = machine_palette_entries(&machines, 0);
+        let commands = entries
+            .iter()
+            .map(|entry| &entry.command)
+            .collect::<Vec<_>>();
+        assert_eq!(commands[0], &PaletteCommand::SwitchMachine(1));
+        assert_eq!(commands[1], &PaletteCommand::FocusAgentOn(1, "p3".into()));
+        assert_eq!(commands.last(), Some(&&PaletteCommand::SwitchMachine(2)));
+        assert!(entries
+            .iter()
+            .all(|entry| entry.command != PaletteCommand::SwitchMachine(0)));
+        assert!(entries[1].hint.contains("build"));
+    }
+
+    #[test]
+    fn the_palette_matches_in_order_and_ranks_starts_first() {
+        let entries = vec![
+            action(
+                "Split the focused pane down",
+                "Ctrl+Shift+J",
+                PaletteCommand::SplitDown,
+            ),
+            action(
+                "Space split-work",
+                "",
+                PaletteCommand::FocusSpace("w".into()),
+            ),
+            action("New space", "", PaletteCommand::NewSpace),
+        ];
+        let labels = |query: &str| {
+            palette_filter(query, &entries)
+                .iter()
+                .map(|entry| entry.label.as_str())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            labels("split"),
+            ["Split the focused pane down", "Space split-work"]
+        );
+        assert_eq!(labels("nsp"), ["New space"]);
+        assert_eq!(labels("split d")[0], "Split the focused pane down");
+        assert_eq!(labels("SPACE"), ["Space split-work", "New space"]);
+        assert_eq!(labels("").len(), 3);
+        assert!(labels("zzz").is_empty());
+    }
+
+    #[test]
+    fn a_preview_opens_once_in_its_own_tab_and_closing_shows_a_neighbour() {
+        let mut model = Model::default();
+        model.open_preview("/r/a.md");
+        model.open_preview("/r/b.png");
+        model.open_preview("/r/a.md");
+        assert_eq!(model.previews, ["/r/a.md", "/r/b.png"]);
+        assert_eq!(model.main_tab(), MainTab::Preview("/r/a.md".into()));
+
+        model.close_preview("/r/a.md");
+        assert_eq!(model.main_tab(), MainTab::Preview("/r/b.png".into()));
+        model.documents.push(Document::new(
+            "/r/b.png".into(),
+            String::new(),
+            String::new(),
+        ));
+        model.close_preview("/r/b.png");
+        assert_eq!(
+            model.main_tab(),
+            MainTab::Document("/r/b.png".into()),
+            "the last preview gives way to its document"
+        );
+        model.open_preview("/r/c.md");
+        model.main = Some(MainTab::Terminals);
+        model.close_preview("/r/c.md");
+        assert_eq!(
+            model.main_tab(),
+            MainTab::Terminals,
+            "a hidden preview leaves the view alone"
+        );
+    }
+
+    #[test]
+    fn notifications_stack_newest_first_and_leave_after_a_while() {
+        let start = std::time::Instant::now();
+        let toast = |title: &str, at| Toast {
+            title: title.into(),
+            body: None,
+            machine: 0,
+            pane_id: None,
+            at,
+        };
+        let mut toasts = Toasts::default();
+        for index in 0..6 {
+            toasts.push(toast(&format!("t{index}"), start));
+        }
+        let titles = toasts
+            .shown
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(titles, ["t5", "t4", "t3", "t2"]);
+        toasts.push(toast("late", start + Toasts::LIFE));
+        assert!(!toasts.expire(start + Toasts::LIFE / 2));
+        assert!(toasts.expire(start + Toasts::LIFE));
+        assert_eq!(toasts.shown.len(), 1);
+        assert_eq!(toasts.shown[0].title, "late");
+    }
+
+    #[test]
+    fn a_folded_space_hides_its_agents_and_keeps_its_row() {
+        let rows = space_rows(&snapshot());
+        let folded = std::collections::HashSet::from(["a".to_owned()]);
+        let labels = without_folded_agents(rows, &folded)
+            .iter()
+            .map(|row| match row {
+                SpaceRow::Space { label, .. }
+                | SpaceRow::Agent { label, .. }
+                | SpaceRow::View { label } => label.clone(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["alpha", "beta", "third"]);
+    }
+
+    #[test]
+    fn closing_needs_a_second_press_on_the_same_target_in_time() {
+        let mut guard = CloseGuard::default();
+        let start = std::time::Instant::now();
+        let within = std::time::Duration::from_secs(2);
+        assert!(!guard.press("tab:t1", start, within));
+        assert!(
+            !guard.press("tab:t2", start, within),
+            "another target starts over"
+        );
+        assert!(guard.press("tab:t2", start + within / 2, within));
+        assert!(!guard.press("tab:t2", start + within, within), "used up");
+        assert!(
+            !guard.press("tab:t2", start + within * 3, within),
+            "too late"
+        );
+        guard.press("pane:p1", start, within);
+        guard.arm("pane:p1", start);
+        assert!(
+            guard.press("pane:p1", start, within),
+            "an armed target closes on its press"
+        );
+    }
+
+    #[test]
+    fn a_replacement_reads_each_matched_file_once() {
+        let search = searched(vec![
+            found("/r/b", "1", 0, 3),
+            found("/r/a", "1", 0, 3),
+            found("/r/b", "1", 8, 11),
+        ]);
+        assert_eq!(search.replace_paths().unwrap(), ["/r/a", "/r/b"]);
+    }
+
+    #[test]
+    fn a_truncated_or_running_search_cannot_be_replaced() {
+        let mut search = searched(vec![found("/r/a", "1", 0, 3)]);
+        search.truncated = true;
+        assert!(search.replace_paths().is_err());
+        search.truncated = false;
+        search.searching = true;
+        assert!(search.replace_paths().is_err());
+        assert!(searched(Vec::new()).replace_paths().is_err());
+    }
+
+    #[test]
+    fn a_file_plan_replaces_its_matches_and_lists_the_changed_lines() {
+        let search = searched(vec![found("/r/a", "7", 4, 7)]);
+        let plan = search
+            .plan_file("bar", "/r/a", "7", "one\nfoo\nthree\n")
+            .unwrap()
+            .expect("a change");
+        assert_eq!(plan.after.text, "one\nbar\nthree\n");
+        assert_eq!(plan.after.revision, "7");
+        assert_eq!(plan.before.text, "one\nfoo\nthree\n");
+        assert_eq!(
+            plan.lines,
+            [(2, Some("foo".to_owned()), Some("bar".to_owned()))]
+        );
+    }
+
+    #[test]
+    fn a_file_changed_since_the_search_is_refused() {
+        let search = searched(vec![found("/r/a", "7", 0, 3)]);
+        assert!(search.plan_file("x", "/r/a", "8", "foo").is_err());
+        assert_eq!(search.plan_file("foo", "/r/a", "7", "foo").unwrap(), None);
+    }
+
+    #[test]
+    fn undo_writes_the_originals_against_the_new_revisions() {
+        let originals = vec![FileChange {
+            path: "/r/a".into(),
+            revision: "1".into(),
+            text: "old".into(),
+        }];
+        let undo = undo_changes(
+            &originals,
+            &[("/r/a".into(), Some("2".into())), ("/r/b".into(), None)],
+        );
+        assert_eq!(
+            undo,
+            [FileChange {
+                path: "/r/a".into(),
+                revision: "2".into(),
+                text: "old".into(),
+            }]
+        );
+    }
+
+    #[test]
+    fn agents_are_listed_under_their_space_most_urgent_first() {
+        let rows = space_rows(&snapshot());
+        let labels = rows
+            .iter()
+            .map(|row| match row {
+                SpaceRow::Space { label, .. }
+                | SpaceRow::Agent { label, .. }
+                | SpaceRow::View { label } => label.as_str(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["alpha", "second", "first", "beta", "third"]);
+    }
+
+    #[test]
+    fn an_agent_view_lists_its_agents_flat_in_its_order_with_their_space() {
+        let mut projected = snapshot();
+        projected.agent_view_label = Some("review".into());
+        projected.agent_order = vec!["p3".into(), "p1".into()];
+        let rows = space_rows(&projected);
+        assert_eq!(
+            rows[0],
+            SpaceRow::View {
+                label: "review".into()
+            }
+        );
+        let agents = rows[1..]
+            .iter()
+            .map(|row| match row {
+                SpaceRow::Agent { pane_id, tab, .. } => (pane_id.as_str(), tab.as_deref()),
+                other => panic!("only agents follow the label: {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(agents, [("p3", Some("beta")), ("p1", Some("alpha"))]);
+    }
+
+    #[test]
+    fn a_document_keeps_the_space_it_was_opened_from() {
+        let mut model = Model::default();
+        model.apply_document("/srv/a".into(), "x".into(), "r1".into(), Some("b".into()));
+        model.apply_document("/srv/a".into(), "y".into(), "r2".into(), Some("a".into()));
+        assert_eq!(
+            model.documents[0].workspace_id.as_deref(),
+            Some("b"),
+            "a reread keeps the space"
+        );
+        assert_eq!(
+            model.documents_to_poll(),
+            [("/srv/a".to_owned(), "r2".to_owned(), Some("b".to_owned()))]
+        );
+    }
+
+    #[test]
+    fn a_tab_is_named_only_when_its_space_has_several() {
+        let rows = space_rows(&snapshot());
+        assert!(rows
+            .iter()
+            .all(|row| !matches!(row, SpaceRow::Agent { tab: Some(_), .. })));
+    }
+
+    #[test]
+    fn the_badge_counts_blocked_agents_outside_the_focused_space() {
+        assert_eq!(blocked_elsewhere(&snapshot()), 1);
+    }
+
+    #[test]
+    fn the_current_space_names_its_branch_or_its_location_off_the_host() {
+        let mut projected = snapshot();
+        let space = current_space(&projected).unwrap();
+        assert_eq!(space.label, "alpha");
+        assert_eq!(space.detail.as_deref(), Some("main"));
+        assert!(!space.off_host);
+
+        projected.panes[0].ssh_host = Some("buildbox".into());
+        let space = current_space(&projected).unwrap();
+        assert_eq!(space.detail.as_deref(), Some("⇢ buildbox"));
+        assert!(space.off_host);
+    }
+
+    #[test]
+    fn the_files_follow_the_focused_space() {
+        let mut model = Model::default();
+        assert_eq!(model.apply_snapshot(snapshot()), Some("a".into()));
+        assert_eq!(
+            model.apply_snapshot(snapshot()),
+            None,
+            "the same space lists once"
+        );
+        let mut moved = snapshot();
+        moved.focused_workspace_id = Some("b".into());
+        assert_eq!(model.apply_snapshot(moved), Some("b".into()));
+        assert!(
+            model.files.listings.is_empty(),
+            "the old space's tree is dropped"
+        );
+    }
+
+    #[test]
+    fn the_tree_lists_open_folders_under_their_parent() {
+        let mut tree = FilesTree::default();
+        tree.apply_listing(
+            "/repo",
+            "/repo",
+            vec![
+                entry("src", DirectoryEntryKind::Dir),
+                entry("README.md", DirectoryEntryKind::File),
+            ],
+        );
+        assert_eq!(tree.toggle("/repo/src"), Some("/repo/src".into()));
+        assert_eq!(tree.toggle("/repo/src"), None, "closing never lists");
+        assert_eq!(
+            tree.toggle("/repo/src"),
+            None,
+            "a pending listing is not asked twice"
+        );
+        tree.apply_listing(
+            "/repo",
+            "/repo/src",
+            vec![entry("main.rs", DirectoryEntryKind::File)],
+        );
+        let rows = tree.rows();
+        let names = rows
+            .iter()
+            .map(|row| (row.name.as_str(), row.depth))
+            .collect::<Vec<_>>();
+        assert_eq!(names, [("src", 0), ("main.rs", 1), ("README.md", 0)]);
+        assert_eq!(tree.visible_directories(), ["/repo", "/repo/src"]);
+    }
+
+    #[test]
+    fn arrow_keys_walk_the_visible_tree_and_left_climbs_to_the_parent() {
+        let mut tree = FilesTree::default();
+        tree.apply_listing(
+            "/repo",
+            "/repo",
+            vec![
+                entry("src", DirectoryEntryKind::Dir),
+                entry("README.md", DirectoryEntryKind::File),
+            ],
+        );
+        tree.step(1);
+        assert_eq!(
+            tree.selected.as_deref(),
+            Some("/repo/src"),
+            "the first step lands on the first row"
+        );
+        tree.toggle("/repo/src");
+        tree.apply_listing(
+            "/repo",
+            "/repo/src",
+            vec![entry("main.rs", DirectoryEntryKind::File)],
+        );
+        tree.step(1);
+        assert_eq!(tree.selected.as_deref(), Some("/repo/src/main.rs"));
+        tree.step(5);
+        assert_eq!(
+            tree.selected.as_deref(),
+            Some("/repo/README.md"),
+            "the last row stops the walk"
+        );
+        tree.step(-1);
+        tree.collapse_or_parent();
+        assert_eq!(tree.selected.as_deref(), Some("/repo/src"));
+        tree.collapse_or_parent();
+        assert!(
+            !tree.expanded.contains("/repo/src"),
+            "left on an open folder closes it"
+        );
+    }
+
+    #[test]
+    fn typing_after_a_click_goes_to_the_clicked_pane_until_the_server_focuses_it() {
+        let mut model = Model::default();
+        let mut shown = snapshot();
+        shown.focused_pane_id = Some("pa".into());
+        model.apply_snapshot(shown.clone());
+        assert_eq!(model.input_pane().as_deref(), Some("pa"));
+        model.request_focus("pb");
+        model.apply_snapshot(shown.clone());
+        assert_eq!(
+            model.input_pane().as_deref(),
+            Some("pb"),
+            "a snapshot from before the focus still names the old pane"
+        );
+        shown.focused_pane_id = Some("pb".into());
+        model.apply_snapshot(shown.clone());
+        assert_eq!(model.input_pane().as_deref(), Some("pb"));
+        shown.focused_pane_id = Some("pa".into());
+        model.apply_snapshot(shown.clone());
+        assert_eq!(
+            model.input_pane().as_deref(),
+            Some("pa"),
+            "once acknowledged, the server's focus leads again"
+        );
+        model.request_focus("pb");
+        model.focus_failed("pb");
+        assert_eq!(model.input_pane().as_deref(), Some("pa"));
+    }
+
+    #[test]
+    fn an_edited_document_closes_only_on_a_second_press_and_an_unedited_one_at_once() {
+        let mut model = Model::default();
+        let mut guard = CloseGuard::default();
+        let now = std::time::Instant::now();
+        let within = std::time::Duration::from_secs(2);
+        for path in ["/a", "/b"] {
+            model
+                .documents
+                .push(Document::new(path.into(), "text".into(), "r1".into()));
+        }
+        model.documents[0].text = "edited".into();
+        assert!(model.close_document_guarded("/b", &mut guard, now, within));
+        assert!(!model.close_document_guarded("/a", &mut guard, now, within));
+        assert!(
+            model.document("/a").is_some(),
+            "the edits stay after the first press"
+        );
+        assert!(model.close_document_guarded("/a", &mut guard, now, within));
+        assert!(model.document("/a").is_none());
+    }
+
+    #[test]
+    fn an_unedited_document_follows_the_disk_and_an_edited_one_keeps_its_text() {
+        let mut document = Document::new("/r/a.txt".into(), "one".into(), "r1".into());
+        document.apply_read("two".into(), "r2".into());
+        assert_eq!(document.text, "two");
+        document.text = "mine".into();
+        document.apply_read("three".into(), "r3".into());
+        assert_eq!(document.text, "mine");
+        assert!(document.conflict);
+        assert_eq!(
+            document.revision, "r2",
+            "a save must still name the revision it edited"
+        );
+    }
+
+    #[test]
+    fn porcelain_codes_read_as_one_change_each() {
+        assert_eq!(change_of(" M"), Some(Change::Modified));
+        assert_eq!(change_of("M "), Some(Change::Modified));
+        assert_eq!(change_of("??"), Some(Change::Added));
+        assert_eq!(change_of("A "), Some(Change::Added));
+        assert_eq!(change_of(" D"), Some(Change::Deleted));
+        assert_eq!(change_of("UU"), Some(Change::Conflicted));
+        assert_eq!(change_of("  "), None);
+    }
+
+    #[test]
+    fn a_closed_folder_shows_that_it_holds_changes() {
+        let mut tree = FilesTree::default();
+        tree.apply_listing(
+            "/repo",
+            "/repo",
+            vec![
+                entry("src", DirectoryEntryKind::Dir),
+                entry("README.md", DirectoryEntryKind::File),
+            ],
+        );
+        tree.apply_git([("/repo/src/deep/main.rs".to_owned(), " M".to_owned())]);
+        let rows = tree.rows();
+        assert_eq!(
+            tree.row_change(&rows[0]),
+            Some(Change::Modified),
+            "src holds a change"
+        );
+        assert_eq!(tree.row_change(&rows[1]), None);
+        tree.apply_git([("/repo/README.md".to_owned(), "??".to_owned())]);
+        let rows = tree.rows();
+        assert_eq!(
+            tree.row_change(&rows[0]),
+            None,
+            "a new status replaces the old one"
+        );
+        assert_eq!(tree.row_change(&rows[1]), Some(Change::Added));
+    }
+
+    #[test]
+    fn diff_lines_are_told_apart_by_their_prefix() {
+        assert_eq!(diff_line("+++ b/a"), DiffLine::Header);
+        assert_eq!(diff_line("+added"), DiffLine::Added);
+        assert_eq!(diff_line("-removed"), DiffLine::Removed);
+        assert_eq!(diff_line("@@ -1 +1 @@"), DiffLine::Hunk);
+        assert_eq!(diff_line(" same"), DiffLine::Context);
+    }
+
+    #[test]
+    fn images_are_known_by_their_extension() {
+        assert!(is_image("/r/logo.PNG"));
+        assert!(is_image("/r/a.svg"));
+        assert!(!is_image("/r/main.rs"));
+    }
+
+    #[test]
+    fn only_read_documents_are_polled() {
+        let mut model = Model::default();
+        model.apply_document("/a".into(), "x".into(), "r1".into(), None);
+        model
+            .documents
+            .push(Document::new("/b".into(), String::new(), String::new()));
+        assert_eq!(
+            model.documents_to_poll(),
+            [("/a".to_owned(), "r1".to_owned(), None)]
+        );
+    }
+
+    #[test]
+    fn closing_the_shown_document_shows_its_neighbour() {
+        let mut model = Model::default();
+        for path in ["/a", "/b", "/c"] {
+            model.open_document(path);
+            model.apply_document(path.into(), String::new(), "r".into(), None);
+        }
+        model.close_document("/c");
+        assert_eq!(model.main_tab(), MainTab::Document("/b".into()));
+        model.close_document("/a");
+        assert_eq!(model.main_tab(), MainTab::Document("/b".into()));
+    }
+}

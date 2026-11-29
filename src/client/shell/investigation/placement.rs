@@ -16,7 +16,11 @@ pub(in crate::client::shell) enum FilesPresentation {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(in crate::client::shell) enum FilesDock {
+    /// Inside the expanded sidebar, in place of the space list, so showing
+    /// files never resizes the panes. A collapsed sidebar has no room, and
+    /// the files are then docked left instead.
     #[default]
+    Sidebar,
     Left,
     Right,
     Bottom,
@@ -112,7 +116,7 @@ where
 /// (extent, min terminal, min files, return margin).
 fn axis(dock: FilesDock, surface: Rect) -> (u16, u16, u16, u16) {
     match dock {
-        FilesDock::Left | FilesDock::Right => (
+        FilesDock::Sidebar | FilesDock::Left | FilesDock::Right => (
             surface.width,
             MIN_TERMINAL_COLS,
             MIN_FILES_COLS,
@@ -130,13 +134,13 @@ fn axis(dock: FilesDock, surface: Rect) -> (u16, u16, u16, u16) {
 impl FilesPlacement {
     pub fn permille(&self) -> u16 {
         match self.dock {
-            FilesDock::Left | FilesDock::Right => self.side_permille,
+            FilesDock::Sidebar | FilesDock::Left | FilesDock::Right => self.side_permille,
             FilesDock::Bottom => self.bottom_permille,
         }
     }
     fn set_permille(&mut self, permille: u16) -> bool {
         let slot = match self.dock {
-            FilesDock::Left | FilesDock::Right => &mut self.side_permille,
+            FilesDock::Sidebar | FilesDock::Left | FilesDock::Right => &mut self.side_permille,
             FilesDock::Bottom => &mut self.bottom_permille,
         };
         let changed = *slot != permille;
@@ -218,7 +222,7 @@ impl FilesPlacement {
             height,
         } = surface;
         Some(match self.dock {
-            FilesDock::Left => FilesCarve {
+            FilesDock::Sidebar | FilesDock::Left => FilesCarve {
                 files: Rect::new(x, y, files, height),
                 divider: Rect::new(x + files, y, 1, height),
                 terminal: Rect::new(x + files + 1, y, terminal, height),
@@ -245,7 +249,7 @@ impl FilesPlacement {
         let (extent, min_terminal, min_files, _) = axis(self.dock, surface);
         let available = extent.saturating_sub(1);
         let current = match self.dock {
-            FilesDock::Left | FilesDock::Right => carve.files.width,
+            FilesDock::Sidebar | FilesDock::Left | FilesDock::Right => carve.files.width,
             FilesDock::Bottom => carve.files.height,
         };
         let step = u16::try_from(u32::from(available) * RESIZE_STEP_PERMILLE / 1000)
@@ -277,7 +281,7 @@ impl FilesPlacement {
             return false;
         }
         let files = match self.dock {
-            FilesDock::Left => column.saturating_sub(surface.x),
+            FilesDock::Sidebar | FilesDock::Left => column.saturating_sub(surface.x),
             FilesDock::Right => surface.right().saturating_sub(1).saturating_sub(column),
             FilesDock::Bottom => surface.bottom().saturating_sub(1).saturating_sub(row),
         }
@@ -316,7 +320,7 @@ mod tests {
         .unwrap();
         let restored = FilesPlacement::restore(saved);
         assert_eq!(restored.presentation, FilesPresentation::Split);
-        assert_eq!(restored.dock, FilesDock::Left);
+        assert_eq!(restored.dock, FilesDock::Sidebar);
         assert_eq!(restored.side_permille, DEFAULT_SIDE_PERMILLE);
         assert_eq!(restored.bottom_permille, 1000);
     }

@@ -419,21 +419,41 @@ where
     Ok(rows_by_agent)
 }
 
+/// Where the expanded sidebar lists agents.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AgentsSidebarLayout {
+    /// Under the space each agent runs in.
+    #[default]
+    Nested,
+    /// In a separate panel below the spaces.
+    Panel,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct AgentsSidebarConfig {
+    pub layout: AgentsSidebarLayout,
     #[serde(deserialize_with = "deserialize_sidebar_rows")]
     pub rows: AgentSidebarRows,
+    /// Rows of an agent listed under its space. Why separate from `rows`:
+    /// the panel rows name the space, which a nested row already sits under.
+    #[serde(deserialize_with = "deserialize_sidebar_rows")]
+    pub nested_rows: AgentSidebarRows,
     #[serde(default, deserialize_with = "deserialize_rows_by_agent")]
     pub rows_by_agent: BTreeMap<String, AgentSidebarRows>,
     pub row_gap: u16,
 }
 
 impl AgentsSidebarConfig {
-    pub(crate) fn rows_for_agent(&self, agent: Option<Agent>) -> &AgentSidebarRows {
+    pub(crate) fn rows_for_agent(&self, agent: Option<Agent>, nested: bool) -> &AgentSidebarRows {
         agent
             .and_then(|agent| self.rows_by_agent.get(crate::detect::agent_label(agent)))
-            .unwrap_or(&self.rows)
+            .unwrap_or(if nested {
+                &self.nested_rows
+            } else {
+                &self.rows
+            })
     }
 }
 
@@ -449,8 +469,14 @@ impl Default for AgentsSidebarConfig {
                 ],
                 vec![AgentSidebarToken::Agent],
             ],
+            nested_rows: vec![vec![
+                AgentSidebarToken::StateIcon,
+                AgentSidebarToken::Agent,
+                AgentSidebarToken::Tab,
+            ]],
             rows_by_agent: BTreeMap::new(),
             row_gap: DEFAULT_SIDEBAR_ROW_GAP,
+            layout: AgentsSidebarLayout::default(),
         }
     }
 }
@@ -511,6 +537,49 @@ mod tests {
             ]
         );
         assert_eq!(config.spaces.row_gap, 0);
+    }
+
+    #[test]
+    fn agents_layout_and_nested_rows_parse_from_toml() {
+        let config: crate::config::Config = toml::from_str(
+            r#"
+[ui.sidebar.agents]
+layout = "panel"
+nested_rows = [["state_text", "agent"]]
+"#,
+        )
+        .expect("agents layout config");
+
+        assert_eq!(config.ui.sidebar.agents.layout, AgentsSidebarLayout::Panel);
+        assert_eq!(
+            config.ui.sidebar.agents.nested_rows,
+            vec![vec![AgentSidebarToken::StateText, AgentSidebarToken::Agent]]
+        );
+    }
+
+    #[test]
+    fn nested_rows_default_to_one_line_without_the_space() {
+        let config = AgentsSidebarConfig::default();
+        assert_eq!(config.layout, AgentsSidebarLayout::Nested);
+        assert_eq!(
+            config.nested_rows,
+            vec![vec![
+                AgentSidebarToken::StateIcon,
+                AgentSidebarToken::Agent,
+                AgentSidebarToken::Tab,
+            ]]
+        );
+    }
+
+    #[test]
+    fn unknown_agents_layout_is_rejected() {
+        let result = toml::from_str::<crate::config::Config>(
+            r#"
+[ui.sidebar.agents]
+layout = "floating"
+"#,
+        );
+        assert!(result.is_err());
     }
 
     #[test]

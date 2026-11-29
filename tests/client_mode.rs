@@ -571,6 +571,9 @@ fn server_crash_after_attach_causes_lost_connection_error() {
                         || out.contains("workspace")
                         || out.contains("pane")
                         || out.contains("terminal")
+                        // The sidebar header, whichever way agents are laid out.
+                        || out.contains(" spaces")
+                        || out.contains(" machines")
                     {
                         seen = true;
                         break;
@@ -890,6 +893,9 @@ fn attach_thin_client_with_config(
             || out.contains("workspace")
             || out.contains("pane")
             || out.contains("terminal")
+                        // The sidebar header, whichever way agents are laid out.
+                        || out.contains(" spaces")
+                        || out.contains(" machines")
         {
             attached = true;
             break;
@@ -1698,6 +1704,9 @@ fn read_until_client_attaches(client: &SpawnedHerdr) -> String {
             || output.contains("workspace")
             || output.contains("pane")
             || output.contains("terminal")
+                        // The sidebar header, whichever way agents are laid out.
+                        || output.contains(" spaces")
+                        || output.contains(" machines")
         {
             return output;
         }
@@ -2028,16 +2037,18 @@ fn graceful_shutdown_sends_server_shutdown_to_client() {
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
-    let result = read_server_message(&mut stream);
-    match result {
-        Ok((variant, _payload)) => {
-            assert_eq!(
-                variant, SERVER_MESSAGE_SERVER_SHUTDOWN,
-                "expected ServerShutdown, got variant {variant}"
-            );
-        }
-        Err(e) => {
-            panic!("expected ServerShutdown message before connection close, got error: {e}");
+    // Why frames are skipped: a surface patch drawn just before the signal
+    // can still be in flight, and only the close must be preceded by
+    // ServerShutdown.
+    let mut skipped = Vec::new();
+    loop {
+        match read_server_message(&mut stream) {
+            Ok((SERVER_MESSAGE_SERVER_SHUTDOWN, _payload)) => break,
+            Ok((variant, _payload)) => skipped.push(variant),
+            Err(e) => panic!(
+                "expected ServerShutdown message before connection close, got error: {e} \
+                 after variants {skipped:?}"
+            ),
         }
     }
 

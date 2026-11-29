@@ -44,6 +44,26 @@ impl ScriptRunner for LocalShell {
     }
 
     fn run(&self, script: &str, args: &[&str]) -> Result<Vec<u8>, ExecError> {
+        self.run_with_stdin(script, args, None)
+    }
+
+    fn run_with_input(
+        &self,
+        script: &str,
+        args: &[&str],
+        input: Vec<u8>,
+    ) -> Result<Vec<u8>, ExecError> {
+        self.run_with_stdin(script, args, Some(input))
+    }
+}
+
+impl LocalShell {
+    fn run_with_stdin(
+        &self,
+        script: &str,
+        args: &[&str],
+        input: Option<Vec<u8>>,
+    ) -> Result<Vec<u8>, ExecError> {
         let mut command = Command::new(&self.shell[0]);
         command
             .args(&self.shell[1..])
@@ -68,7 +88,25 @@ impl ScriptRunner for LocalShell {
             joined.push(path);
             command.env("PATH", joined);
         }
-        let output = command.output().expect("spawn shell");
+        let output = match input {
+            None => command.output().expect("spawn shell"),
+            Some(input) => {
+                use std::io::Write as _;
+                let mut child = command
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .expect("spawn shell");
+                child
+                    .stdin
+                    .take()
+                    .expect("stdin")
+                    .write_all(&input)
+                    .expect("feed stdin");
+                child.wait_with_output().expect("wait shell")
+            }
+        };
         if !output.status.success() {
             return Err(ExecError::Failed {
                 over_ssh: false,
@@ -670,6 +708,146 @@ fn read_returns_text_with_a_cksum_revision() {
     }
 }
 
+fn write(
+    shell: &LocalShell,
+    path: &Path,
+    revision: &str,
+    text: &str,
+) -> Result<crate::api::schema::PaneFileWritten, (&'static str, String)> {
+    ops::write(shell, location(), path.to_str().unwrap(), revision, text)
+}
+
+#[test]
+fn write_replaces_the_text_read_and_returns_the_revision_a_read_then_reports() {
+    for shell in shells() {
+        let dir = TempDir::new("write");
+        let file = dir.file("note.txt", b"before\n");
+        let read_before = read(&shell, &file, None).unwrap();
+
+        let written = write(&shell, &file, &read_before.document.revision, "after ✓\n").unwrap();
+
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "after ✓\n");
+        let read_after = read(&shell, &file, None).unwrap();
+        assert_eq!(written.revision, read_after.document.revision);
+        assert_ne!(written.revision, read_before.document.revision);
+    }
+}
+
+#[test]
+fn write_refuses_a_file_that_changed_since_it_was_read() {
+    for shell in shells() {
+        let dir = TempDir::new("write-conflict");
+        let file = dir.file("note.txt", b"first");
+        let stale = read(&shell, &file, None).unwrap().document.revision;
+        std::fs::write(&file, b"an agent's edit").unwrap();
+
+        let error = write(&shell, &file, &stale, "mine").unwrap_err();
+
+        assert_eq!(error.0, "conflict");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "an agent's edit");
+    }
+}
+
+#[test]
+fn write_refuses_missing_files_and_directories_without_creating_anything() {
+    let shell = LocalShell::sh();
+    let dir = TempDir::new("write-missing");
+    let missing = dir.path().join("missing.txt");
+    assert_eq!(
+        write(&shell, &missing, "cksum:0:0", "x").unwrap_err().0,
+        "not_found"
+    );
+    assert!(!missing.exists());
+    let directory = dir.dir("folder");
+    assert_eq!(
+        write(&shell, &directory, "cksum:0:0", "x").unwrap_err().0,
+        "file_error"
+    );
+}
+
+/// Delivers only the first half of the text, as a connection cut mid-save.
+struct CutShell(LocalShell);
+
+impl ScriptRunner for CutShell {
+    fn seconds_left(&self) -> Option<u64> {
+        self.0.seconds_left()
+    }
+
+    fn run(&self, script: &str, args: &[&str]) -> Result<Vec<u8>, ExecError> {
+        self.0.run(script, args)
+    }
+
+    fn run_with_input(
+        &self,
+        script: &str,
+        args: &[&str],
+        mut input: Vec<u8>,
+    ) -> Result<Vec<u8>, ExecError> {
+        input.truncate(input.len() / 2);
+        self.0.run_with_input(script, args, input)
+    }
+}
+
+#[test]
+fn write_leaves_the_file_as_it_was_when_the_text_arrives_cut_short() {
+    let shell = LocalShell::sh();
+    let dir = TempDir::new("write-cut");
+    let file = dir.file("note.txt", b"the saved text\n");
+    let revision = read(&shell, &file, None).unwrap().document.revision;
+
+    let result = ops::write(
+        &CutShell(LocalShell::sh()),
+        location(),
+        file.to_str().unwrap(),
+        &revision,
+        "a longer text that is cut in half on the way\n",
+    );
+
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "the saved text\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn write_stages_through_a_private_file_where_mktemp_is_missing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tools = TempDir::new("no-mktemp-path");
+    for tool in ["cat", "cksum", "wc", "tr", "rm", "printf"] {
+        if let Ok(path) = std::panic::catch_unwind(|| which(tool)) {
+            std::os::unix::fs::symlink(path, tools.path().join(tool)).unwrap();
+        }
+    }
+    let mut shell = LocalShell::sh();
+    shell.only_path = Some(tools.path().to_owned());
+    let dir = TempDir::new("write-no-mktemp");
+    let file = dir.file("note.txt", b"before\n");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let revision = read(&LocalShell::sh(), &file, None)
+        .unwrap()
+        .document
+        .revision;
+
+    write(&shell, &file, &revision, "after\n").unwrap();
+
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "after\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn write_keeps_the_mode_of_the_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let shell = LocalShell::sh();
+    let dir = TempDir::new("write-mode");
+    let script = dir.file("run.sh", b"#!/bin/sh\n");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let revision = read(&shell, &script, None).unwrap().document.revision;
+
+    write(&shell, &script, &revision, "#!/bin/sh\necho hi\n").unwrap();
+
+    let mode = std::fs::metadata(&script).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o755);
+}
+
 #[test]
 fn read_answers_unchanged_without_content_when_the_revision_matches() {
     for shell in shells() {
@@ -794,6 +972,15 @@ fn a_script_that_never_printed_its_marker_is_reported_not_parsed() {
     impl ScriptRunner for Silent {
         fn run(&self, _: &str, _: &[&str]) -> Result<Vec<u8>, ExecError> {
             Ok(b"just a banner\n".to_vec())
+        }
+
+        fn run_with_input(
+            &self,
+            script: &str,
+            args: &[&str],
+            _: Vec<u8>,
+        ) -> Result<Vec<u8>, ExecError> {
+            self.run(script, args)
         }
     }
 

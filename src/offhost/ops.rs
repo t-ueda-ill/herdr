@@ -20,6 +20,14 @@ pub(crate) type Failure = (&'static str, String);
 pub(crate) trait ScriptRunner {
     fn run(&self, script: &str, args: &[&str]) -> Result<Vec<u8>, ExecError>;
 
+    /// `run` with `input` on the script's stdin.
+    fn run_with_input(
+        &self,
+        script: &str,
+        args: &[&str],
+        input: Vec<u8>,
+    ) -> Result<Vec<u8>, ExecError>;
+
     /// Whole seconds left before the shared deadline, so a script can bound
     /// its own long-running tools. `None` when there is no deadline.
     fn seconds_left(&self) -> Option<u64> {
@@ -195,6 +203,42 @@ pub(crate) fn read(
         },
     };
     Ok(PaneFileContent { location, document })
+}
+
+/// Replaces a file's text when it still has `revision`, the revision its
+/// text was read with. A changed file is refused, so an agent's edit made
+/// meanwhile is never overwritten.
+pub(crate) fn write(
+    runner: &dyn ScriptRunner,
+    location: PaneLocation,
+    path: &str,
+    revision: &str,
+    text: &str,
+) -> Result<crate::api::schema::PaneFileWritten, Failure> {
+    validate_path(path)?;
+    if text.len() as u64 > crate::files::MAX_TEXT_BYTES {
+        return Err(("file_error", crate::files::TOO_LARGE_MESSAGE.to_owned()));
+    }
+    let output = runner
+        .run_with_input(
+            &super::scripts::write_script(),
+            &[path, revision, &text.len().to_string()],
+            text.as_bytes().to_vec(),
+        )
+        .map_err(|err| err.failure())?;
+    match super::parse::parse_write(&output).map_err(|failure| script_failure(failure, path))? {
+        super::parse::ParsedWrite::Written { revision } => {
+            Ok(crate::api::schema::PaneFileWritten {
+                location,
+                path: path.to_owned(),
+                revision,
+            })
+        }
+        super::parse::ParsedWrite::Conflict { .. } => Err((
+            "conflict",
+            format!("{path} changed since it was read; read it again before saving"),
+        )),
+    }
 }
 
 pub(crate) fn stat(

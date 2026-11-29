@@ -5,6 +5,22 @@ const SELECTION_AUTOSCROLL_INTERVAL: std::time::Duration = std::time::Duration::
 const SELECTION_REPAINT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
 
 impl ClientShellState {
+    /// Widens or narrows the expanded sidebar by a resize-key step, within
+    /// its configured bounds, and keeps the choice.
+    pub(super) fn step_sidebar_width(&mut self, grow: bool, outcome: &mut ClientShellInput) {
+        const STEP: u16 = 2;
+        let width = if grow {
+            self.sidebar_width.saturating_add(STEP)
+        } else {
+            self.sidebar_width.saturating_sub(STEP)
+        };
+        let before = self.sidebar_width;
+        self.set_sidebar_width_from_column(width.saturating_sub(1), outcome);
+        if self.sidebar_width != before {
+            self.persist_chrome_preferences(outcome);
+        }
+    }
+
     fn set_sidebar_width_from_column(&mut self, column: u16, outcome: &mut ClientShellInput) {
         let (min, max) = crate::config::validated_sidebar_bounds(
             self.config.sidebar_min_width,
@@ -2140,6 +2156,20 @@ impl ClientShellState {
                 self.workspace_press = None;
                 self.tab_press = None;
                 self.chrome_drag = None;
+                if super::contains(self.hits.sidebar_spaces_layer, point) {
+                    self.hide_files();
+                    outcome.repaint = true;
+                    return;
+                }
+                if super::contains(self.hits.files_space_row, point) {
+                    self.open_navigator_overlay();
+                    outcome.repaint = true;
+                    return;
+                }
+                if super::contains(self.hits.sidebar_files_layer, point) {
+                    self.open_file_viewer(outcome);
+                    return;
+                }
                 // The toggle is painted over the agent scrollbar's last cell.
                 if super::contains(self.hits.sidebar_toggle, point) {
                     self.sidebar_collapsed = !self.sidebar_collapsed;

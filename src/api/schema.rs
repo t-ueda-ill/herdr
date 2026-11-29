@@ -196,6 +196,10 @@ operations::define_operations! {
     PaneDirectoryOpenFile(PaneDirectoryOpenFileParams) => "pane.directory.open_file", false, true;
     PaneFileStat(PaneFileStatParams) => "pane.file.stat", false, true;
     FileStat(FileStatParams) => "files.stat", false, true;
+    FilesGitStatus(FilesGitStatusParams) => "files.git_status", false, true;
+    FileDiff(FileDiffParams) => "file.diff", false, true;
+    FileReadBytes(FileReadBytesParams) => "file.read_bytes", false, true;
+    PaneFileWrite(PaneFileWriteParams) => "pane.file.write", false, true;
     FilesCancel(FilesCancelParams) => "files.cancel", false, true;
     FilesSearch(FilesSearchParams) => "files.search", false, true;
     FilesReplace(FilesReplaceParams) => "files.replace", false, true;
@@ -235,6 +239,10 @@ impl Method {
                 | Self::PaneFileRead(_)
                 | Self::PaneFileStat(_)
                 | Self::FileStat(_)
+                | Self::FilesGitStatus(_)
+                | Self::FileDiff(_)
+                | Self::FileReadBytes(_)
+                | Self::PaneFileWrite(_)
                 | Self::FilesSearch(_)
                 | Self::FilesPlan(_)
                 | Self::FilesReplace(_)

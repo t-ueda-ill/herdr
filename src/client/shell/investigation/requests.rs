@@ -374,6 +374,7 @@ impl ClientShellState {
         }
         self.reconcile_investigation_boot(outcome);
         self.refresh_after_upload(outcome);
+        self.follow_files_space(outcome);
         let editor_request = self
             .workbench
             .editor

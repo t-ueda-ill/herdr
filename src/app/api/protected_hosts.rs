@@ -184,6 +184,9 @@ pub(crate) fn api_refs(method: &Method) -> Vec<ApiRef<'_>> {
         // Local filesystem only; a pane's files go through `pane.*` methods.
         Method::FileRead(_)
         | Method::FileStat(_)
+        | Method::FilesGitStatus(_)
+        | Method::FileDiff(_)
+        | Method::FileReadBytes(_)
         | Method::FilesCancel(_)
         | Method::FilesSearch(_)
         | Method::FilesReplace(_)
@@ -462,6 +465,7 @@ pub(crate) fn api_refs(method: &Method) -> Vec<ApiRef<'_>> {
         Method::PaneFileRead(params) => vec![Pane(&params.pane_id)],
         Method::PaneDirectoryOpenFile(params) => vec![Pane(&params.pane_id)],
         Method::PaneFileStat(params) => vec![Pane(&params.pane_id)],
+        Method::PaneFileWrite(params) => vec![Pane(&params.pane_id)],
         // Without a pane or terminal the transfer stays on the server's disk.
         Method::PaneUploadBegin(params) => [
             params.pane_id.as_deref().map(Pane),

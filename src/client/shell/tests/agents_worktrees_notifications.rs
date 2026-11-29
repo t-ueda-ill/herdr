@@ -691,7 +691,7 @@ fn agent_sidebar_honors_priority_symbols_tokens_and_stable_hits() {
             focused: false,
         },
     ];
-    let mut config = Config::default();
+    let mut config = panel_config();
     config.ui.agent_panel_sort = crate::config::AgentPanelSortConfig::Priority;
     config.ui.status_indicators = crate::config::StatusIndicatorStyle::Symbols;
     config.ui.sidebar.agents.rows = vec![vec![crate::config::AgentSidebarToken::Agent]];
@@ -987,7 +987,7 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
         focused: true,
     });
     let config =
-        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
+        ClientShellConfig::from_config(&panel_config()).with_preferences_path(path.clone());
     let mut state = ClientShellState::new(config);
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
@@ -1007,7 +1007,7 @@ fn agent_sort_toggle_is_client_local_and_persists_per_endpoint() {
     );
     assert!(click.actions.is_empty());
     let reloaded_config =
-        ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone());
+        ClientShellConfig::from_config(&panel_config()).with_preferences_path(path.clone());
     let reloaded = ClientShellState::new(reloaded_config);
     assert_eq!(
         reloaded.config.agent_panel_sort,

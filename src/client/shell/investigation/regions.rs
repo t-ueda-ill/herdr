@@ -25,7 +25,8 @@ impl Toward {
     /// The edge the files region is docked to.
     fn of_dock(dock: FilesDock) -> Self {
         match dock {
-            FilesDock::Left => Self::Left,
+            // The sidebar lies left of the panes, as does its fallback.
+            FilesDock::Sidebar | FilesDock::Left => Self::Left,
             FilesDock::Right => Self::Right,
             FilesDock::Bottom => Self::Down,
         }
@@ -118,6 +119,16 @@ impl ClientShellState {
                 true
             }
             A::ResizePaneLeft | A::ResizePaneRight | A::ResizePaneUp | A::ResizePaneDown
+                if files_focused && self.files_docked_in_sidebar() =>
+            {
+                // Why the sidebar width: the files fill the sidebar there, so
+                // its divider is the files region's edge.
+                if let Some(toward @ (Toward::Left | Toward::Right)) = toward {
+                    self.step_sidebar_width(toward == Toward::Right, outcome);
+                }
+                true
+            }
+            A::ResizePaneLeft | A::ResizePaneRight | A::ResizePaneUp | A::ResizePaneDown
                 if files_focused =>
             {
                 if let (Some(toward), Some(surface)) = (toward, self.docked_files_surface()) {
@@ -145,6 +156,11 @@ impl ClientShellState {
                 .iter()
                 .any(|tab| Some(&tab.tab_id) == snapshot.focused_tab_id.as_ref() && tab.zoomed)
         })
+    }
+
+    fn files_docked_in_sidebar(&self) -> bool {
+        self.last_composed_size
+            .is_some_and(|(cols, rows)| self.files_in_sidebar(&self.layout(cols, rows)))
     }
 
     fn docked_files_region(&self) -> Option<Rect> {

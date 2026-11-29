@@ -24,7 +24,7 @@ include = [
 ]
 
 [workspace]
-members = ["crates/ghostty-vt"]
+members = ["crates/ghostty-vt", "crates/herdr-gpui"]
 default-members = [".", "crates/ghostty-vt"]
 
 [dependencies]

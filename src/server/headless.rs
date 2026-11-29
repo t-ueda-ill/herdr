@@ -3471,6 +3471,9 @@ impl HeadlessServer {
                 | api::schema::Method::FilesPlan(_)
                 | api::schema::Method::FileRead(_)
                 | api::schema::Method::FileStat(_)
+                | api::schema::Method::FilesGitStatus(_)
+                | api::schema::Method::FileDiff(_)
+                | api::schema::Method::FileReadBytes(_)
                 | api::schema::Method::FilesSearch(_)
                 | api::schema::Method::FilesReplace(_)
                 | api::schema::Method::FilesOperate(_)
@@ -3496,6 +3499,7 @@ impl HeadlessServer {
                 | api::schema::Method::PaneDirectoryOpenFile(_)
                 | api::schema::Method::PaneFileRead(_)
                 | api::schema::Method::PaneFileStat(_)
+                | api::schema::Method::PaneFileWrite(_)
         ) {
             self.app
                 .handle_deferred_pane_directory_api_request(msg.request, msg.respond_to);
