@@ -222,7 +222,7 @@ pub(crate) fn write(
     let output = runner
         .run_with_input(
             &super::scripts::write_script(),
-            &[path, revision],
+            &[path, revision, &text.len().to_string()],
             text.as_bytes().to_vec(),
         )
         .map_err(|err| err.failure())?;

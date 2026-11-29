@@ -765,6 +765,48 @@ fn write_refuses_missing_files_and_directories_without_creating_anything() {
     );
 }
 
+/// Delivers only the first half of the text, as a connection cut mid-save.
+struct CutShell(LocalShell);
+
+impl ScriptRunner for CutShell {
+    fn seconds_left(&self) -> Option<u64> {
+        self.0.seconds_left()
+    }
+
+    fn run(&self, script: &str, args: &[&str]) -> Result<Vec<u8>, ExecError> {
+        self.0.run(script, args)
+    }
+
+    fn run_with_input(
+        &self,
+        script: &str,
+        args: &[&str],
+        mut input: Vec<u8>,
+    ) -> Result<Vec<u8>, ExecError> {
+        input.truncate(input.len() / 2);
+        self.0.run_with_input(script, args, input)
+    }
+}
+
+#[test]
+fn write_leaves_the_file_as_it_was_when_the_text_arrives_cut_short() {
+    let shell = LocalShell::sh();
+    let dir = TempDir::new("write-cut");
+    let file = dir.file("note.txt", b"the saved text\n");
+    let revision = read(&shell, &file, None).unwrap().document.revision;
+
+    let result = ops::write(
+        &CutShell(LocalShell::sh()),
+        location(),
+        file.to_str().unwrap(),
+        &revision,
+        "a longer text that is cut in half on the way\n",
+    );
+
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "the saved text\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn write_keeps_the_mode_of_the_file() {

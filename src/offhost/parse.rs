@@ -437,6 +437,11 @@ pub(crate) fn parse_write(output: &[u8]) -> Result<ParsedWrite, ParseFailure> {
     if let Some(status) = status_of(first) {
         return Err(ParseFailure::Script(status));
     }
+    if first == b"short" {
+        return Err(ParseFailure::Malformed(
+            "the text arrived incomplete, so the file was left as it was",
+        ));
+    }
     let revision = all
         .get(1)
         .and_then(|token| text(token))

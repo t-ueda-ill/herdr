@@ -240,23 +240,36 @@ head -c {cap} "$1"
 ///
 /// Tokens: `enoent`, `notfile` or `eacces`; `conflict rev` when the file no
 /// longer has `$2`; else `ok rev` with the revision after the write.
+/// `$3` is the text's length in bytes; `short` when fewer arrived, and the
+/// file is left as it was.
 /// Why written in place: an editor's save keeps the file's mode, owner and
-/// links, which a rename over the file would drop. Why every early exit
-/// reads stdin: a writer refused before reading would see a broken pipe and
-/// report the refusal as a transport failure.
+/// links, which a rename over the file would drop. Why staged first: writing
+/// straight from the connection empties the file at once, so a connection
+/// cut mid-save would leave it empty or cut. Why every early exit reads
+/// stdin: a writer refused before reading would see a broken pipe and report
+/// the refusal as a transport failure.
 pub(crate) fn write_script() -> String {
     r#"
 printf 'HERDR-OFFHOST-1\0'
 if [ ! -e "$1" ]; then cat > /dev/null; printf 'enoent\0'; exit 0; fi
 if [ ! -f "$1" ]; then cat > /dev/null; printf 'notfile\0'; exit 0; fi
 if [ ! -w "$1" ]; then cat > /dev/null; printf 'eacces\0'; exit 0; fi
-set -- "$1" "$2" $(cksum < "$1")
-if [ "$2" != "cksum:$3:$4" ]; then
+set -- "$1" "$2" "$3" $(cksum < "$1")
+if [ "$2" != "cksum:$4:$5" ]; then
   cat > /dev/null
-  printf 'conflict\0cksum:%s:%s\0' "$3" "$4"
+  printf 'conflict\0cksum:%s:%s\0' "$4" "$5"
   exit 0
 fi
-cat > "$1" || { printf 'eacces\0'; exit 0; }
+staged=$(mktemp "${TMPDIR:-/tmp}/herdr-write.XXXXXX" 2>/dev/null) ||
+  { staged="${TMPDIR:-/tmp}/herdr-write.$$"; (umask 077; : > "$staged"); }
+cat > "$staged" || { rm -f "$staged"; cat > /dev/null; printf 'eacces\0'; exit 0; }
+if [ "$(wc -c < "$staged" | tr -d ' ')" != "$3" ]; then
+  rm -f "$staged"
+  printf 'short\0'
+  exit 0
+fi
+cat "$staged" > "$1" || { rm -f "$staged"; printf 'eacces\0'; exit 0; }
+rm -f "$staged"
 set -- "$1" $(cksum < "$1")
 printf 'ok\0cksum:%s:%s\0' "$2" "$3"
 "#
