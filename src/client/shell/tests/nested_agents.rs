@@ -284,3 +284,23 @@ fn the_last_agent_of_a_space_taller_than_the_sidebar_can_be_scrolled_to() {
         "the trailing agent is drawn once scrolled to the end"
     );
 }
+
+#[test]
+fn nested_agents_keep_the_configured_row_gap_between_them() {
+    let distance = |row_gap: u16| {
+        let mut config = Config::default();
+        config.ui.sidebar.agents.row_gap = row_gap;
+        let mut state = nested_state(config, two_space_snapshot());
+        state.compose(106, 30).expect("nested sidebar frame");
+        (
+            hit_y(&state, "p2") - hit_y(&state, "p1"),
+            workspace_y(&state, "ws_b") - hit_y(&state, "p2"),
+        )
+    };
+    let (between, after) = distance(0);
+    assert_eq!(
+        distance(1),
+        (between + 1, after),
+        "no gap after the last agent"
+    );
+}

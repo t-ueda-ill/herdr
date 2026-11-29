@@ -281,6 +281,7 @@ pub(crate) fn render_sidebar(
                     .min(u16::MAX as usize) as u16,
                     agents: super::agent_sidebar::nested_agent_heights(
                         nested_agents.get(&workspace.workspace_id),
+                        config.agents.row_gap,
                     ),
                 })
                 .unwrap_or(super::scroll::ScrollBlock {
@@ -394,7 +395,10 @@ pub(crate) fn render_sidebar(
             row_height
         } else {
             row_height
-                .saturating_add(super::agent_sidebar::nested_agent_lines(agents))
+                .saturating_add(super::agent_sidebar::nested_agent_lines(
+                    agents,
+                    config.agents.row_gap,
+                ))
                 .min(body.height)
         };
         if y.saturating_add(block_height) > body.bottom() {

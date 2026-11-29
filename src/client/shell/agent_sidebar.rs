@@ -268,21 +268,27 @@ pub(super) fn nested_agent_rows(
 }
 
 /// Lines the nested agents of one space take, gaps included.
-/// The height of each agent row under a space.
-pub(super) fn nested_agent_heights(rows: Option<&Vec<AgentRow>>) -> Vec<u16> {
-    rows.into_iter()
-        .flatten()
-        .map(|row| row.rows.len().max(1).min(u16::MAX as usize) as u16)
+/// The height of each agent row under a space, with `gap` blank rows after
+/// every one but the last, as the agents panel spaces them.
+pub(super) fn nested_agent_heights(rows: Option<&Vec<AgentRow>>, gap: u16) -> Vec<u16> {
+    let rows = rows.map_or(&[][..], Vec::as_slice);
+    rows.iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let lines = row.rows.len().max(1).min(u16::MAX as usize) as u16;
+            if index + 1 < rows.len() {
+                lines.saturating_add(gap)
+            } else {
+                lines
+            }
+        })
         .collect()
 }
 
-pub(super) fn nested_agent_lines(rows: Option<&Vec<AgentRow>>) -> u16 {
-    rows.map_or(0, |rows| {
-        rows.iter()
-            .map(|row| row.rows.len().max(1))
-            .sum::<usize>()
-            .min(u16::MAX as usize) as u16
-    })
+pub(super) fn nested_agent_lines(rows: Option<&Vec<AgentRow>>, gap: u16) -> u16 {
+    nested_agent_heights(rows, gap)
+        .into_iter()
+        .fold(0, u16::saturating_add)
 }
 
 /// Draws the agents of one space below its rows, from `y`, indented by
@@ -298,7 +304,8 @@ pub(super) fn render_nested_agents(
     config: &ClientShellConfig,
     mut record: impl FnMut(Rect, &AgentRow),
 ) -> u16 {
-    for row in rows.into_iter().flatten().skip(skip) {
+    let rows = rows.map_or(&[][..], Vec::as_slice);
+    for (index, row) in rows.iter().enumerate().skip(skip) {
         let height = row.rows.len().max(1).min(u16::MAX as usize) as u16;
         if y.saturating_add(height) > area.bottom() {
             break;
@@ -312,6 +319,9 @@ pub(super) fn render_nested_agents(
         render_agent_row(buffer, rect, row, config);
         record(rect, row);
         y = y.saturating_add(height);
+        if index + 1 < rows.len() {
+            y = y.saturating_add(config.agents.row_gap);
+        }
     }
     y
 }

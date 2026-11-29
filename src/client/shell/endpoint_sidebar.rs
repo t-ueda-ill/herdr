@@ -385,6 +385,7 @@ pub(super) fn render_expanded(
                                 nested_agents
                                     .get(endpoint_position)
                                     .and_then(|rows| rows.get(&workspace.workspace_id)),
+                                config.agents.row_gap,
                             ),
                         })
                     })
@@ -611,7 +612,10 @@ pub(super) fn render_expanded(
                     height
                 } else {
                     height
-                        .saturating_add(super::agent_sidebar::nested_agent_lines(agents))
+                        .saturating_add(super::agent_sidebar::nested_agent_lines(
+                            agents,
+                            config.agents.row_gap,
+                        ))
                         .min(body.height)
                 };
                 if y.saturating_add(block_height) > body.bottom() {
