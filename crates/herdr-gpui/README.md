@@ -103,8 +103,11 @@ so a second jump goes on from the first), clears a pane, reloads the
 server's configuration, and lists agent integrations to install. `Go to a
 file by name` turns the palette into a list of the space's files from Git's
 index: type parts of a path and pick one to open it. Custom commands of the
-server's configuration run from the palette, and those bound to a key
-without the prefix also run from that key while a terminal has focus. The
+server's configuration run from the palette and, while a terminal has
+focus, from their keys: a key without the prefix at once, and one behind it
+after the server's prefix key (`prefix` shows in the status line while the
+next key is awaited; the prefix twice sends it to the program). Without a
+custom command behind the prefix, the prefix key stays the program's. The
 server's announcements and release notes show as a card until closed.
 Notifications show in the top right corner for a while; clicking one about
 a pane shows it. While the window is behind others they also go to the
@@ -194,9 +197,6 @@ interop.
 - Desktop notifications on Windows: herdr's Windows toasts need the bundled
   ConPTY host beside the executable and register a click handler in the
   registry, so the window flashes in the taskbar instead.
-- Custom commands bound behind the prefix run only from the palette: the
-  window has no prefix mode, which would take a key from every terminal
-  program.
 - Sounds: the window has no audio, so a bell tints the terminal instead.
 - Search, replace, Git state and file operations in ssh and
   container spaces, which the TUI does not offer there either (uploads and

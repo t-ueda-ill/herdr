@@ -19,9 +19,10 @@ pub use self::{
         upsert_section_value,
     },
     keybinds::{
-        direct_key, format_prefix_combos, normalize_key_combo, terminal_key_matches_combo,
-        ActionKeybinds, BindingConfig, CommandKeybindConfig, CustomCommandAction,
-        CustomCommandKeybind, DirectKey, IndexedKeybind, KeyCombo, Keybinds, LiveKeybindConfig,
+        direct_key, format_prefix_combos, normalize_key_combo, prefix_key,
+        terminal_key_matches_combo, ActionKeybinds, BindingConfig, CommandKeybindConfig,
+        CustomCommandAction, CustomCommandKeybind, DirectKey, IndexedKeybind, KeyCombo, Keybinds,
+        LiveKeybindConfig,
     },
     model::{
         validated_sidebar_bounds, AgentPanelSortConfig, Config, ConfigReloadReport,
@@ -196,6 +197,18 @@ impl Config {
     }
 }
 
+/// The prefix keys of a published keybinding profile, or herdr's default
+/// prefix when there is none or it does not read.
+pub fn prefix_keys(profile: Option<&str>) -> Vec<DirectKey> {
+    profile
+        .and_then(|profile| keybindings_from_profile_toml(profile).ok())
+        .map(|keybinds| keybinds.prefix)
+        .unwrap_or_else(|| Config::default().prefix_keys())
+        .into_iter()
+        .filter_map(keybinds::combo_key)
+        .collect()
+}
+
 pub(crate) fn keybindings_from_profile_toml(profile: &str) -> Result<LiveKeybindConfig, String> {
     let config = toml::from_str::<Config>(profile)
         .map_err(|err| format!("invalid keybinding profile: {err}"))?;
@@ -208,6 +221,16 @@ pub(crate) fn keybindings_from_profile_toml(profile: &str) -> Result<LiveKeybind
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prefix_keys_come_from_the_published_profile_or_else_the_default() {
+        let keys = prefix_keys("[keys]\nprefix = \"ctrl+a\"\n".into());
+        assert_eq!(keys.len(), 1);
+        assert_eq!((keys[0].key.as_str(), keys[0].ctrl), ("a", true));
+        let default = prefix_keys(None);
+        assert!(!default.is_empty());
+        assert_eq!(prefix_keys(Some("not toml [")), default);
+    }
 
     #[test]
     fn local_keybindings_profile_carries_the_open_files_binding() {

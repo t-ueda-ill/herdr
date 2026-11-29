@@ -720,6 +720,9 @@ impl HerdrApp {
                         }
                     }),
             )
+            .when(self.prefix_armed, |this| {
+                this.child(div().text_color(rgb(color::accent())).child("prefix"))
+            })
             .child(
                 div()
                     .flex_1()

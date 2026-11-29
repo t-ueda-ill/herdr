@@ -414,6 +414,8 @@ pub struct HerdrApp {
     link_probe: Option<crate::terminal::LinkProbe>,
     /// Whether the palette lists files by name, and the names it has.
     file_palette: Option<palette::FileIndex>,
+    /// Whether the prefix was pressed and the next key is awaited.
+    prefix_armed: bool,
     /// The card listing something to act on, if one is open.
     picker: Option<pickers::Picker>,
     /// The menu at the pointer, if one is open.
@@ -549,6 +551,7 @@ impl HerdrApp {
             last_find: None,
             link_probe: None,
             file_palette: None,
+            prefix_armed: false,
             startup: None,
             focus: cx.focus_handle(),
             rail_focus: cx.focus_handle(),

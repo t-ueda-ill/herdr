@@ -1434,12 +1434,30 @@ pub struct DirectKey {
 /// `None` for prefix keys, ranges, hyper, and labels that do not parse.
 pub fn direct_key(label: &str) -> Option<DirectKey> {
     let ParsedBinding::Single(ResolvedBinding {
-        trigger: BindingTrigger::Direct((code, modifiers)),
+        trigger: BindingTrigger::Direct(combo),
         ..
     }) = parse_binding_string(label)?
     else {
         return None;
     };
+    combo_key(combo)
+}
+
+/// The key a `prefix+…` label names after the prefix. `None` for direct
+/// keys, ranges, hyper, and labels that do not parse.
+pub fn prefix_key(label: &str) -> Option<DirectKey> {
+    let ParsedBinding::Single(ResolvedBinding {
+        trigger: BindingTrigger::Prefix(combo),
+        ..
+    }) = parse_binding_string(label)?
+    else {
+        return None;
+    };
+    combo_key(combo)
+}
+
+/// A key combination named the way desktop toolkits name keys.
+pub(crate) fn combo_key((code, modifiers): KeyCombo) -> Option<DirectKey> {
     if modifiers.contains(KeyModifiers::HYPER) {
         return None;
     }
@@ -2717,5 +2735,21 @@ width = "80%"
         assert_eq!(direct_key("prefix+d"), None);
         assert_eq!(direct_key("hyper+d"), None);
         assert_eq!(direct_key("not a key"), None);
+    }
+
+    #[test]
+    fn a_prefix_label_names_the_key_pressed_after_the_prefix() {
+        assert_eq!(
+            prefix_key("prefix+D"),
+            Some(DirectKey {
+                key: "d".into(),
+                ctrl: false,
+                alt: false,
+                shift: true,
+                platform: false,
+            })
+        );
+        assert_eq!(prefix_key("ctrl+d"), None);
+        assert_eq!(direct_key("prefix+d"), None);
     }
 }

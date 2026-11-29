@@ -130,8 +130,38 @@ impl HerdrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.is_held || !self.terminal.read(cx).focus_handle(cx).is_focused(window) {
+        if event.is_held
+            || event.keystroke.is_modifier_key()
+            || !self.terminal.read(cx).focus_handle(cx).is_focused(window)
+        {
             return;
+        }
+        use crate::model::PrefixStep;
+        let step = self
+            .model
+            .snapshot
+            .as_ref()
+            .map(|snapshot| {
+                crate::model::prefix_step(self.prefix_armed, snapshot, &event.keystroke)
+            })
+            .unwrap_or(PrefixStep::Pass);
+        if step != PrefixStep::Pass {
+            self.prefix_armed = step == PrefixStep::Arm;
+            cx.notify();
+        }
+        match step {
+            PrefixStep::Pass => {}
+            // Why left to propagate: the terminal sends the key as typed.
+            PrefixStep::Literal => return,
+            PrefixStep::Arm | PrefixStep::Drop => {
+                cx.stop_propagation();
+                return;
+            }
+            PrefixStep::Run(command_id) => {
+                cx.stop_propagation();
+                self.invoke_custom(&command_id, cx);
+                return;
+            }
         }
         let Some(command_id) = self
             .model

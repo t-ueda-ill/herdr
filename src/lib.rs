@@ -49,7 +49,7 @@ pub mod machines;
 
 /// Key binding labels read as keys, for clients that handle keys
 /// themselves.
-pub use config::{direct_key, DirectKey};
+pub use config::{direct_key, prefix_key, prefix_keys, DirectKey};
 
 /// Shows a notification through the desktop the way the TUI does, for
 /// other clients. Returns whether one was shown.

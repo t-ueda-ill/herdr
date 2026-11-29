@@ -1334,6 +1334,65 @@ pub fn key_matches(binding: &herdr::DirectKey, pressed: &gpui::Keystroke) -> boo
     symbol && pressed.key_char.as_deref() == Some(binding.key.as_str())
 }
 
+/// What a key does in the prefix sequence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PrefixStep {
+    /// Not part of a sequence: the key goes on as usual.
+    Pass,
+    /// The prefix: wait for the next key.
+    Arm,
+    /// The key after the prefix runs this custom command.
+    Run(String),
+    /// The prefix twice: send the prefix itself to the program.
+    Literal,
+    /// A key after the prefix that names nothing.
+    Drop,
+}
+
+/// Where a key falls in the prefix sequence, `armed` after a prefix.
+/// Why the prefix passes through when no custom command sits behind it:
+/// the window's own chords need no prefix, so taking the key would only
+/// cost the program under it.
+pub fn prefix_step(
+    armed: bool,
+    snapshot: &ClientShellSnapshot,
+    pressed: &gpui::Keystroke,
+) -> PrefixStep {
+    let behind = snapshot
+        .commands
+        .iter()
+        .filter_map(|command| {
+            let keys = command
+                .binding_labels
+                .iter()
+                .filter_map(|label| herdr::prefix_key(label))
+                .collect::<Vec<_>>();
+            (!keys.is_empty()).then_some((command, keys))
+        })
+        .collect::<Vec<_>>();
+    if behind.is_empty() {
+        return PrefixStep::Pass;
+    }
+    let is_prefix = herdr::prefix_keys(snapshot.server_keybindings_toml.as_deref())
+        .iter()
+        .any(|key| key_matches(key, pressed));
+    if !armed {
+        return if is_prefix {
+            PrefixStep::Arm
+        } else {
+            PrefixStep::Pass
+        };
+    }
+    if is_prefix {
+        return PrefixStep::Literal;
+    }
+    behind
+        .iter()
+        .find(|(_, keys)| keys.iter().any(|key| key_matches(key, pressed)))
+        .map(|(command, _)| PrefixStep::Run(command.command_id.clone()))
+        .unwrap_or(PrefixStep::Drop)
+}
+
 /// The custom command whose key, pressed without the prefix, this is.
 /// Why prefix keys are left to the palette: this window has no prefix
 /// mode, and inventing one would take a key from every terminal program.
@@ -1600,6 +1659,37 @@ mod tests {
             file_matches(&entries, "", 2).len(),
             2,
             "no words lists the first files"
+        );
+    }
+
+    #[test]
+    fn the_prefix_waits_for_a_custom_command_key_and_twice_sends_itself() {
+        let mut with = snapshot();
+        with.server_keybindings_toml = Some("[keys]\nprefix = \"ctrl+a\"\n".into());
+        let ctrl_a = pressed("a", None, true, false);
+        let plain_g = pressed("g", Some("g"), false, false);
+        assert_eq!(
+            prefix_step(false, &with, &ctrl_a),
+            PrefixStep::Pass,
+            "without a command behind the prefix, the key stays the program's"
+        );
+        with.commands.push(herdr::protocol::ClientShellCommand {
+            command_id: "lazygit".into(),
+            binding_label: "prefix+g".into(),
+            binding_labels: vec!["prefix+g".into()],
+            action: herdr::protocol::ClientShellCommandAction::Pane,
+            description: None,
+        });
+        assert_eq!(prefix_step(false, &with, &ctrl_a), PrefixStep::Arm);
+        assert_eq!(prefix_step(false, &with, &plain_g), PrefixStep::Pass);
+        assert_eq!(
+            prefix_step(true, &with, &plain_g),
+            PrefixStep::Run("lazygit".into())
+        );
+        assert_eq!(prefix_step(true, &with, &ctrl_a), PrefixStep::Literal);
+        assert_eq!(
+            prefix_step(true, &with, &pressed("x", Some("x"), false, false)),
+            PrefixStep::Drop
         );
     }
 
