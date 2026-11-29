@@ -89,6 +89,26 @@ impl HerdrApp {
         );
     }
 
+    /// Stops a search still running. Why: closing its tab or leaving its
+    /// machine starts no newer search to supersede it, and a search of a
+    /// large tree would otherwise run on to the end. Why past the queue:
+    /// the search itself holds the lane until it ends.
+    pub(super) fn cancel_search(&mut self) {
+        if self.model.search.searching && self.supports("files.cancel") {
+            // Why a newer generation: the server stops a search once the
+            // latest generation under its key differs from its own, and the
+            // late answer of the old one is then dropped here too.
+            self.model.search.generation += 1;
+            let generation = self.model.search.generation;
+            self.send_past_queue(
+                self.active,
+                format!("files-cancel:{generation}"),
+                requests::cancel_search(generation),
+            );
+        }
+        self.model.search.searching = false;
+    }
+
     pub(super) fn run_search(&mut self, cx: &mut Context<Self>) {
         let query = self.search_input.read(cx).value().to_string();
         let Some(root) = self.model.files.root.clone() else {
@@ -103,12 +123,7 @@ impl HerdrApp {
         self.model.search.searching = true;
         self.model.search.matches.clear();
         self.model.main = Some(MainTab::Search);
-        let method = requests::search(
-            &root,
-            &query,
-            &format!("gpui-{}", std::process::id()),
-            generation,
-        );
+        let method = requests::search(&root, &query, generation);
         self.request(method, Pending::Search(generation));
         cx.notify();
     }

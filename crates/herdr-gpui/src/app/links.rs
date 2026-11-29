@@ -211,6 +211,20 @@ impl HerdrApp {
         self.pump(index);
     }
 
+    /// Sends a request past the queue. Only for `files.cancel`, which the
+    /// server takes while another command runs; its answer matches no
+    /// pending request and is dropped.
+    pub(super) fn send_past_queue(&mut self, index: usize, id: String, method: Method) {
+        let Some(boot_id) = self.links[index]
+            .snapshot
+            .as_ref()
+            .map(|s| s.boot_id.clone())
+        else {
+            return;
+        };
+        self.send_to(index, request_message(&boot_id, &id, method));
+    }
+
     /// Sends a machine's next queued request when its lane is free.
     pub(super) fn pump(&mut self, index: usize) {
         let link = &mut self.links[index];
@@ -256,6 +270,7 @@ impl HerdrApp {
             return false;
         }
         let previous = self.active;
+        self.cancel_search();
         self.set_surface_active(previous, false);
         self.active = index;
         self.set_surface_active(index, true);

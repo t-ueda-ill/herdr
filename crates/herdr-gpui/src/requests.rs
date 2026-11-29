@@ -143,7 +143,13 @@ pub fn read_bytes(path: &str) -> Method {
     })
 }
 
-pub fn search(root: &str, query: &str, search_id: &str, generation: u64) -> Method {
+/// This window's search key; a newer generation under it supersedes the
+/// older search on the server.
+pub fn search_id() -> String {
+    format!("gpui-{}", std::process::id())
+}
+
+pub fn search(root: &str, query: &str, generation: u64) -> Method {
     Method::FilesSearch(FilesSearchParams {
         root: root.to_owned(),
         query: query.to_owned(),
@@ -153,7 +159,16 @@ pub fn search(root: &str, query: &str, search_id: &str, generation: u64) -> Meth
         case_sensitive: false,
         whole_word: false,
         include_ignored: false,
-        search_id: search_id.to_owned(),
+        search_id: search_id(),
+        generation,
+    })
+}
+
+/// Supersedes this window's searches older than `generation` without
+/// starting another.
+pub fn cancel_search(generation: u64) -> Method {
+    Method::FilesCancel(herdr::api::schema::FilesCancelParams {
+        search_id: search_id(),
         generation,
     })
 }
@@ -824,6 +839,19 @@ mod tests {
         assert!(
             matches!(clear_pane("p1"), Some(Method::PaneClear(target)) if target.pane_id == "p1")
         );
+    }
+
+    #[test]
+    fn a_search_is_cancelled_by_its_own_id_and_generation() {
+        let Method::FilesCancel(params) = cancel_search(7) else {
+            panic!("a files.cancel");
+        };
+        assert_eq!(params.search_id, search_id());
+        assert_eq!(params.generation, 7);
+        let Method::FilesSearch(started) = search("/r", "q", 7) else {
+            panic!("a files.search");
+        };
+        assert_eq!(started.search_id, search_id());
     }
 
     #[test]
