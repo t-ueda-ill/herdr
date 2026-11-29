@@ -203,18 +203,28 @@ fn method(name: &str, params: serde_json::Value) -> Option<Method> {
     .map(|request| request.method)
 }
 
-/// A new terminal tab in a space, focused.
-pub fn new_tab(workspace_id: &str) -> Option<Method> {
+/// A new terminal tab in a space, focused. `inherit` opens it where the
+/// space's focused pane runs, such as on its ssh host or in its container.
+pub fn new_tab(workspace_id: &str, inherit: bool) -> Option<Method> {
     method(
-        "tab.create",
+        if inherit {
+            "tab.create_inherit"
+        } else {
+            "tab.create"
+        },
         serde_json::json!({ "workspace_id": workspace_id, "focus": true }),
     )
 }
 
-/// Splits a pane to the right or below, focusing the new pane.
-pub fn split(pane_id: &str, down: bool) -> Option<Method> {
+/// Splits a pane to the right or below, focusing the new pane. `inherit`
+/// opens the new pane where the split one runs.
+pub fn split(pane_id: &str, down: bool, inherit: bool) -> Option<Method> {
     method(
-        "pane.split",
+        if inherit {
+            "pane.split_inherit"
+        } else {
+            "pane.split"
+        },
         serde_json::json!({
             "target_pane_id": pane_id,
             "direction": if down { "down" } else { "right" },
@@ -761,6 +771,23 @@ mod tests {
     use super::*;
     use herdr::protocol::{PaneSurfaceScrollMetrics, SurfaceRect};
 
+    #[test]
+    fn a_new_tab_or_split_opens_where_the_focused_pane_runs_when_the_server_can() {
+        assert!(matches!(
+            new_tab("w1", true),
+            Some(Method::TabCreateInherit(_))
+        ));
+        assert!(matches!(new_tab("w1", false), Some(Method::TabCreate(_))));
+        let Some(Method::PaneSplitInherit(params)) = split("p1", true, true) else {
+            panic!("an inheriting split");
+        };
+        assert_eq!(params.target_pane_id.as_deref(), Some("p1"));
+        assert!(matches!(
+            split("p1", false, false),
+            Some(Method::PaneSplit(_))
+        ));
+    }
+
     fn surface_pane(
         id: &str,
         x: u16,
@@ -859,13 +886,13 @@ mod tests {
     #[test]
     fn layout_actions_build_their_methods_with_focus() {
         assert!(
-            matches!(new_tab("w1"), Some(Method::TabCreate(params)) if params.workspace_id.as_deref() == Some("w1") && params.focus)
+            matches!(new_tab("w1", false), Some(Method::TabCreate(params)) if params.workspace_id.as_deref() == Some("w1") && params.focus)
         );
         assert!(
-            matches!(split("p1", true), Some(Method::PaneSplit(params)) if params.target_pane_id.as_deref() == Some("p1") && params.direction == herdr::api::schema::SplitDirection::Down && params.focus)
+            matches!(split("p1", true, false), Some(Method::PaneSplit(params)) if params.target_pane_id.as_deref() == Some("p1") && params.direction == herdr::api::schema::SplitDirection::Down && params.focus)
         );
         assert!(
-            matches!(split("p1", false), Some(Method::PaneSplit(params)) if params.direction == herdr::api::schema::SplitDirection::Right)
+            matches!(split("p1", false, false), Some(Method::PaneSplit(params)) if params.direction == herdr::api::schema::SplitDirection::Right)
         );
         assert!(
             matches!(close_pane("p1"), Some(Method::PaneClose(target)) if target.pane_id == "p1")

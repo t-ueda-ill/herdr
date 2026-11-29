@@ -59,6 +59,14 @@ impl Link {
     pub(super) fn supports(&self, method: &str) -> bool {
         self.methods.is_empty() || self.methods.iter().any(|m| m == method)
     }
+
+    /// Whether the server names this method. Why not `supports`: that
+    /// takes an empty list as everything, and an older server answers an
+    /// unknown method with an error instead of the plain one this falls
+    /// back to.
+    pub(super) fn advertises(&self, method: &str) -> bool {
+        self.methods.iter().any(|m| m == method)
+    }
 }
 
 impl HerdrApp {

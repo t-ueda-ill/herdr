@@ -63,7 +63,10 @@ impl HerdrApp {
             .snapshot
             .as_ref()
             .and_then(|s| s.focused_workspace_id.clone());
-        let method = workspace.as_deref().and_then(requests::new_tab);
+        let inherit = self.link().advertises("tab.create_inherit");
+        let method = workspace
+            .as_deref()
+            .and_then(|workspace| requests::new_tab(workspace, inherit));
         self.layout_request(method, cx);
     }
 
@@ -73,9 +76,10 @@ impl HerdrApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let inherit = self.link().advertises("pane.split_inherit");
         let method = self
             .focused_pane()
-            .and_then(|pane| requests::split(&pane, false));
+            .and_then(|pane| requests::split(&pane, false, inherit));
         self.layout_request(method, cx);
     }
 
@@ -85,9 +89,10 @@ impl HerdrApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let inherit = self.link().advertises("pane.split_inherit");
         let method = self
             .focused_pane()
-            .and_then(|pane| requests::split(&pane, true));
+            .and_then(|pane| requests::split(&pane, true, inherit));
         self.layout_request(method, cx);
     }
 
