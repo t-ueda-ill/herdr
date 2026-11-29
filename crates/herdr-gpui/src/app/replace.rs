@@ -117,8 +117,18 @@ impl HerdrApp {
         if query.trim().is_empty() || current_space_off_host(&self.model) {
             return;
         }
+        let superseding = self.model.search.searching;
         self.model.search.generation += 1;
         let generation = self.model.search.generation;
+        if superseding && self.supports("files.cancel") {
+            // Why past the queue: the new search would wait behind the old
+            // one, which runs on until it sees a newer generation.
+            self.send_past_queue(
+                self.active,
+                format!("files-cancel:{generation}"),
+                requests::cancel_search(generation),
+            );
+        }
         self.model.search.query = query.clone();
         self.model.search.searching = true;
         self.model.search.matches.clear();

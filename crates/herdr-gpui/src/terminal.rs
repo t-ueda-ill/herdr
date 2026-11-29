@@ -234,7 +234,11 @@ impl TerminalPane {
         if self.link.take().is_some() {
             cx.notify();
         }
-        cx.emit(TerminalEvent::LinkHover(probe));
+        // Why not while odd: the pane is being written then, and the server
+        // refuses to read content that is changing.
+        if probe.content_revision.is_multiple_of(2) {
+            cx.emit(TerminalEvent::LinkHover(probe));
+        }
     }
 
     /// The surface cells under the found link.

@@ -614,6 +614,19 @@ impl HerdrApp {
                     self.fail_image(path, error);
                     return;
                 }
+                // Why quiet: a hover asks speculatively, and output
+                // running past the pointer makes its content stale often.
+                if let Pending::LinkResolve(_) = pending {
+                    self.resolve_next_link();
+                    return;
+                }
+                if let Pending::FileIndex = pending {
+                    if self.file_palette.is_some() {
+                        self.file_palette = Some(palette::FileIndex::Missing(error));
+                        cx.notify();
+                    }
+                    return;
+                }
                 if let Pending::SplitRatio = pending {
                     self.model.status = error;
                     self.send_split_ratio();
