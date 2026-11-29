@@ -46,6 +46,13 @@ use ghostty_vt::pane_graphics_files;
 /// The client endpoint wire protocol, shared with other clients.
 /// The saved ssh machines the TUI lists, for other clients.
 pub mod machines;
+
+/// Shows a notification through the desktop the way the TUI does, for
+/// other clients. Returns whether one was shown.
+pub fn show_desktop_notification(title: &str, body: Option<&str>) -> std::io::Result<bool> {
+    platform::show_desktop_notification(title, body)
+}
+
 mod persist;
 mod platform;
 mod plugin_command;

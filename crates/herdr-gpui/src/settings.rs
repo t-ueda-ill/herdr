@@ -30,6 +30,9 @@ pub struct Settings {
     /// Whether a bell or notification asks for attention when the window
     /// is behind others.
     pub attention: bool,
+    /// Whether a notification also goes to the desktop's own list while
+    /// the window is behind others.
+    pub desktop_notifications: bool,
     /// Whether the first-run card has been closed.
     pub onboarded: bool,
 }
@@ -41,8 +44,22 @@ impl Default for Settings {
             toast_corner: Corner::TopRight,
             bell_tint: true,
             attention: true,
+            desktop_notifications: true,
             onboarded: false,
         }
+    }
+}
+
+/// Whether this platform's desktop notifications are used. Why not on
+/// Windows: herdr's Windows toasts need the bundled ConPTY host beside the
+/// executable and register a click handler for it in the registry, neither
+/// of which this window has; there the taskbar flash asks for attention.
+pub const DESKTOP_NOTIFICATIONS: bool = !cfg!(windows);
+
+impl Settings {
+    /// Whether a notification also goes to the desktop's own list.
+    pub fn sends_to_desktop(&self, window_active: bool) -> bool {
+        DESKTOP_NOTIFICATIONS && self.desktop_notifications && !window_active
     }
 }
 
@@ -93,6 +110,7 @@ mod tests {
             toast_corner: Corner::BottomRight,
             bell_tint: false,
             attention: false,
+            desktop_notifications: false,
             onboarded: true,
         };
         save_to(&file, &changed).unwrap();
@@ -104,5 +122,17 @@ mod tests {
         std::fs::write(&file, "not json").unwrap();
         assert_eq!(load_from(&file), Settings::default());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_notification_reaches_the_desktop_only_while_the_window_is_behind() {
+        let on = Settings::default();
+        assert_eq!(on.sends_to_desktop(false), DESKTOP_NOTIFICATIONS);
+        assert!(!on.sends_to_desktop(true));
+        let off = Settings {
+            desktop_notifications: false,
+            ..Settings::default()
+        };
+        assert!(!off.sends_to_desktop(false));
     }
 }

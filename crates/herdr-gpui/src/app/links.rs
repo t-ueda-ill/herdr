@@ -358,6 +358,17 @@ impl HerdrApp {
                 body,
                 pane_id,
             } => {
+                if self.settings.sends_to_desktop(window.is_window_active()) {
+                    let (title, body) = (title.clone(), body.clone());
+                    cx.background_spawn(async move {
+                        if let Err(error) =
+                            herdr::show_desktop_notification(&title, body.as_deref())
+                        {
+                            log::warn!("desktop notification failed: {error}");
+                        }
+                    })
+                    .detach();
+                }
                 self.toasts.push(crate::model::Toast {
                     title,
                     body,
