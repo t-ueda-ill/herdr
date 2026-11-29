@@ -442,6 +442,10 @@ impl HerdrApp {
             ));
         }
         items.push((
+            "Download to this computer".into(),
+            PaletteCommand::FileDownload(path.to_owned()),
+        ));
+        items.push((
             "Copy the path".into(),
             PaletteCommand::CopyText(path.to_owned()),
         ));

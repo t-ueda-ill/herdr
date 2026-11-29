@@ -302,6 +302,8 @@ enum Pending {
     PreviewStarted,
     /// Facts about the selected path, for the details band.
     Stat(String),
+    /// A save to this machine started or continued.
+    SaveStream,
     /// The list the open card shows.
     PickerList,
     /// Something the card did; its list is read again.
@@ -406,6 +408,13 @@ pub struct HerdrApp {
     clear_card_input: bool,
     /// The window's own preferences.
     settings: crate::settings::Settings,
+    /// The download being saved on this machine: its id, next part and
+    /// where it writes.
+    saving: Option<(String, u64, crate::save::TreeSaver)>,
+    /// Machines whose spaces are folded away in the Spaces layer.
+    folded_machines: std::collections::HashSet<usize>,
+    /// Spaces, by machine, whose agents are folded away.
+    folded_spaces: std::collections::HashMap<usize, std::collections::HashSet<String>>,
     /// The selected path and what the server reported of it.
     details: Option<(String, herdr::api::schema::FileStat)>,
     /// Notifications in the window's corner.
@@ -506,6 +515,9 @@ impl HerdrApp {
             split_next: None,
             toasts: Default::default(),
             details: None,
+            folded_machines: Default::default(),
+            folded_spaces: Default::default(),
+            saving: None,
             picker: None,
             menu: None,
             card_input: cx.new(|cx| InputState::new(window, cx).placeholder("new branch name")),
@@ -570,6 +582,11 @@ impl HerdrApp {
                 // reread every two seconds would cover every other message.
                 if let Pending::GitStatus(root) = pending {
                     self.not_git = Some(root);
+                    return;
+                }
+                if let Pending::SaveStream = pending {
+                    self.saving = None;
+                    self.model.status = format!("download failed: {error}");
                     return;
                 }
                 if let Pending::Bytes(path) | Pending::ImageBegin(path) | Pending::ImageRead(path) =
@@ -737,6 +754,7 @@ impl HerdrApp {
             Pending::UploadWrite => self.continue_upload(),
             Pending::SplitRatio => self.send_split_ratio(),
             Pending::PickerList => self.on_picker_list(result),
+            Pending::SaveStream => self.continue_save(result),
             Pending::Stat(path) => {
                 let stat = match result {
                     ResponseResult::FileStat { stat } => Some(stat),

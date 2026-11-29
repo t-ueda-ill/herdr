@@ -77,6 +77,7 @@ impl HerdrApp {
         // a header. Why the shown machine reads the model's snapshot: it is
         // the one the rest of the window acts on.
         let mut rows: Vec<(usize, Option<SpaceRow>)> = Vec::new();
+        let mut with_agents = std::collections::HashSet::new();
         for (machine, link) in self.links.iter().enumerate() {
             if multi {
                 rows.push((machine, None));
@@ -87,8 +88,18 @@ impl HerdrApp {
                 link.snapshot.as_ref()
             };
             if let Some(snapshot) = snapshot {
+                with_agents.extend(
+                    snapshot
+                        .agents
+                        .iter()
+                        .map(|agent| (machine, agent.workspace_id.clone())),
+                );
+            }
+            if let Some(snapshot) = snapshot.filter(|_| !self.folded_machines.contains(&machine)) {
+                let empty = Default::default();
+                let folded = self.folded_spaces.get(&machine).unwrap_or(&empty);
                 rows.extend(
-                    space_rows(snapshot)
+                    crate::model::without_folded_agents(space_rows(snapshot), folded)
                         .into_iter()
                         .map(|row| (machine, Some(row))),
                 );
@@ -144,6 +155,24 @@ impl HerdrApp {
                         .text_xs()
                         .when(machine == active, |this| this.bg(rgb(color::hover())))
                         .hover(|this| this.bg(rgb(color::hover())))
+                        .child(
+                            div()
+                                .id(("fold-machine", index))
+                                .w(px(10.))
+                                .text_color(rgb(color::muted()))
+                                .child(if self.folded_machines.contains(&machine) {
+                                    "▸"
+                                } else {
+                                    "▾"
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    if !this.folded_machines.remove(&machine) {
+                                        this.folded_machines.insert(machine);
+                                    }
+                                    cx.notify();
+                                })),
+                        )
                         .child(div().size(px(6.)).rounded_full().bg(rgb(tone)))
                         .child(
                             div()
@@ -194,6 +223,12 @@ impl HerdrApp {
                         let rename_id = workspace_id.clone();
                         let rename_label = label.clone();
                         let close_id = workspace_id.clone();
+                        let fold_id = workspace_id.clone();
+                        let folded = self
+                            .folded_spaces
+                            .get(&machine)
+                            .is_some_and(|set| set.contains(&workspace_id));
+                        let foldable = with_agents.contains(&(machine, workspace_id.clone()));
                         let action = |id: (&'static str, usize), mark: &'static str| {
                             div()
                                 .id(id)
@@ -241,6 +276,26 @@ impl HerdrApp {
                                     .flex_row()
                                     .items_center()
                                     .gap_2()
+                                    .when(foldable, |this| {
+                                        this.child(
+                                            div()
+                                                .id(("fold-space", index))
+                                                .w(px(10.))
+                                                .text_color(rgb(color::muted()))
+                                                .child(if folded { "▸" } else { "▾" })
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    let set = this
+                                                        .folded_spaces
+                                                        .entry(machine)
+                                                        .or_default();
+                                                    if !set.remove(&fold_id) {
+                                                        set.insert(fold_id.clone());
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    })
                                     .child(dot(status))
                                     .child(
                                         div()

@@ -239,6 +239,7 @@ impl HerdrApp {
                 self.open_file(path.clone(), cx);
                 self.show_diff(path, cx);
             }
+            C::FileDownload(path) => self.start_save(path),
             C::CopyText(text) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
                 self.model.status = "copied".into();

@@ -92,6 +92,19 @@ fn status_rank(status: AgentStatus) -> u8 {
     }
 }
 
+/// The rows left showing once the agents of the folded spaces are hidden.
+pub fn without_folded_agents(
+    rows: Vec<SpaceRow>,
+    folded: &std::collections::HashSet<String>,
+) -> Vec<SpaceRow> {
+    rows.into_iter()
+        .filter(|row| match row {
+            SpaceRow::Agent { workspace_id, .. } => !folded.contains(workspace_id),
+            _ => true,
+        })
+        .collect()
+}
+
 /// The spaces layer: each space followed by its agents, most urgent first.
 /// While an agent view is active, its label and its agents in its order
 /// instead, each naming its space: the view orders agents across spaces.
@@ -611,6 +624,8 @@ pub enum PaletteCommand {
     FileRename(String),
     FileTrash(String),
     FileDiff(String),
+    /// Saves a file or folder of the space on this machine.
+    FileDownload(String),
     /// Puts text on the clipboard.
     CopyText(String),
     /// Show another machine.
@@ -1535,6 +1550,21 @@ mod tests {
         assert!(toasts.expire(start + Toasts::LIFE));
         assert_eq!(toasts.shown.len(), 1);
         assert_eq!(toasts.shown[0].title, "late");
+    }
+
+    #[test]
+    fn a_folded_space_hides_its_agents_and_keeps_its_row() {
+        let rows = space_rows(&snapshot());
+        let folded = std::collections::HashSet::from(["a".to_owned()]);
+        let labels = without_folded_agents(rows, &folded)
+            .iter()
+            .map(|row| match row {
+                SpaceRow::Space { label, .. }
+                | SpaceRow::Agent { label, .. }
+                | SpaceRow::View { label } => label.clone(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(labels, ["alpha", "beta", "third"]);
     }
 
     #[test]

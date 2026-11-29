@@ -910,6 +910,101 @@ impl HerdrApp {
         }
     }
 
+    /// Saves a file or folder of the space in this machine's downloads
+    /// folder, through the space's pane.
+    pub(super) fn start_save(&mut self, path: String) {
+        if self.saving.is_some() {
+            self.model.status = "a download is still running".into();
+            return;
+        }
+        let pane = self
+            .model
+            .files
+            .workspace_id
+            .as_deref()
+            .and_then(|workspace| {
+                self.model
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| requests::space_pane(snapshot, workspace))
+            });
+        match pane.filter(|_| self.supports("pane.download.begin")) {
+            Some(pane_id) => {
+                self.model.status = format!("downloading {}…", self.shown_path(&path));
+                self.request(
+                    Method::PaneDownloadBegin(herdr::api::schema::PaneDownloadBeginParams {
+                        pane_id: Some(pane_id),
+                        paths: vec![path],
+                        max_bytes: None,
+                    }),
+                    Pending::SaveStream,
+                );
+            }
+            None => self.model.status = "this server cannot send files".into(),
+        }
+    }
+
+    /// Takes one answer of a save: writes its records, then asks for the
+    /// next part until the stream ends.
+    pub(super) fn continue_save(&mut self, result: ResponseResult) {
+        let step: std::io::Result<bool> = match result {
+            ResponseResult::PaneDownloadStarted(started) => {
+                match crate::save::downloads_dir()
+                    .ok_or_else(|| std::io::Error::other("no downloads folder"))
+                    .and_then(|dir| crate::save::TreeSaver::new(dir, &started.names))
+                {
+                    Ok(saver) => {
+                        self.saving = Some((started.download_id, 0, saver));
+                        Ok(false)
+                    }
+                    Err(error) => Err(error),
+                }
+            }
+            ResponseResult::PaneDownloadChunk(chunk) => match self.saving.as_mut() {
+                Some((_, seq, saver)) => {
+                    *seq = chunk.seq + 1;
+                    chunk
+                        .records
+                        .into_iter()
+                        .try_for_each(|record| saver.write(record))
+                        .map(|()| chunk.done)
+                }
+                None => return,
+            },
+            _ => return,
+        };
+        match step {
+            Ok(false) => {
+                if let Some((id, seq, _)) = self.saving.as_ref() {
+                    let read = herdr::api::schema::PaneDownloadReadParams {
+                        download_id: id.clone(),
+                        seq: *seq,
+                    };
+                    self.request(Method::PaneDownloadRead(read), Pending::SaveStream);
+                }
+            }
+            Ok(true) => {
+                if let Some((_, _, saver)) = self.saving.take() {
+                    self.model.status = match saver.saved.first() {
+                        Some(path) => format!("downloaded to {}", path.display()),
+                        None => "downloaded".into(),
+                    };
+                }
+            }
+            Err(error) => {
+                if let Some((id, _, _)) = self.saving.take() {
+                    self.request(
+                        Method::PaneDownloadCancel(herdr::api::schema::PaneDownloadCancelParams {
+                            download_id: id,
+                        }),
+                        Pending::Ignore,
+                    );
+                }
+                self.model.status = format!("download stopped: {error}");
+            }
+        }
+    }
+
     /// Takes one answer of an image download, asking for the next part or
     /// showing the image once every byte arrived.
     pub(super) fn continue_image(&mut self, path: String, result: ResponseResult) {

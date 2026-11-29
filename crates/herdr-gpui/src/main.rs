@@ -19,6 +19,7 @@ mod graphics;
 mod input;
 mod model;
 mod requests;
+mod save;
 mod selection;
 mod settings;
 mod terminal;
