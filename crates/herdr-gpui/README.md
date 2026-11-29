@@ -52,6 +52,10 @@ or agent of one, shows that machine's files and terminals. Only the shown
 machine streams its terminals; the others keep their lists current. A
 machine is not switched to while a document has unsaved edits, so they are
 never saved to the wrong one. The palette lists every machine's agents.
+`▾` beside a machine or a space folds it, hiding its spaces or agents.
+A machine that cannot be reached or drops its connection is tried again
+after 2, 4, 8, 16 and then every 30 seconds, and its row says why it failed
+(for ssh, the last line ssh printed); clicking it tries at once.
 
 The window starts `herdr remote-client-bridge` on the target and speaks the
 stable client endpoint protocol over its stdio, so the target needs a herdr
@@ -67,7 +71,7 @@ that supports endpoint generation 1. `--herdr <program>` (or
 | `Ctrl+Shift+W` | Close the shown document or search |
 | `Ctrl+Shift+R` | List the files again |
 | `Ctrl+Shift+T` | New terminal tab in the current space (also `+` in the tab bar) |
-| `Ctrl+Shift+L` / `Ctrl+Shift+J` | Split the focused pane right / down |
+| `Ctrl+Shift+L` / `Ctrl+Shift+J` | Split the focused pane right / down; the new pane, like a new tab, opens where the focused pane runs (its folder, ssh host or container) |
 | `Ctrl+Shift+X` twice | Close the focused pane (the first press asks) |
 | `Ctrl+Shift+N` | New space where the current one starts new spaces (also `+ New space`) |
 | `Ctrl+Shift+D` | Switch the shown document between its text and its changes against `HEAD` |
@@ -89,14 +93,23 @@ document never triggers them.
 space's terminal, on the host or in its ssh host or container, and
 `↗ editor` beside a match opens it at that line.
 
-Double-clicking a word in a terminal selects it, and `Ctrl`-clicking a link
-opens it. The palette also swaps panes, moves tabs and spaces, renames a
-pane, opens a pane's scrollback in the editor, sets who gets right clicks,
-finds text in a pane (`Find text in the focused pane`, then `Find the
-previous match`), reloads the server's configuration, runs the custom
-commands of its configuration, and lists agent integrations to install. The
-server's announcements and release notes show as a card until closed. Notifications show in the top right corner for a while; clicking one about
-a pane shows it. A bell tints the terminal for a moment, text a program
+Double-clicking a word in a terminal selects it. Holding `Ctrl` over a link
+underlines all of it, and `Ctrl`-clicking opens it. The palette also swaps
+panes, moves tabs and spaces, renames a pane, opens a pane's scrollback in
+the editor, sets who gets right clicks, finds text in a pane (`Find text in
+the focused pane`, then `Find the previous match`), jumps to the previous or
+next shell prompt and selects a command's output (each from the selection,
+so a second jump goes on from the first), clears a pane, reloads the
+server's configuration, and lists agent integrations to install. `Go to a
+file by name` turns the palette into a list of the space's files from Git's
+index: type parts of a path and pick one to open it. Custom commands of the
+server's configuration run from the palette, and those bound to a key
+without the prefix also run from that key while a terminal has focus. The
+server's announcements and release notes show as a card until closed.
+Notifications show in the top right corner for a while; clicking one about
+a pane shows it. While the window is behind others they also go to the
+desktop's notifications (`notify-send` on Linux) and the window asks for
+attention. A bell tints the terminal for a moment, text a program
 copies with OSC 52 reaches the clipboard, the shown pane's title names the
 window, and the server's tab bar status shows at the right of the tabs.
 
@@ -108,7 +121,8 @@ its size or entry count, modification time (in UTC), permissions and owner,
 a link's target, and its Git state.
 
 Right click a pane (where its program does not take the mouse, or with
-`Shift`), a file or a space for its menu; `≡` in the status line opens the
+`Shift`), a file or a space for its menu; a file's or folder's menu can
+download it into this computer's `Downloads` folder, under a free name; `≡` in the status line opens the
 main menu, and `+ New space` asks where the space runs: here, in a worktree
 of the shown space, in a container, or on an ssh host. Cards list worktrees
 to open, create or remove, previews to open in the browser or stop, assisting
@@ -174,9 +188,15 @@ interop.
 ## Not yet
 
 - The Windows build has been cross-built from WSL and run on Windows against
-  the WSL server; typing through a Japanese IME there, dropping from
-  Explorer, and selecting or dragging splits with a real mouse have not been
-  tried.
+  the WSL server, and files dropped from Explorer upload there; typing
+  through a Japanese IME, selecting or dragging splits with a real mouse,
+  and the image preview tab have not been tried there.
+- Desktop notifications on Windows: herdr's Windows toasts need the bundled
+  ConPTY host beside the executable and register a click handler in the
+  registry, so the window flashes in the taskbar instead.
+- Custom commands bound behind the prefix run only from the palette: the
+  window has no prefix mode, which would take a key from every terminal
+  program.
 - Sounds: the window has no audio, so a bell tints the terminal instead.
 - Search, replace, Git state and file operations in ssh and
   container spaces, which the TUI does not offer there either (uploads and
