@@ -878,6 +878,43 @@ pub fn palette_filter<'a>(query: &str, entries: &'a [PaletteEntry]) -> Vec<&'a P
     ranked.into_iter().map(|(_, entry)| entry).collect()
 }
 
+/// A notification shown in the window's corner for a while.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Toast {
+    pub title: String,
+    pub body: Option<String>,
+    /// The machine it came from and the pane it is about, for a click.
+    pub machine: usize,
+    pub pane_id: Option<String>,
+    pub at: std::time::Instant,
+}
+
+/// The notifications on screen, newest first.
+#[derive(Clone, Debug, Default)]
+pub struct Toasts {
+    pub shown: Vec<Toast>,
+}
+
+impl Toasts {
+    /// How long a notification stays.
+    pub const LIFE: std::time::Duration = std::time::Duration::from_secs(8);
+    /// How many stay at once; older ones give way.
+    pub const MAX: usize = 4;
+
+    pub fn push(&mut self, toast: Toast) {
+        self.shown.insert(0, toast);
+        self.shown.truncate(Self::MAX);
+    }
+
+    /// Drops the ones shown long enough. Returns whether any went.
+    pub fn expire(&mut self, now: std::time::Instant) -> bool {
+        let before = self.shown.len();
+        self.shown
+            .retain(|toast| now.duration_since(toast.at) < Self::LIFE);
+        self.shown.len() != before
+    }
+}
+
 /// Closing that ends processes waits for a second press on the same thing
 /// within a short time, so one stray click or chord never ends them.
 #[derive(Clone, Debug, Default)]
@@ -1434,6 +1471,33 @@ mod tests {
             MainTab::Terminals,
             "a hidden preview leaves the view alone"
         );
+    }
+
+    #[test]
+    fn notifications_stack_newest_first_and_leave_after_a_while() {
+        let start = std::time::Instant::now();
+        let toast = |title: &str, at| Toast {
+            title: title.into(),
+            body: None,
+            machine: 0,
+            pane_id: None,
+            at,
+        };
+        let mut toasts = Toasts::default();
+        for index in 0..6 {
+            toasts.push(toast(&format!("t{index}"), start));
+        }
+        let titles = toasts
+            .shown
+            .iter()
+            .map(|t| t.title.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(titles, ["t5", "t4", "t3", "t2"]);
+        toasts.push(toast("late", start + Toasts::LIFE));
+        assert!(!toasts.expire(start + Toasts::LIFE / 2));
+        assert!(toasts.expire(start + Toasts::LIFE));
+        assert_eq!(toasts.shown.len(), 1);
+        assert_eq!(toasts.shown[0].title, "late");
     }
 
     #[test]

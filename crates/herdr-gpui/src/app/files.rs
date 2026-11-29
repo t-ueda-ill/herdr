@@ -171,6 +171,9 @@ impl HerdrApp {
     }
 
     pub(super) fn poll(&mut self, cx: &mut Context<Self>) {
+        if self.toasts.expire(std::time::Instant::now()) {
+            cx.notify();
+        }
         for index in 0..self.links.len() {
             let link = &mut self.links[index];
             if let Some(lost) = link

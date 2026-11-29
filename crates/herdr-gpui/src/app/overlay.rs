@@ -116,6 +116,76 @@ impl HerdrApp {
         cx.notify();
     }
 
+    /// Tints the terminal for a moment, then repaints it plain.
+    pub(super) fn ring_bell(&mut self, cx: &mut Context<Self>) {
+        const BELL: std::time::Duration = std::time::Duration::from_millis(250);
+        self.bell_until = Some(std::time::Instant::now() + BELL);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BELL).await;
+            let _ = this.update(cx, |this, cx| {
+                this.bell_until = None;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The notifications in the top right corner; a click on one about a
+    /// pane shows that pane.
+    pub(super) fn render_toasts(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if self.toasts.shown.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .absolute()
+                .top(px(40.))
+                .right(px(12.))
+                .w(px(340.))
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(self.toasts.shown.iter().enumerate().map(|(index, toast)| {
+                    let machine = toast.machine;
+                    let pane = toast.pane_id.clone();
+                    div()
+                        .id(("toast", index))
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_3()
+                        .rounded_md()
+                        .bg(rgb(color::PANEL))
+                        .border_1()
+                        .border_color(rgb(color::ACCENT))
+                        .cursor_pointer()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(rgb(color::TEXT))
+                                .child(toast.title.clone()),
+                        )
+                        .children(
+                            toast.body.clone().map(|body| {
+                                div().text_xs().text_color(rgb(color::MUTED)).child(body)
+                            }),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if index < this.toasts.shown.len() {
+                                this.toasts.shown.remove(index);
+                            }
+                            if let Some(pane) = pane.clone() {
+                                if this.switch_machine(machine, cx) {
+                                    this.model.main = Some(MainTab::Terminals);
+                                    this.request(requests::focus_pane(&pane), Pending::Ignore);
+                                }
+                            }
+                            cx.notify();
+                        }))
+                })),
+        )
+    }
+
     pub(super) fn render_overlay(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let overlay = self.overlay.as_ref()?;
         let button = |id: &'static str, label: &'static str| {

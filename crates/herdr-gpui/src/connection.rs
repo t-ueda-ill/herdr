@@ -218,6 +218,18 @@ pub enum Event {
         result: Box<Result<ResponseResult, String>>,
     },
     Notice(String),
+    /// Text a pane's program copied (OSC 52), for the local clipboard.
+    Clipboard(String),
+    /// The window title a pane's program set; `None` restores herdr's.
+    Title(Option<String>),
+    /// A bell rang in a pane.
+    Bell,
+    /// A notification to show for a while, about a pane when it names one.
+    Toast {
+        title: String,
+        body: Option<String>,
+        pane_id: Option<String>,
+    },
     /// A surface update did not fit; the window asks for a whole surface.
     Resync(String),
     Closed(String),
@@ -250,10 +262,27 @@ pub fn classify(message: ServerMessage, partial: &mut Vec<u8>) -> Option<Event> 
             })
         }
         ServerMessage::ClientShellError { message } => Some(Event::Notice(message)),
-        ServerMessage::Notify { message, body, .. } => Some(Event::Notice(match body {
-            Some(body) => format!("{message}: {body}"),
-            None => message,
-        })),
+        ServerMessage::Notify { message, body, .. } => Some(Event::Toast {
+            title: message,
+            body,
+            pane_id: None,
+        }),
+        ServerMessage::SemanticNotification(notification) => Some(Event::Toast {
+            title: notification.title,
+            body: notification.body,
+            pane_id: notification.pane_id,
+        }),
+        ServerMessage::Clipboard { data } => {
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(data)
+                .ok()?;
+            Some(Event::Clipboard(
+                String::from_utf8_lossy(&bytes).into_owned(),
+            ))
+        }
+        ServerMessage::WindowTitle { title } => Some(Event::Title(title)),
+        ServerMessage::TerminalBell { .. } => Some(Event::Bell),
         ServerMessage::ServerShutdown { reason } => Some(Event::Closed(
             reason.unwrap_or_else(|| "the server shut down".into()),
         )),
@@ -540,6 +569,51 @@ mod tests {
             ))),
             Err("no access".into())
         );
+    }
+
+    #[test]
+    fn pane_clipboard_title_bell_and_notifications_reach_the_window() {
+        use base64::Engine as _;
+        let mut partial = Vec::new();
+        let data = base64::engine::general_purpose::STANDARD.encode("copied");
+        assert!(matches!(
+            classify(ServerMessage::Clipboard { data }, &mut partial),
+            Some(Event::Clipboard(text)) if text == "copied"
+        ));
+        assert!(matches!(
+            classify(ServerMessage::WindowTitle { title: Some("vim".into()) }, &mut partial),
+            Some(Event::Title(Some(title))) if title == "vim"
+        ));
+        assert!(matches!(
+            classify(ServerMessage::TerminalBell { count: 2 }, &mut partial),
+            Some(Event::Bell)
+        ));
+        let semantic = herdr::protocol::SemanticNotification {
+            kind: herdr::protocol::SemanticNotificationKind::NeedsAttention,
+            title: "claude needs you".into(),
+            body: Some("permission".into()),
+            sound: None,
+            agent: Some("claude".into()),
+            workspace_id: Some("w1".into()),
+            tab_id: None,
+            pane_id: Some("w1:p1".into()),
+            position: None,
+        };
+        assert!(matches!(
+            classify(ServerMessage::SemanticNotification(semantic), &mut partial),
+            Some(Event::Toast { title, pane_id: Some(pane), .. }) if title == "claude needs you" && pane == "w1:p1"
+        ));
+        assert!(matches!(
+            classify(
+                ServerMessage::Notify {
+                    kind: herdr::protocol::NotifyKind::Toast,
+                    message: "saved".into(),
+                    body: None,
+                },
+                &mut partial
+            ),
+            Some(Event::Toast { title, pane_id: None, .. }) if title == "saved"
+        ));
     }
 
     #[test]

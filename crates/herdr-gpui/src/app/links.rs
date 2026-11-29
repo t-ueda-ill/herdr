@@ -257,6 +257,43 @@ impl HerdrApp {
                     format!("{}: {notice}", self.links[index].label)
                 };
             }
+            Event::Clipboard(text) if shown => {
+                let count = text.chars().count();
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+                self.model.status = format!("a pane copied {count} characters");
+            }
+            Event::Title(title) if shown => {
+                let base = format!("herdr — {}", self.links[index].label);
+                window.set_window_title(&match title {
+                    Some(title) => format!("{title} — {base}"),
+                    None => base,
+                });
+            }
+            Event::Clipboard(_) | Event::Title(_) => {}
+            Event::Bell => {
+                if shown {
+                    self.ring_bell(cx);
+                }
+                if !window.is_window_active() {
+                    window.request_attention();
+                }
+            }
+            Event::Toast {
+                title,
+                body,
+                pane_id,
+            } => {
+                self.toasts.push(crate::model::Toast {
+                    title,
+                    body,
+                    machine: index,
+                    pane_id,
+                    at: std::time::Instant::now(),
+                });
+                if !window.is_window_active() {
+                    window.request_attention();
+                }
+            }
             Event::Resync(reason) => {
                 log::debug!("surface resync: {reason}");
                 if shown {

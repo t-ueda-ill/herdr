@@ -330,6 +330,10 @@ pub struct HerdrApp {
     closed_notices: Vec<overlay::Dismiss>,
     /// The last search in a pane and where its match starts, for the next.
     last_find: Option<(String, String, (u32, u16))>,
+    /// Notifications in the window's corner.
+    toasts: crate::model::Toasts,
+    /// Until when the terminal shows a bell.
+    bell_until: Option<std::time::Instant>,
     /// The split ratio to send once the one in flight is answered.
     split_next: Option<(Vec<bool>, f32)>,
     startup: Option<Startup>,
@@ -422,6 +426,8 @@ impl HerdrApp {
             not_git: None,
             preview_after_search: false,
             split_next: None,
+            toasts: Default::default(),
+            bell_until: None,
             overlay: None,
             closed_notices: Vec::new(),
             last_find: None,

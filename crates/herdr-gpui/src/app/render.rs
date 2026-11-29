@@ -540,6 +540,45 @@ impl HerdrApp {
             .border_color(rgb(color::BORDER))
             .bg(rgb(color::BG))
             .children(tabs)
+            .child(div().flex_1())
+            .children(self.render_tab_status())
+    }
+
+    /// The server's status segments at the right of the tab bar.
+    fn render_tab_status(&self) -> Option<impl IntoElement> {
+        let snapshot = self.model.snapshot.as_ref()?;
+        if snapshot.tab_bar_right.is_empty() {
+            return None;
+        }
+        let separator = snapshot.tab_bar_right_separator.clone();
+        let count = snapshot.tab_bar_right.len();
+        Some(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .pb_1()
+                .px_2()
+                .text_xs()
+                .whitespace_nowrap()
+                .children(snapshot.tab_bar_right.iter().enumerate().flat_map(
+                    |(index, segment)| {
+                        let text = div()
+                            .text_color(rgb(if segment.accent {
+                                color::ACCENT
+                            } else {
+                                color::MUTED
+                            }))
+                            .child(segment.text.clone());
+                        let gap = (index + 1 < count).then(|| {
+                            div()
+                                .text_color(rgb(color::BORDER))
+                                .child(separator.clone())
+                        });
+                        std::iter::once(text).chain(gap)
+                    },
+                )),
+        )
     }
 
     pub(super) fn render_status(&self) -> impl IntoElement {
@@ -601,11 +640,20 @@ impl Render for HerdrApp {
         };
         // Why the terminals stay on screen beside a document: the agent that
         // edits the file is the one the reader is checking it against.
+        let bell = self
+            .bell_until
+            .is_some_and(|until| until > std::time::Instant::now());
+        let terminal = div()
+            .size_full()
+            .relative()
+            .child(self.terminal.clone())
+            .when(bell, |this| {
+                let mut tint = rgb(color::WORKING);
+                tint.a = 0.18;
+                this.child(div().absolute().top_0().left_0().size_full().bg(tint))
+            });
         let main = match side {
-            None => div()
-                .size_full()
-                .child(self.terminal.clone())
-                .into_any_element(),
+            None => terminal.into_any_element(),
             Some(side) => h_resizable("document-split")
                 .child(
                     resizable_panel()
@@ -616,7 +664,7 @@ impl Render for HerdrApp {
                     resizable_panel()
                         .size(px(520.))
                         .size_range(px(240.)..px(4000.))
-                        .child(self.terminal.clone()),
+                        .child(terminal),
                 )
                 .into_any_element(),
         };
@@ -719,6 +767,7 @@ impl Render for HerdrApp {
                 ),
             )
             .child(self.render_status())
+            .children(self.render_toasts(cx))
             .children(self.render_overlay(cx))
             .children(self.render_palette(cx))
     }

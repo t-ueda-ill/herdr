@@ -94,7 +94,10 @@ pane, opens a pane's scrollback in the editor, sets who gets right clicks,
 finds text in a pane (`Find text in the focused pane`, then `Find the
 previous match`), reloads the server's configuration, runs the custom
 commands of its configuration, and lists agent integrations to install. The
-server's announcements and release notes show as a card until closed.
+server's announcements and release notes show as a card until closed. Notifications show in the top right corner for a while; clicking one about
+a pane shows it. A bell tints the terminal for a moment, text a program
+copies with OSC 52 reaches the clipboard, the shown pane's title names the
+window, and the server's tab bar status shows at the right of the tabs.
 
 Dragging in a terminal selects its text, unless the program there takes
 the mouse; hold `Shift` to select over such a program. Drag the line between
@@ -156,9 +159,9 @@ interop.
   the WSL server; typing through a Japanese IME there, dropping from
   Explorer, and selecting or dragging splits with a real mouse have not been
   tried.
-- The TUI's help, goto results, worktree, previews, assist, open picker and
-  settings overlays, the files details band, notifications and the bell,
-  images drawn inside terminals, and the tab bar's right-hand status.
+- The TUI's goto results, worktree, previews, assist, open picker and
+  settings overlays, the files details band, and images drawn inside
+  terminals.
 - Search, replace, Git state and file operations in ssh and
   container spaces, which the TUI does not offer there either (uploads and
   saves work there).
