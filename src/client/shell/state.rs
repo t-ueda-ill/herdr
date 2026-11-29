@@ -1409,7 +1409,8 @@ pub(crate) struct ClientShellState {
     pub(super) pending_workspace_highlight: Option<PendingWorkspaceHighlight>,
     pub(super) reveal_navigation_workspace: bool,
     /// The space whose nested agent rows the next frame scrolls into view.
-    pub(super) reveal_agent_space: Option<(ClientEndpointId, String)>,
+    /// A space to scroll into view, and the agent under it when known.
+    pub(super) reveal_agent_space: Option<(ClientEndpointId, String, Option<String>)>,
     pub(super) overlay: Option<ClientShellOverlay>,
     pub(super) previous_pane_id: Option<String>,
     pub(super) pane_mouse_gesture: Option<ClientPaneMouseGesture>,
@@ -1761,14 +1762,13 @@ impl ClientShellState {
         {
             return;
         }
-        let target = self.snapshot.as_deref().and_then(|snapshot| {
-            self.navigation_workspace_entries(snapshot)
-                .iter()
-                .position(|entry| snapshot.workspaces[entry.index].workspace_id == workspace_id)
-        });
-        if let Some(target) = target {
-            self.workspace_scroll = target.min(self.hits.workspace_max_scroll);
-        }
+        // Why left to the next render: the scroll counts rows a tall space
+        // splits into, which only the render lays out.
+        self.reveal_agent_space = Some((
+            self.active_endpoint_id.clone(),
+            workspace_id.to_owned(),
+            None,
+        ));
     }
 
     /// The layout with the pane surface whole, before any files region.

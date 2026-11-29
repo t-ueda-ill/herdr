@@ -262,14 +262,14 @@ pub(crate) fn render_sidebar(
             .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
     );
     hits.workspace_body = body;
-    let row_heights = entries
+    let blocks = entries
         .iter()
         .map(|entry| {
             snapshot
                 .workspaces
                 .get(entry.index)
-                .map(|workspace| {
-                    (workspace_rows(
+                .map(|workspace| super::scroll::ScrollBlock {
+                    header: workspace_rows(
                         &labels,
                         workspace,
                         displayed_workspace_status(snapshot, workspace, state.collapsed_groups),
@@ -278,12 +278,15 @@ pub(crate) fn render_sidebar(
                     )
                     .len()
                     .max(1)
-                    .min(u16::MAX as usize) as u16)
-                        .saturating_add(super::agent_sidebar::nested_agent_lines(
-                            nested_agents.get(&workspace.workspace_id),
-                        ))
+                    .min(u16::MAX as usize) as u16,
+                    agents: super::agent_sidebar::nested_agent_heights(
+                        nested_agents.get(&workspace.workspace_id),
+                    ),
                 })
-                .unwrap_or(1)
+                .unwrap_or(super::scroll::ScrollBlock {
+                    header: 1,
+                    agents: Vec::new(),
+                })
         })
         .collect::<Vec<_>>();
     let gaps = entries
@@ -295,51 +298,49 @@ pub(crate) fn render_sidebar(
                 .map_or(0, |next| u16::from(!next.indented) * config.spaces.row_gap)
         })
         .collect::<Vec<_>>();
+    let units = super::scroll::scroll_units(&blocks, &gaps, body.height);
+    let unit_heights = units.iter().map(|unit| unit.height).collect::<Vec<_>>();
+    let unit_gaps = units.iter().map(|unit| unit.gap).collect::<Vec<_>>();
     let mut metrics = super::scroll::list_scroll_metrics(
-        &row_heights,
-        &gaps,
+        &unit_heights,
+        &unit_gaps,
         body.height,
         *state.workspace_scroll,
     );
+    let mut reveal = |target: Option<usize>, scroll: &mut usize| {
+        if let Some(target) = target {
+            *scroll = super::scroll::list_scroll_start_to_reveal(
+                &unit_heights,
+                &unit_gaps,
+                body.height,
+                *scroll,
+                target,
+            );
+            metrics =
+                super::scroll::list_scroll_metrics(&unit_heights, &unit_gaps, body.height, *scroll);
+        }
+    };
     if !body.is_empty() && std::mem::take(state.reveal_focused_workspace) {
-        if let Some(target) = entries
+        let target = entries
             .iter()
             .position(|entry| snapshot.workspaces[entry.index].focused)
-        {
-            *state.workspace_scroll = super::scroll::list_scroll_start_to_reveal(
-                &row_heights,
-                &gaps,
-                body.height,
-                *state.workspace_scroll,
-                target,
-            );
-            metrics = super::scroll::list_scroll_metrics(
-                &row_heights,
-                &gaps,
-                body.height,
-                *state.workspace_scroll,
-            );
-        }
+            .and_then(|row| super::scroll::unit_to_reveal(&units, row, None));
+        reveal(target, state.workspace_scroll);
     }
-    if let Some((_, workspace_id)) = state.reveal_agent_space.take() {
-        if let Some(target) = entries
+    if let Some((_, workspace_id, pane_id)) = state.reveal_agent_space.take() {
+        let target = entries
             .iter()
             .position(|entry| snapshot.workspaces[entry.index].workspace_id == workspace_id)
-        {
-            *state.workspace_scroll = super::scroll::list_scroll_start_to_reveal(
-                &row_heights,
-                &gaps,
-                body.height,
-                *state.workspace_scroll,
-                target,
-            );
-            metrics = super::scroll::list_scroll_metrics(
-                &row_heights,
-                &gaps,
-                body.height,
-                *state.workspace_scroll,
-            );
-        }
+            .and_then(|row| {
+                let agent = pane_id.and_then(|pane_id| {
+                    nested_agents
+                        .get(&workspace_id)?
+                        .iter()
+                        .position(|agent| agent.pane_id == pane_id)
+                });
+                super::scroll::unit_to_reveal(&units, row, agent)
+            });
+        reveal(target, state.workspace_scroll);
     }
     hits.workspace_max_scroll = metrics.max_offset_from_bottom;
     hits.workspace_scroll_metrics = Some(metrics);
@@ -348,18 +349,54 @@ pub(crate) fn render_sidebar(
         .saturating_sub(metrics.offset_from_bottom);
     let show_scrollbar = metrics.max_offset_from_bottom > 0 && body.width > 1;
     let content_width = body.width.saturating_sub(u16::from(show_scrollbar));
+    let agents_area = Rect::new(body.x, body.y, content_width, body.height);
     let mut y = body.y;
-    for (entry_position, entry) in entries.iter().enumerate().skip(*state.workspace_scroll) {
+    let mut drawn_row = None;
+    for unit in units.iter().skip(*state.workspace_scroll) {
+        if drawn_row == Some(unit.row) {
+            continue;
+        }
+        drawn_row = Some(unit.row);
+        if y >= body.bottom() {
+            break;
+        }
+        let entry_position = unit.row;
+        let Some(entry) = entries.get(entry_position) else {
+            continue;
+        };
         let Some(workspace) = snapshot.workspaces.get(entry.index) else {
             continue;
         };
+        let agents = nested_agents.get(&workspace.workspace_id);
+        let gap = gaps.get(entry_position).copied().unwrap_or(0);
+        if let Some(first_agent) = unit.agent {
+            // The space's own rows scrolled above; its agents go on here.
+            let next = super::agent_sidebar::render_nested_agents(
+                buffer,
+                agents_area,
+                y,
+                nested_agent_indent(entry),
+                agents,
+                first_agent,
+                config,
+                |rect, row| hits.agents.push((rect, row.pane_id.clone())),
+            );
+            y = next.saturating_add(gap);
+            continue;
+        }
         let status = displayed_workspace_status(snapshot, workspace, state.collapsed_groups);
         let rows = workspace_rows(&labels, workspace, status, entry.indented, &config.spaces);
         let row_height = (rows.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
-        let agents = nested_agents.get(&workspace.workspace_id);
-        let block_height = row_height
-            .saturating_add(super::agent_sidebar::nested_agent_lines(agents))
-            .min(body.height);
+        let split = units
+            .iter()
+            .any(|other| other.row == entry_position && other.agent.is_some());
+        let block_height = if split {
+            row_height
+        } else {
+            row_height
+                .saturating_add(super::agent_sidebar::nested_agent_lines(agents))
+                .min(body.height)
+        };
         if y.saturating_add(block_height) > body.bottom() {
             break;
         }
@@ -403,19 +440,17 @@ pub(crate) fn render_sidebar(
             indented: entry.indented,
             group_toggle,
         });
-        super::agent_sidebar::render_nested_agents(
+        let next = super::agent_sidebar::render_nested_agents(
             buffer,
-            Rect::new(body.x, body.y, content_width, body.height),
+            agents_area,
             y.saturating_add(row_height),
             nested_agent_indent(entry),
             agents,
+            0,
             config,
             |rect, row| hits.agents.push((rect, row.pane_id.clone())),
         );
-        let gap = entries
-            .get(entry_position + 1)
-            .map_or(0, |next| u16::from(!next.indented) * config.spaces.row_gap);
-        y = y.saturating_add(block_height + gap);
+        y = next.saturating_add(gap);
     }
 
     if show_scrollbar {

@@ -268,6 +268,14 @@ pub(super) fn nested_agent_rows(
 }
 
 /// Lines the nested agents of one space take, gaps included.
+/// The height of each agent row under a space.
+pub(super) fn nested_agent_heights(rows: Option<&Vec<AgentRow>>) -> Vec<u16> {
+    rows.into_iter()
+        .flatten()
+        .map(|row| row.rows.len().max(1).min(u16::MAX as usize) as u16)
+        .collect()
+}
+
 pub(super) fn nested_agent_lines(rows: Option<&Vec<AgentRow>>) -> u16 {
     rows.map_or(0, |rows| {
         rows.iter()
@@ -278,17 +286,19 @@ pub(super) fn nested_agent_lines(rows: Option<&Vec<AgentRow>>) -> u16 {
 }
 
 /// Draws the agents of one space below its rows, from `y`, indented by
-/// `indent` columns, and records their hits. Returns the next free row.
+/// `indent` columns, skipping the first `skip`, and records their hits.
+/// Returns the next free row.
 pub(super) fn render_nested_agents(
     buffer: &mut Buffer,
     area: Rect,
     mut y: u16,
     indent: u16,
     rows: Option<&Vec<AgentRow>>,
+    skip: usize,
     config: &ClientShellConfig,
     mut record: impl FnMut(Rect, &AgentRow),
 ) -> u16 {
-    for row in rows.into_iter().flatten() {
+    for row in rows.into_iter().flatten().skip(skip) {
         let height = row.rows.len().max(1).min(u16::MAX as usize) as u16;
         if y.saturating_add(height) > area.bottom() {
             break;

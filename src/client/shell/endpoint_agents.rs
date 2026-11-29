@@ -104,7 +104,7 @@ impl ClientShellState {
         body_height: u16,
     ) {
         if self.nests_agents() {
-            // Nested rows scroll with their space, so reveal the space.
+            // Nested rows scroll with their space, so reveal the agent there.
             self.reveal_agent_space = self
                 .endpoints
                 .iter()
@@ -116,7 +116,13 @@ impl ClientShellState {
                         .iter()
                         .find(|agent| agent.pane_id == pane_id)
                 })
-                .map(|agent| (endpoint_id.clone(), agent.workspace_id.clone()));
+                .map(|agent| {
+                    (
+                        endpoint_id.clone(),
+                        agent.workspace_id.clone(),
+                        Some(pane_id.to_owned()),
+                    )
+                });
             return;
         }
         if body_height == 0 {

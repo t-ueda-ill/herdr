@@ -251,7 +251,7 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) tab_drag_insert_index: Option<usize>,
     pub(super) selected_workspace_id: Option<&'a WorkspaceNavigationTarget>,
     pub(super) reveal_navigation_workspace: &'a mut bool,
-    pub(super) reveal_agent_space: &'a mut Option<(ClientEndpointId, String)>,
+    pub(super) reveal_agent_space: &'a mut Option<(ClientEndpointId, String, Option<String>)>,
     /// The expanded sidebar shows the files layer rather than the spaces.
     pub(super) files_layer: bool,
     pub(super) dragged_workspace_id: Option<&'a str>,

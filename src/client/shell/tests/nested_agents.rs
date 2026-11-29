@@ -259,3 +259,28 @@ fn agents_of_a_collapsed_space_group_stay_hidden_with_their_space() {
     assert!(state.hits.agents.iter().all(|(_, id)| id != "p3"));
     assert!(state.hits.agents.iter().any(|(_, id)| id == "p1"));
 }
+
+#[test]
+fn the_last_agent_of_a_space_taller_than_the_sidebar_can_be_scrolled_to() {
+    let mut projected = two_space_snapshot();
+    projected.agents = (0..30)
+        .map(|index| {
+            agent(
+                &format!("p{index}"),
+                "ws_a",
+                &format!("agent{index}"),
+                AgentStatus::Idle,
+                index,
+            )
+        })
+        .collect();
+    let mut state = nested_state(Config::default(), projected);
+    state.compose(106, 20).expect("nested sidebar frame");
+    assert!(state.hits.agents.iter().all(|(_, id)| id != "p29"));
+    state.workspace_scroll = usize::MAX;
+    state.compose(106, 20).expect("scrolled sidebar frame");
+    assert!(
+        state.hits.agents.iter().any(|(_, id)| id == "p29"),
+        "the trailing agent is drawn once scrolled to the end"
+    );
+}
