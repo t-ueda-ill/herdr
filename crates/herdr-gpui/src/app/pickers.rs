@@ -476,6 +476,11 @@ impl HerdrApp {
             ("Rename the pane".into(), PaletteCommand::RenamePane),
             ("Find in the pane".into(), PaletteCommand::FindInPane),
             (
+                "Select the command's output".into(),
+                PaletteCommand::SelectCommandOutput,
+            ),
+            ("Clear".into(), PaletteCommand::ClearPane),
+            (
                 "Scrollback in the editor".into(),
                 PaletteCommand::EditScrollback,
             ),

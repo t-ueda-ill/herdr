@@ -325,6 +325,18 @@ impl HerdrApp {
         self.model.status = format!("{total} matches of `{query}`");
         let start = (found.start.row, found.start.col);
         self.last_find = Some((pane_id.clone(), query, start));
+        self.reveal(pane_id, start, (found.end.row, found.end.col), cx);
+    }
+
+    /// Scrolls a pane so `start` shows, when it is off screen, and selects
+    /// from `start` to `end`.
+    fn reveal(
+        &mut self,
+        pane_id: String,
+        start: (u32, u16),
+        end: (u32, u16),
+        cx: &mut Context<Self>,
+    ) {
         let scroll = self
             .model
             .surface
@@ -333,12 +345,12 @@ impl HerdrApp {
             .and_then(|pane| pane.scroll.map(|scroll| (scroll, pane.inner_rect.height)));
         if let Some((scroll, height)) = scroll {
             let top = crate::selection::absolute_row(Some(&scroll), 0);
-            let visible = u64::from(found.start.row) >= u64::from(top)
-                && u64::from(found.start.row) < u64::from(top) + u64::from(height);
+            let visible = u64::from(start.0) >= u64::from(top)
+                && u64::from(start.0) < u64::from(top) + u64::from(height);
             if !visible {
-                // Why half a screen up: the match lands mid-pane, with its
+                // Why half a screen up: the row lands mid-pane, with its
                 // context above and below.
-                let wanted_top = u64::from(found.start.row).saturating_sub(u64::from(height / 2));
+                let wanted_top = u64::from(start.0).saturating_sub(u64::from(height / 2));
                 let offset = scroll
                     .max_offset_from_bottom
                     .saturating_sub(wanted_top)
@@ -356,10 +368,111 @@ impl HerdrApp {
             terminal.set_selection(crate::selection::Selection {
                 pane_id,
                 anchor: start,
-                cursor: (found.end.row, found.end.col),
+                cursor: end,
             });
             cx.notify();
         });
+    }
+
+    /// The focused pane, where a motion from the current selection starts,
+    /// and the pane's content revision.
+    fn motion_start(&self, cx: &App) -> Option<(String, (u32, u16), u64)> {
+        let pane_id = self.focused_pane()?;
+        let surface = self.model.surface.as_ref()?;
+        let pane = surface.panes.iter().find(|pane| pane.pane_id == pane_id)?;
+        let inner = pane.inner_rect;
+        // Why the cursor's row: it is the prompt waiting for input, and a
+        // jump from the bottom would first land on it.
+        let row = surface
+            .frame
+            .cursor
+            .as_ref()
+            .filter(|cursor| cursor.y >= inner.y && cursor.y < inner.y + inner.height)
+            .map(|cursor| cursor.y - inner.y)
+            .unwrap_or(inner.height.saturating_sub(1));
+        let start = crate::selection::absolute_row(pane.scroll.as_ref(), row);
+        let from =
+            crate::selection::motion_origin(self.terminal.read(cx).selection(), &pane_id, start);
+        Some((pane_id, from, pane.content_revision))
+    }
+
+    pub(super) fn jump_to_prompt(&mut self, forward: bool, cx: &mut Context<Self>) {
+        let Some((pane_id, from, revision)) = self.motion_start(cx) else {
+            return;
+        };
+        if let Some(method) = requests::prompt_motion(&pane_id, from, forward, revision) {
+            self.request(method, Pending::PromptJump { pane_id });
+        }
+    }
+
+    /// Selects the prompt row a jump found, so the next jump or a command
+    /// output lookup goes on from it.
+    pub(super) fn show_prompt(
+        &mut self,
+        pane_id: String,
+        result: ResponseResult,
+        cx: &mut Context<Self>,
+    ) {
+        let ResponseResult::PanePromptMotion { cursor, .. } = result else {
+            self.model.status = "no other prompt in the pane".into();
+            cx.notify();
+            return;
+        };
+        let width = self
+            .model
+            .surface
+            .as_ref()
+            .and_then(|surface| surface.panes.iter().find(|pane| pane.pane_id == pane_id))
+            .map(|pane| pane.inner_rect.width)
+            .unwrap_or(1);
+        self.reveal(
+            pane_id,
+            (cursor.row, 0),
+            (cursor.row, width.saturating_sub(1)),
+            cx,
+        );
+    }
+
+    pub(super) fn select_command_output(&mut self, cx: &mut Context<Self>) {
+        let Some((pane_id, from, revision)) = self.motion_start(cx) else {
+            return;
+        };
+        if let Some(method) = requests::command_output(&pane_id, from, revision) {
+            self.request(method, Pending::CommandOutput { pane_id });
+        }
+    }
+
+    pub(super) fn show_command_output(
+        &mut self,
+        pane_id: String,
+        result: ResponseResult,
+        cx: &mut Context<Self>,
+    ) {
+        let ResponseResult::PaneCommandOutputRange { range, .. } = result else {
+            self.model.status = "no command output there".into();
+            cx.notify();
+            return;
+        };
+        self.reveal(
+            pane_id,
+            (range.start.row, range.start.col),
+            (range.end.row, range.end.col),
+            cx,
+        );
+    }
+
+    pub(super) fn clear_pane(&mut self, cx: &mut Context<Self>) {
+        if let Some(method) = self
+            .focused_pane()
+            .as_deref()
+            .and_then(requests::clear_pane)
+        {
+            self.request(method, Pending::Ignore);
+            // Why: the rows a selection named are gone with the text.
+            self.terminal
+                .update(cx, |terminal, _| terminal.clear_selection());
+        }
+        cx.notify();
     }
 
     pub(super) fn open_link(&mut self, pane_id: &str, col: u16, row: u16) {

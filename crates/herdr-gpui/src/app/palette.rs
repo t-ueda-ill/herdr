@@ -165,6 +165,9 @@ impl HerdrApp {
                 None => self.model.status = "find something in a pane first".into(),
             },
             C::MoveSpaceToTop => self.move_space_to_top(cx),
+            C::JumpToPrompt(forward) => self.jump_to_prompt(forward, cx),
+            C::SelectCommandOutput => self.select_command_output(cx),
+            C::ClearPane => self.clear_pane(cx),
             C::Custom(command_id) => self.invoke_custom(&command_id, cx),
             C::OpenPalette => self.open_palette(&OpenPalette, window, cx),
             C::GoTo => {

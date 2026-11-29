@@ -410,6 +410,41 @@ pub fn word_motion(
     )
 }
 
+/// The shell prompt above or below a point of a pane.
+pub fn prompt_motion(
+    pane_id: &str,
+    from: (u32, u16),
+    forward: bool,
+    content_revision: u64,
+) -> Option<Method> {
+    method(
+        "pane.prompt_motion",
+        serde_json::json!({
+            "pane_id": pane_id,
+            "cursor": { "row": from.0, "col": from.1 },
+            "direction": if forward { "next" } else { "previous" },
+            "content_revision": content_revision,
+        }),
+    )
+}
+
+/// The rows a command printed, for the command at or above a point.
+pub fn command_output(pane_id: &str, from: (u32, u16), content_revision: u64) -> Option<Method> {
+    method(
+        "pane.command_output_range",
+        serde_json::json!({
+            "pane_id": pane_id,
+            "cursor": { "row": from.0, "col": from.1 },
+            "content_revision": content_revision,
+        }),
+    )
+}
+
+/// Clears a pane's screen and scrollback.
+pub fn clear_pane(pane_id: &str) -> Option<Method> {
+    method("pane.clear", serde_json::json!({ "pane_id": pane_id }))
+}
+
 /// Finds `query` in a pane's text from a point, toward the end or start.
 pub fn search_pane(
     pane_id: &str,
@@ -770,6 +805,26 @@ pub fn wheel(pane: &PaneSurfacePane, up: bool) -> Wheel {
 mod tests {
     use super::*;
     use herdr::protocol::{PaneSurfaceScrollMetrics, SurfaceRect};
+
+    #[test]
+    fn prompt_jumps_command_output_and_clearing_name_the_pane_and_point() {
+        let Some(Method::PanePromptMotion(params)) = prompt_motion("p1", (7, 2), false, 5) else {
+            panic!("a prompt motion");
+        };
+        assert_eq!((params.cursor.row, params.cursor.col), (7, 2));
+        assert_eq!(
+            params.direction,
+            herdr::api::schema::PanePromptDirection::Previous
+        );
+        assert_eq!(params.content_revision, Some(5));
+        let Some(Method::PaneCommandOutputRange(params)) = command_output("p1", (7, 0), 5) else {
+            panic!("a command output range");
+        };
+        assert_eq!(params.pane_id, "p1");
+        assert!(
+            matches!(clear_pane("p1"), Some(Method::PaneClear(target)) if target.pane_id == "p1")
+        );
+    }
 
     #[test]
     fn a_new_tab_or_split_opens_where_the_focused_pane_runs_when_the_server_can() {

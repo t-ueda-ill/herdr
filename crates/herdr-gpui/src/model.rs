@@ -603,6 +603,11 @@ pub enum PaletteCommand {
     FindInPane,
     /// The match of the last pane search before the one shown.
     FindPrevious,
+    /// The shell prompt above (`false`) or below (`true`) the selection.
+    JumpToPrompt(bool),
+    /// Selects what the command at the selection printed.
+    SelectCommandOutput,
+    ClearPane,
     /// Moves the shown space to the top of the list.
     MoveSpaceToTop,
     /// A custom command from the server's configuration.
@@ -778,6 +783,10 @@ pub fn palette_entries(snapshot: Option<&ClientShellSnapshot>) -> Vec<PaletteEnt
         action("Move the space to the top", "", MoveSpaceToTop),
         action("Find text in the focused pane", "", FindInPane),
         action("Find the previous match in the pane", "", FindPrevious),
+        action("Jump to the previous prompt", "", JumpToPrompt(false)),
+        action("Jump to the next prompt", "", JumpToPrompt(true)),
+        action("Select the command's output", "", SelectCommandOutput),
+        action("Clear the focused pane", "", ClearPane),
         action("Agent integrations", "", Integrations),
         action("Actions and keys", "F1", Help),
         action(
@@ -1464,6 +1473,14 @@ mod tests {
         assert!(entries
             .iter()
             .any(|entry| entry.command == PaletteCommand::ToggleZoom));
+        for command in [
+            PaletteCommand::JumpToPrompt(false),
+            PaletteCommand::JumpToPrompt(true),
+            PaletteCommand::SelectCommandOutput,
+            PaletteCommand::ClearPane,
+        ] {
+            assert!(entries.iter().any(|entry| entry.command == command));
+        }
         let mut with_command = snapshot();
         with_command
             .commands

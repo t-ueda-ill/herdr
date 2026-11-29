@@ -126,10 +126,32 @@ pub fn split_grab(split: &PaneSurfaceSplit, column: u16, row: u16) -> i32 {
     i32::from(split.pos) - i32::from(pointer)
 }
 
+/// Where a prompt jump or a command output lookup starts: the selection's
+/// start when it is in the pane, so a second jump goes on from the first;
+/// else the start of row `fallback`.
+pub fn motion_origin(selection: Option<&Selection>, pane_id: &str, fallback: u32) -> (u32, u16) {
+    selection
+        .filter(|selection| selection.pane_id == pane_id)
+        .map(|selection| selection.ordered().0)
+        .unwrap_or((fallback, 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use herdr::protocol::SurfaceRect;
+
+    #[test]
+    fn a_motion_starts_from_the_selection_in_its_pane_or_else_the_given_row() {
+        let selection = Selection {
+            pane_id: "p1".into(),
+            anchor: (40, 9),
+            cursor: (12, 3),
+        };
+        assert_eq!(motion_origin(Some(&selection), "p1", 99), (12, 3));
+        assert_eq!(motion_origin(Some(&selection), "p2", 99), (99, 0));
+        assert_eq!(motion_origin(None, "p1", 99), (99, 0));
+    }
 
     fn rect(x: u16, y: u16, width: u16, height: u16) -> SurfaceRect {
         SurfaceRect {

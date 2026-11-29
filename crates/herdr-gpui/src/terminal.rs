@@ -139,6 +139,14 @@ impl TerminalPane {
         self.selection = Some(selection);
     }
 
+    pub fn clear_selection(&mut self) {
+        self.selection = None;
+    }
+
+    pub fn selection(&self) -> Option<&Selection> {
+        self.selection.as_ref()
+    }
+
     /// What copying the current selection reads, if text is selected.
     pub fn selection_params(&self) -> Option<PaneSelectionReadParams> {
         self.selection

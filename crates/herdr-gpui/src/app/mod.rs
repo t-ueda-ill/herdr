@@ -293,6 +293,14 @@ enum Pending {
     Integrations,
     /// An integration installed; the card is read again.
     IntegrationInstalled,
+    /// The prompt a jump found.
+    PromptJump {
+        pane_id: String,
+    },
+    /// The rows a command printed.
+    CommandOutput {
+        pane_id: String,
+    },
     /// Matches of a search in a pane's text.
     PaneSearch {
         pane_id: String,
@@ -792,6 +800,8 @@ impl HerdrApp {
                 }
             }
             Pending::PaneSearch { pane_id, query } => self.show_match(pane_id, query, result, cx),
+            Pending::PromptJump { pane_id } => self.show_prompt(pane_id, result, cx),
+            Pending::CommandOutput { pane_id } => self.show_command_output(pane_id, result, cx),
             Pending::WordStart { pane_id, point } => {
                 self.finish_word(pane_id, point, None, result, cx)
             }
