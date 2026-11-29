@@ -1157,6 +1157,22 @@ pub struct Model {
 }
 
 impl Model {
+    /// A fresh model for another machine, keeping what belongs to the
+    /// window: the shown layer, and the search generation. Why the
+    /// generation: the server keeps one latest generation per window and
+    /// answers an older search as cancelled, so counting again from zero
+    /// would empty every search after coming back.
+    pub fn for_another_machine(&self) -> Model {
+        Model {
+            layer: self.layer,
+            search: Search {
+                generation: self.search.generation,
+                ..Search::default()
+            },
+            ..Model::default()
+        }
+    }
+
     pub fn main_tab(&self) -> MainTab {
         self.main.clone().unwrap_or(MainTab::Terminals)
     }
@@ -1507,6 +1523,25 @@ mod tests {
             key: key.into(),
             key_char: key_char.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn another_machine_starts_fresh_but_keeps_the_layer_and_the_search_generation() {
+        let mut model = Model {
+            layer: Layer::Files,
+            ..Model::default()
+        };
+        model.search.generation = 7;
+        model.search.query = "fn".into();
+        model.status = "old".into();
+        let next = model.for_another_machine();
+        assert_eq!(next.layer, Layer::Files);
+        assert_eq!(
+            next.search.generation, 7,
+            "the server drops a search older than one it has seen"
+        );
+        assert!(next.search.query.is_empty());
+        assert!(next.status.is_empty());
     }
 
     #[test]

@@ -274,11 +274,7 @@ impl HerdrApp {
         self.set_surface_active(previous, false);
         self.active = index;
         self.set_surface_active(index, true);
-        let layer = self.model.layer;
-        self.model = Model {
-            layer,
-            ..Model::default()
-        };
+        self.model = self.model.for_another_machine();
         self.editors.clear();
         self.images.clear();
         self.image_errors.clear();
