@@ -15,6 +15,7 @@ mod cells;
 mod connection;
 mod details;
 mod download;
+mod graphics;
 mod input;
 mod model;
 mod requests;

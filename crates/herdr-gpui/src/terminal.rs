@@ -82,6 +82,8 @@ pub struct TerminalPane {
     gesture: Option<Gesture>,
     /// Text selected with the mouse, kept until the next press.
     selection: Option<Selection>,
+    /// Images programs placed over the cells.
+    graphics: crate::graphics::GraphicsCache,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalPane {}
@@ -107,6 +109,7 @@ impl TerminalPane {
             pressed: None,
             gesture: None,
             selection: None,
+            graphics: Default::default(),
         }
     }
 
@@ -126,6 +129,7 @@ impl TerminalPane {
                 self.selection = None;
             }
         }
+        self.graphics.absorb(&surface.graphics);
         self.surface = Some(surface);
         cx.notify();
     }
@@ -651,6 +655,7 @@ impl Render for TerminalPane {
         let focused = self.focus.is_focused(window);
         let marked = self.marked.clone();
         let highlight = self.selected_cells();
+        let images = self.placed_images();
         div()
             .id("terminal")
             .key_context("Terminal")
@@ -679,6 +684,26 @@ impl Render for TerminalPane {
                         bounds
                     },
                     move |bounds, _, window, cx| {
+                        for (cells, image, render) in &images {
+                            let at = |rect: &[f32; 4]| {
+                                Bounds::new(
+                                    point(
+                                        bounds.origin.x + px(rect[0]),
+                                        bounds.origin.y + px(rect[1]),
+                                    ),
+                                    size(px(rect[2]), px(rect[3])),
+                                )
+                            };
+                            let target = at(cells).intersect(&bounds);
+                            let _ = window.paint_image(
+                                target,
+                                at(image),
+                                gpui::Corners::default(),
+                                render.clone(),
+                                0,
+                                false,
+                            );
+                        }
                         let mut tint = rgb(SELECTION_TINT);
                         tint.a = 0.45;
                         for (column, row, width) in &highlight {
@@ -734,6 +759,26 @@ impl Render for TerminalPane {
 }
 
 impl TerminalPane {
+    /// The placed images on screen, lowest first, with the cells each
+    /// covers and the whole image's rectangle.
+    fn placed_images(&self) -> Vec<([f32; 4], [f32; 4], Arc<gpui::RenderImage>)> {
+        let Some(surface) = self.surface.as_ref() else {
+            return Vec::new();
+        };
+        let cell = (f32::from(self.cell.width), f32::from(self.cell.height));
+        let mut placements = surface.graphics.placements.iter().collect::<Vec<_>>();
+        placements.sort_by_key(|placement| placement.z);
+        placements
+            .into_iter()
+            .filter_map(|placement| {
+                let image = self.graphics.get(&placement.asset)?;
+                let size = (placement.asset.image_width, placement.asset.image_height);
+                let (cells, whole) = crate::graphics::placement_rects(placement, size, cell)?;
+                Some((cells, whole, image))
+            })
+            .collect()
+    }
+
     /// The selected cells on screen, as (surface column, row, width) runs.
     fn selected_cells(&self) -> Vec<(u16, u16, u16)> {
         let Some(selection) = self.selection.as_ref().filter(|s| !s.is_empty()) else {

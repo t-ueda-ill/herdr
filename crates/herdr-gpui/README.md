@@ -100,6 +100,9 @@ a pane shows it. A bell tints the terminal for a moment, text a program
 copies with OSC 52 reaches the clipboard, the shown pane's title names the
 window, and the server's tab bar status shows at the right of the tabs.
 
+Images programs draw with the Kitty graphics protocol show over their
+cells in the terminal.
+
 Under the files, a band shows the selected path as the server reports it:
 its size or entry count, modification time (in UTC), permissions and owner,
 a link's target, and its Git state.
@@ -174,7 +177,6 @@ interop.
   the WSL server; typing through a Japanese IME there, dropping from
   Explorer, and selecting or dragging splits with a real mouse have not been
   tried.
-- Images drawn inside terminals.
 - Sounds: the window has no audio, so a bell tints the terminal instead.
 - Search, replace, Git state and file operations in ssh and
   container spaces, which the TUI does not offer there either (uploads and
