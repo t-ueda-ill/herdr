@@ -1256,6 +1256,47 @@ impl Model {
     }
 }
 
+/// Whether a pressed key is the one a binding names. A symbol such as `+`
+/// that the keyboard types with shift matches by the character it types,
+/// since the binding names the character, not the key under it.
+pub fn key_matches(binding: &herdr::DirectKey, pressed: &gpui::Keystroke) -> bool {
+    let held = &pressed.modifiers;
+    if held.control != binding.ctrl
+        || held.alt != binding.alt
+        || held.platform != binding.platform
+        || held.function
+    {
+        return false;
+    }
+    if pressed.key.eq_ignore_ascii_case(&binding.key) && held.shift == binding.shift {
+        return true;
+    }
+    let symbol = binding.key.chars().count() == 1
+        && !binding.key.chars().all(char::is_alphanumeric)
+        && !binding.shift;
+    symbol && pressed.key_char.as_deref() == Some(binding.key.as_str())
+}
+
+/// The custom command whose key, pressed without the prefix, this is.
+/// Why prefix keys are left to the palette: this window has no prefix
+/// mode, and inventing one would take a key from every terminal program.
+pub fn custom_command_for(
+    snapshot: &ClientShellSnapshot,
+    pressed: &gpui::Keystroke,
+) -> Option<String> {
+    snapshot
+        .commands
+        .iter()
+        .find(|command| {
+            command
+                .binding_labels
+                .iter()
+                .filter_map(|label| herdr::direct_key(label))
+                .any(|binding| key_matches(&binding, pressed))
+        })
+        .map(|command| command.command_id.clone())
+}
+
 #[cfg(test)]
 pub(crate) mod tests_support {
     use super::*;
@@ -1437,6 +1478,52 @@ mod tests {
             entry.command == PaletteCommand::Custom("deploy".into())
                 && entry.label == "Deploy the app"
         }));
+    }
+
+    fn pressed(key: &str, key_char: Option<&str>, control: bool, shift: bool) -> gpui::Keystroke {
+        gpui::Keystroke {
+            modifiers: gpui::Modifiers {
+                control,
+                shift,
+                ..Default::default()
+            },
+            key: key.into(),
+            key_char: key_char.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_custom_command_runs_from_its_direct_key_but_not_from_a_prefix_key() {
+        let mut with = snapshot();
+        for (id, labels) in [
+            ("deploy", vec!["ctrl+shift+d"]),
+            ("lint", vec!["prefix+l", "ctrl++"]),
+        ] {
+            with.commands.push(herdr::protocol::ClientShellCommand {
+                command_id: id.into(),
+                binding_label: labels.join(" / "),
+                binding_labels: labels.into_iter().map(str::to_owned).collect(),
+                action: herdr::protocol::ClientShellCommandAction::Shell,
+                description: None,
+            });
+        }
+        assert_eq!(
+            custom_command_for(&with, &pressed("d", Some("D"), true, true)).as_deref(),
+            Some("deploy")
+        );
+        assert_eq!(
+            custom_command_for(&with, &pressed("d", Some("d"), true, false)),
+            None
+        );
+        assert_eq!(
+            custom_command_for(&with, &pressed("l", Some("l"), false, false)),
+            None
+        );
+        assert_eq!(
+            custom_command_for(&with, &pressed("=", Some("+"), true, true)).as_deref(),
+            Some("lint"),
+            "a symbol typed with shift matches by the character it types"
+        );
     }
 
     #[test]

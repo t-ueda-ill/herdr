@@ -121,6 +121,30 @@ impl HerdrApp {
 
     /// Runs a custom command where the reader is: the focused space, tab
     /// and pane.
+    /// Runs the custom command bound to this key, before the terminal sees
+    /// it. Why only while the terminal holds the keys: in an editor or a
+    /// field the same key is text the person is typing.
+    pub(super) fn custom_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.is_held || !self.terminal.read(cx).focus_handle(cx).is_focused(window) {
+            return;
+        }
+        let Some(command_id) = self
+            .model
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| crate::model::custom_command_for(snapshot, &event.keystroke))
+        else {
+            return;
+        };
+        cx.stop_propagation();
+        self.invoke_custom(&command_id, cx);
+    }
+
     pub(super) fn invoke_custom(&mut self, command_id: &str, cx: &mut Context<Self>) {
         let Some(snapshot) = self.model.snapshot.as_ref() else {
             return;

@@ -805,6 +805,7 @@ impl Render for HerdrApp {
             .id("herdr")
             .track_focus(&self.focus)
             .key_context("Herdr")
+            .capture_key_down(cx.listener(Self::custom_key))
             .on_action(cx.listener(Self::toggle_layer))
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::close_tab))

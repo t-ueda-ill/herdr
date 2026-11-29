@@ -1419,6 +1419,58 @@ pub fn format_prefix_combos(prefixes: &[KeyCombo]) -> String {
         .join(" / ")
 }
 
+/// A key pressed without the prefix, named the way desktop toolkits name
+/// keys, for clients that read keys themselves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectKey {
+    pub key: String,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub platform: bool,
+}
+
+/// The key a binding label names when it is pressed without the prefix.
+/// `None` for prefix keys, ranges, hyper, and labels that do not parse.
+pub fn direct_key(label: &str) -> Option<DirectKey> {
+    let ParsedBinding::Single(ResolvedBinding {
+        trigger: BindingTrigger::Direct((code, modifiers)),
+        ..
+    }) = parse_binding_string(label)?
+    else {
+        return None;
+    };
+    if modifiers.contains(KeyModifiers::HYPER) {
+        return None;
+    }
+    let mut shift = modifiers.contains(KeyModifiers::SHIFT);
+    let key = match code {
+        KeyCode::Char(' ') => "space".to_owned(),
+        KeyCode::Char(ch) => ch.to_string(),
+        KeyCode::Enter => "enter".to_owned(),
+        KeyCode::Esc => "escape".to_owned(),
+        KeyCode::Tab => "tab".to_owned(),
+        KeyCode::BackTab => {
+            shift = true;
+            "tab".to_owned()
+        }
+        KeyCode::Backspace => "backspace".to_owned(),
+        KeyCode::Left => "left".to_owned(),
+        KeyCode::Right => "right".to_owned(),
+        KeyCode::Up => "up".to_owned(),
+        KeyCode::Down => "down".to_owned(),
+        KeyCode::F(n) => format!("f{n}"),
+        _ => return None,
+    };
+    Some(DirectKey {
+        key,
+        ctrl: modifiers.contains(KeyModifiers::CONTROL),
+        alt: modifiers.contains(KeyModifiers::ALT),
+        shift,
+        platform: modifiers.contains(KeyModifiers::SUPER),
+    })
+}
+
 pub fn normalize_key_combo((mut code, mut modifiers): KeyCombo) -> KeyCombo {
     if matches!(code, KeyCode::Tab) && modifiers.contains(KeyModifiers::SHIFT) {
         code = KeyCode::BackTab;
@@ -2619,5 +2671,51 @@ width = "80%"
             .collect_diagnostics()
             .iter()
             .any(|diag| diag.contains("popup size on non-popup custom command")));
+    }
+
+    #[test]
+    fn direct_keys_are_named_as_desktop_toolkits_name_them_and_prefix_keys_are_not() {
+        let key = |key: &str, ctrl, alt, shift, platform| DirectKey {
+            key: key.into(),
+            ctrl,
+            alt,
+            shift,
+            platform,
+        };
+        assert_eq!(
+            direct_key("ctrl+shift+d"),
+            Some(key("d", true, false, true, false))
+        );
+        assert_eq!(
+            direct_key("alt+D"),
+            Some(key("d", false, true, true, false))
+        );
+        assert_eq!(
+            direct_key("cmd+enter"),
+            Some(key("enter", false, false, false, true))
+        );
+        assert_eq!(
+            direct_key("ctrl+space"),
+            Some(key("space", true, false, false, false))
+        );
+        assert_eq!(
+            direct_key("shift+tab"),
+            Some(key("tab", false, false, true, false))
+        );
+        assert_eq!(
+            direct_key("f5"),
+            Some(key("f5", false, false, false, false))
+        );
+        assert_eq!(
+            direct_key("esc"),
+            Some(key("escape", false, false, false, false))
+        );
+        assert_eq!(
+            direct_key("ctrl++"),
+            Some(key("+", true, false, false, false))
+        );
+        assert_eq!(direct_key("prefix+d"), None);
+        assert_eq!(direct_key("hyper+d"), None);
+        assert_eq!(direct_key("not a key"), None);
     }
 }

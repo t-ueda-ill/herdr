@@ -47,6 +47,10 @@ use ghostty_vt::pane_graphics_files;
 /// The saved ssh machines the TUI lists, for other clients.
 pub mod machines;
 
+/// Key binding labels read as keys, for clients that handle keys
+/// themselves.
+pub use config::{direct_key, DirectKey};
+
 /// Shows a notification through the desktop the way the TUI does, for
 /// other clients. Returns whether one was shown.
 pub fn show_desktop_notification(title: &str, body: Option<&str>) -> std::io::Result<bool> {
