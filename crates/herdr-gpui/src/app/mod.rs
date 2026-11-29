@@ -295,6 +295,8 @@ enum Pending {
     IntegrationInstalled,
     /// The link regions under the pointer.
     LinkResolve(crate::terminal::LinkProbe),
+    /// A pane focused by a click; a refusal hands typing back.
+    FocusPane(String),
     /// The space's file names, for the palette.
     FileIndex,
     /// The prompt a jump found.
@@ -416,6 +418,8 @@ pub struct HerdrApp {
     file_palette: Option<palette::FileIndex>,
     /// Whether the prefix was pressed and the next key is awaited.
     prefix_armed: bool,
+    /// The pane a mouse press went to, which gets the rest of the gesture.
+    pointer_pane: Option<String>,
     /// The card listing something to act on, if one is open.
     picker: Option<pickers::Picker>,
     /// The menu at the pointer, if one is open.
@@ -552,6 +556,7 @@ impl HerdrApp {
             link_probe: None,
             file_palette: None,
             prefix_armed: false,
+            pointer_pane: None,
             startup: None,
             focus: cx.focus_handle(),
             rail_focus: cx.focus_handle(),
@@ -619,6 +624,9 @@ impl HerdrApp {
                 }
                 // Why quiet: a hover asks speculatively, and output
                 // running past the pointer makes its content stale often.
+                if let Pending::FocusPane(pane_id) = &pending {
+                    self.model.focus_failed(pane_id);
+                }
                 if let Pending::LinkResolve(_) = pending {
                     self.resolve_next_link();
                     return;
@@ -829,6 +837,7 @@ impl HerdrApp {
             Pending::PaneSearch { pane_id, query } => self.show_match(pane_id, query, result, cx),
             Pending::PromptJump { pane_id } => self.show_prompt(pane_id, result, cx),
             Pending::LinkResolve(probe) => self.show_link(probe, result, cx),
+            Pending::FocusPane(_) => {}
             Pending::FileIndex => self.on_file_index(result, cx),
             Pending::CommandOutput { pane_id } => self.show_command_output(pane_id, result, cx),
             Pending::WordStart { pane_id, point } => {

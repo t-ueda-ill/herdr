@@ -1142,6 +1142,8 @@ pub fn undo_changes(
 /// The window's whole state.
 #[derive(Default)]
 pub struct Model {
+    /// A pane clicked whose focus the server has not reported yet.
+    requested_focus: Option<String>,
     pub snapshot: Option<ClientShellSnapshot>,
     pub surface: Option<PaneSurfaceFrame>,
     pub layer: Layer,
@@ -1192,7 +1194,36 @@ impl Model {
 
     /// The focused space changed, or a first snapshot arrived. Returns the
     /// workspace whose files should now be listed: the files follow the space.
+    /// The pane typing goes to. Why the clicked pane first: until the
+    /// server reports its focus, the snapshot still names the old pane, and
+    /// a command typed right after the click would run there.
+    pub fn input_pane(&self) -> Option<String> {
+        self.requested_focus.clone().or_else(|| {
+            self.snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.focused_pane_id.clone())
+        })
+    }
+
+    pub fn request_focus(&mut self, pane_id: &str) {
+        self.requested_focus = Some(pane_id.to_owned());
+    }
+
+    /// The server refused to focus `pane_id`; typing goes where it focuses.
+    pub fn focus_failed(&mut self, pane_id: &str) {
+        if self.requested_focus.as_deref() == Some(pane_id) {
+            self.requested_focus = None;
+        }
+    }
+
     pub fn apply_snapshot(&mut self, snapshot: ClientShellSnapshot) -> Option<String> {
+        if let Some(requested) = self.requested_focus.as_deref() {
+            let acknowledged = snapshot.focused_pane_id.as_deref() == Some(requested);
+            let gone = !snapshot.panes.iter().any(|pane| pane.pane_id == requested);
+            if acknowledged || gone {
+                self.requested_focus = None;
+            }
+        }
         let focused = snapshot.focused_workspace_id.clone();
         self.snapshot = Some(snapshot);
         if focused.is_some() && self.files.workspace_id != focused {
@@ -2129,6 +2160,35 @@ mod tests {
             !tree.expanded.contains("/repo/src"),
             "left on an open folder closes it"
         );
+    }
+
+    #[test]
+    fn typing_after_a_click_goes_to_the_clicked_pane_until_the_server_focuses_it() {
+        let mut model = Model::default();
+        let mut shown = snapshot();
+        shown.focused_pane_id = Some("pa".into());
+        model.apply_snapshot(shown.clone());
+        assert_eq!(model.input_pane().as_deref(), Some("pa"));
+        model.request_focus("pb");
+        model.apply_snapshot(shown.clone());
+        assert_eq!(
+            model.input_pane().as_deref(),
+            Some("pb"),
+            "a snapshot from before the focus still names the old pane"
+        );
+        shown.focused_pane_id = Some("pb".into());
+        model.apply_snapshot(shown.clone());
+        assert_eq!(model.input_pane().as_deref(), Some("pb"));
+        shown.focused_pane_id = Some("pa".into());
+        model.apply_snapshot(shown.clone());
+        assert_eq!(
+            model.input_pane().as_deref(),
+            Some("pa"),
+            "once acknowledged, the server's focus leads again"
+        );
+        model.request_focus("pb");
+        model.focus_failed("pb");
+        assert_eq!(model.input_pane().as_deref(), Some("pa"));
     }
 
     #[test]

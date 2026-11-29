@@ -824,6 +824,38 @@ pub fn pane_at(panes: &[PaneSurfacePane], column: u16, row: u16) -> Option<&Pane
     })
 }
 
+/// The pane a mouse event goes to, with its pane-relative cell. A press
+/// goes to the mouse-reporting pane under the pointer; the rest of the
+/// gesture goes to the pane captured at the press, clamped to its edge.
+/// Why captured: a program that saw the press must see its release, and a
+/// neighbour must not get a drag without a press.
+pub fn pointer_target<'a>(
+    panes: &'a [PaneSurfacePane],
+    captured: Option<&str>,
+    column: u16,
+    row: u16,
+    kind: herdr::protocol::ClientMouseKind,
+) -> Option<(&'a PaneSurfacePane, u16, u16)> {
+    use herdr::protocol::ClientMouseKind;
+    let pane = match (kind, captured) {
+        (ClientMouseKind::Down(_), _) | (_, None) => {
+            pane_at(panes, column, row).filter(|pane| pane.mouse_reporting)?
+        }
+        (_, Some(captured)) => panes.iter().find(|pane| pane.pane_id == captured)?,
+    };
+    if captured.is_none() && !matches!(kind, ClientMouseKind::Down(_)) {
+        return None;
+    }
+    let inner = pane.inner_rect;
+    let col = column
+        .saturating_sub(inner.x)
+        .min(inner.width.saturating_sub(1));
+    let row = row
+        .saturating_sub(inner.y)
+        .min(inner.height.saturating_sub(1));
+    Some((pane, col, row))
+}
+
 /// What a wheel step over a pane does.
 #[derive(Debug, PartialEq)]
 pub enum Wheel {
@@ -904,6 +936,30 @@ mod tests {
         assert_eq!((params.col, params.viewport_row), (4, 2));
         assert_eq!(params.content_revision, Some(6));
         assert_eq!(params.offset_from_bottom, Some(10));
+    }
+
+    #[test]
+    fn a_mouse_gesture_stays_with_the_pane_it_started_in() {
+        use herdr::protocol::{ClientMouseButton, ClientMouseKind};
+        let panes = [
+            surface_pane("left", 0, true, None),
+            surface_pane("right", 10, true, None),
+        ];
+        let left = ClientMouseButton::Left;
+        let (pane, col, row) =
+            pointer_target(&panes, None, 3, 2, ClientMouseKind::Down(left)).unwrap();
+        assert_eq!((pane.pane_id.as_str(), col, row), ("left", 3, 2));
+        let (pane, col, row) =
+            pointer_target(&panes, Some("left"), 15, 2, ClientMouseKind::Drag(left)).unwrap();
+        assert_eq!(
+            (pane.pane_id.as_str(), col, row),
+            ("left", 9, 2),
+            "a drag into the neighbour stays at the captured pane's edge"
+        );
+        let (pane, ..) =
+            pointer_target(&panes, Some("left"), 15, 2, ClientMouseKind::Up(left)).unwrap();
+        assert_eq!(pane.pane_id, "left");
+        assert!(pointer_target(&panes, None, 15, 2, ClientMouseKind::Drag(left)).is_none());
     }
 
     #[test]

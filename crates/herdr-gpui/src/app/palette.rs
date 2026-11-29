@@ -300,10 +300,7 @@ impl HerdrApp {
             C::Settings => self.open_picker(pickers::Picker::Settings, cx),
             C::Paste => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.send(ClientMessage::ClientShellPaneInput {
-                        pane_id: self.focused_pane().unwrap_or_default(),
-                        events: vec![ClientPaneInputEvent::Paste(text)],
-                    });
+                    self.send_input(vec![ClientPaneInputEvent::Paste(text)], cx);
                 }
             }
             C::FileOpen(path) => self.open_file(path, cx),

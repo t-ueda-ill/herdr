@@ -33,6 +33,60 @@ enum Gesture {
 /// The selection's tint over the cells, translucent so the text shows.
 const SELECTION_TINT: u32 = 0x5b7bd6;
 const LINK_UNDERLINE: u32 = 0x58a6ff;
+const POPUP_BORDER: u32 = 0x5b7bd6;
+
+/// One element per row of `frame`, its runs placed at their columns.
+fn frame_rows(
+    frame: &herdr::protocol::FrameData,
+    palette: &Palette,
+    cell: Size<Pixels>,
+) -> Vec<gpui::Div> {
+    let mut rows = Vec::new();
+    for row in 0..frame.height {
+        let runs = row_runs(frame, row, palette);
+        let mut line = div().relative().w_full().h(cell.height).flex_none();
+        for run in runs {
+            let left = cell.width * f32::from(run.column);
+            if let Some(background) = run.background {
+                line = line.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(left)
+                        .w(cell.width * f32::from(run.width))
+                        .h(cell.height)
+                        .bg(rgb(background)),
+                );
+            }
+            // Why each run placed at its own column and never wrapped: a
+            // glyph a fraction wider than the measured cell would otherwise
+            // push the run onto a hidden line.
+            let mut text = div()
+                .absolute()
+                .top_0()
+                .left(left)
+                .h(cell.height)
+                .whitespace_nowrap()
+                .text_color(rgb(run.foreground))
+                .child(SharedString::from(run.text));
+            if run.bold {
+                text = text.font_weight(FontWeight::BOLD);
+            }
+            if run.italic {
+                text = text.italic();
+            }
+            if run.underline {
+                text = text.underline();
+            }
+            if run.strikethrough {
+                text = text.line_through();
+            }
+            line = line.child(text);
+        }
+        rows.push(line);
+    }
+    rows
+}
 
 /// What the pane surface asks the window to do.
 #[derive(Debug)]
@@ -738,53 +792,68 @@ impl Render for TerminalPane {
         let focus = self.focus.clone();
         let mut rows = Vec::new();
         let mut cursor = None;
+        let popup = self.popup_layout();
         if let Some(surface) = &self.surface {
             let frame = &surface.frame;
-            for row in 0..frame.height {
-                let runs = row_runs(frame, row, &palette);
-                let mut line = div().relative().w_full().h(cell.height).flex_none();
-                for run in runs {
-                    let left = cell.width * f32::from(run.column);
-                    if let Some(background) = run.background {
-                        line = line.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left(left)
-                                .w(cell.width * f32::from(run.width))
-                                .h(cell.height)
-                                .bg(rgb(background)),
-                        );
-                    }
-                    // Why each run placed at its own column and never
-                    // wrapped: a glyph a fraction wider than the measured
-                    // cell would otherwise push the run onto a hidden line.
-                    let mut text = div()
-                        .absolute()
-                        .top_0()
-                        .left(left)
-                        .h(cell.height)
-                        .whitespace_nowrap()
-                        .text_color(rgb(run.foreground))
-                        .child(SharedString::from(run.text));
-                    if run.bold {
-                        text = text.font_weight(FontWeight::BOLD);
-                    }
-                    if run.italic {
-                        text = text.italic();
-                    }
-                    if run.underline {
-                        text = text.underline();
-                    }
-                    if run.strikethrough {
-                        text = text.line_through();
-                    }
-                    line = line.child(text);
-                }
-                rows.push(line);
-            }
+            rows = frame_rows(frame, &palette, cell);
             cursor = frame.cursor.clone().filter(|cursor| cursor.visible);
         }
+        // A server popup covers the panes and holds the cursor while open.
+        let popup_element = popup.as_ref().map(|(popup, outer, inner)| {
+            cursor = popup
+                .frame
+                .cursor
+                .clone()
+                .filter(|c| c.visible)
+                .map(|mut c| {
+                    c.x = c.x.saturating_add(inner.x);
+                    c.y = c.y.saturating_add(inner.y);
+                    c
+                });
+            let at = |x: u16, y: u16| (cell.width * f32::from(x), cell.height * f32::from(y));
+            let (left, top) = at(outer.x, outer.y);
+            let (inner_left, inner_top) = at(inner.x, inner.y);
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .size_full()
+                .child(
+                    div()
+                        .absolute()
+                        .left(left)
+                        .top(top)
+                        .w(cell.width * f32::from(outer.width))
+                        .h(cell.height * f32::from(outer.height))
+                        .bg(rgb(palette.background))
+                        .border_1()
+                        .border_color(rgb(POPUP_BORDER)),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(left + cell.width * 2.)
+                        .top(top)
+                        .h(cell.height)
+                        .px_1()
+                        .bg(rgb(palette.background))
+                        .text_color(rgb(POPUP_BORDER))
+                        .whitespace_nowrap()
+                        .child(SharedString::from(popup.title.clone())),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(inner_left)
+                        .top(inner_top)
+                        .w(cell.width * f32::from(inner.width))
+                        .h(cell.height * f32::from(inner.height))
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .children(frame_rows(&popup.frame, &palette, cell)),
+                )
+        });
         let focused = self.focus.is_focused(window);
         let marked = self.marked.clone();
         let highlight = self.selected_cells();
@@ -825,6 +894,9 @@ impl Render for TerminalPane {
             .when(self.link.is_some(), |this| this.cursor_pointer())
             .on_scroll(cx.listener(Self::scroll))
             .children(rows)
+            // Why before the canvas: the canvas paints the cursor, which a
+            // popup moves into itself.
+            .children(popup_element)
             .child(
                 canvas(
                     move |bounds, _window, cx| {
@@ -959,7 +1031,35 @@ impl TerminalPane {
     }
 
     fn cursor_offset(&self) -> Option<(u16, u16)> {
+        if let Some((popup, _, inner)) = self.popup_layout() {
+            let cursor = popup.frame.cursor.as_ref()?;
+            return Some((cursor.x + inner.x, cursor.y + inner.y));
+        }
         let cursor = self.surface.as_ref()?.frame.cursor.as_ref()?;
         Some((cursor.x, cursor.y))
+    }
+
+    /// The server's popup over the panes, with its frame and terminal rects.
+    fn popup_layout(
+        &self,
+    ) -> Option<(
+        herdr::protocol::ClientShellPopupSurface,
+        herdr::protocol::SurfaceRect,
+        herdr::protocol::SurfaceRect,
+    )> {
+        let surface = self.surface.as_ref()?;
+        let popup = surface.popup.as_deref()?;
+        let (outer, inner) = herdr::popup_surface_geometry(
+            popup.width,
+            popup.height,
+            surface.frame.width,
+            surface.frame.height,
+        )?;
+        Some((popup.clone(), outer, inner))
+    }
+
+    /// The popup's terminal, while one is open.
+    pub fn popup_terminal(&self) -> Option<String> {
+        self.popup_layout().map(|(popup, ..)| popup.terminal_id)
     }
 }

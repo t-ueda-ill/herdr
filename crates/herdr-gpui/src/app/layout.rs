@@ -63,8 +63,23 @@ impl HerdrApp {
         cx.notify();
     }
 
+    /// The pane actions and typing go to: the one last clicked until the
+    /// server reports its focus, else the server's focused pane.
     pub(super) fn focused_pane(&self) -> Option<String> {
-        self.model.snapshot.as_ref()?.focused_pane_id.clone()
+        self.model.input_pane()
+    }
+
+    /// Sends typed or pasted input to the server's popup while one is open,
+    /// else to the focused pane.
+    pub(super) fn send_input(&mut self, events: Vec<ClientPaneInputEvent>, cx: &App) {
+        if let Some(terminal_id) = self.terminal.read(cx).popup_terminal() {
+            self.send(ClientMessage::ClientShellPopupInput {
+                terminal_id,
+                events,
+            });
+        } else if let Some(pane_id) = self.focused_pane() {
+            self.send(ClientMessage::ClientShellPaneInput { pane_id, events });
+        }
     }
 
     pub(super) fn layout_request(&mut self, method: Option<Method>, cx: &mut Context<Self>) {
@@ -190,43 +205,39 @@ impl HerdrApp {
     ) {
         log::debug!("terminal event {event:?}");
         match event {
-            TerminalEvent::Input(input) => {
-                if let Some(pane_id) = self
-                    .model
-                    .snapshot
-                    .as_ref()
-                    .and_then(|s| s.focused_pane_id.clone())
-                {
-                    self.send(ClientMessage::ClientShellPaneInput {
-                        pane_id,
-                        events: vec![input.clone()],
-                    });
-                }
-            }
+            TerminalEvent::Input(input) => self.send_input(vec![input.clone()], cx),
+            // Why dropped: a server popup is modal, and the panes under it
+            // must not take clicks meant for it.
+            TerminalEvent::PointerInput { .. }
+            | TerminalEvent::Pressed { .. }
+            | TerminalEvent::Wheel { .. }
+                if self.terminal.read(cx).popup_terminal().is_some() => {}
             TerminalEvent::PointerInput { column, row, event } => {
-                let Some(pane) = self
-                    .model
-                    .surface
-                    .as_ref()
-                    .and_then(|surface| requests::pane_at(&surface.panes, *column, *row))
-                    .filter(|pane| pane.mouse_reporting)
-                    .cloned()
+                let ClientPaneInputEvent::Mouse {
+                    kind, modifiers, ..
+                } = event
                 else {
                     return;
                 };
-                if let ClientPaneInputEvent::Mouse {
-                    kind, modifiers, ..
-                } = event
-                {
-                    let local = mouse_event(
+                let target = self.model.surface.as_ref().and_then(|surface| {
+                    requests::pointer_target(
+                        &surface.panes,
+                        self.pointer_pane.as_deref(),
+                        *column,
+                        *row,
                         *kind,
-                        column - pane.inner_rect.x,
-                        row - pane.inner_rect.y,
-                        *modifiers,
-                    );
+                    )
+                    .map(|(pane, col, row)| (pane.pane_id.clone(), col, row))
+                });
+                self.pointer_pane = match kind {
+                    ClientMouseKind::Down(_) => target.as_ref().map(|(pane, ..)| pane.clone()),
+                    ClientMouseKind::Up(_) => None,
+                    _ => self.pointer_pane.take(),
+                };
+                if let Some((pane_id, col, row)) = target {
                     self.send(ClientMessage::ClientShellPaneInput {
-                        pane_id: pane.pane_id,
-                        events: vec![local],
+                        pane_id,
+                        events: vec![mouse_event(*kind, col, row, *modifiers)],
                     });
                 }
             }
@@ -239,7 +250,8 @@ impl HerdrApp {
                     .filter(|pane| !pane.focused)
                     .map(|pane| pane.pane_id.clone());
                 if let Some(pane_id) = target {
-                    self.request(requests::focus_pane(&pane_id), Pending::Ignore);
+                    self.model.request_focus(&pane_id);
+                    self.request(requests::focus_pane(&pane_id), Pending::FocusPane(pane_id));
                 }
             }
             TerminalEvent::Wheel { column, row, up } => {
