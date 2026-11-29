@@ -33,6 +33,26 @@ pub fn free_name(dir: &Path, name: &str) -> String {
         .unwrap_or_else(|| name.to_owned())
 }
 
+/// Characters that split or redirect a name on this machine. Why not on
+/// every platform: a Linux file may be called `a:b.log` and saves safely
+/// here, while on Windows a backslash climbs out and a colon names a drive
+/// or stream.
+const SEPARATORS: &[char] = if cfg!(windows) {
+    &['/', '\\', ':']
+} else {
+    &['/']
+};
+
+/// Whether `name` is one plain file name on this machine.
+fn plain_name(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    !name.contains(SEPARATORS)
+        && matches!(
+            (components.next(), components.next()),
+            (Some(Component::Normal(_)), None)
+        )
+}
+
 /// Writes a download's records under `dir`, its top-level names renamed
 /// where the folder already holds them.
 pub struct TreeSaver {
@@ -49,6 +69,9 @@ impl TreeSaver {
         let mut taken = Vec::<String>::new();
         let mut mapped = Vec::new();
         for name in names {
+            if !plain_name(name) {
+                return Err(io::Error::other(format!("unsafe name {name}")));
+            }
             let mut local = free_name(&dir, name);
             while taken.contains(&local) {
                 local = format!("{local}_");
@@ -75,15 +98,13 @@ impl TreeSaver {
             .ok_or_else(|| io::Error::other(format!("unexpected path {path}")))?;
         let mut target = self.dir.join(local);
         for part in parts {
-            let component = Path::new(part);
-            if part.is_empty()
-                || component
-                    .components()
-                    .any(|c| !matches!(c, Component::Normal(_)))
-            {
+            if !plain_name(part) {
                 return Err(io::Error::other(format!("unsafe path {path}")));
             }
             target.push(part);
+        }
+        if !target.starts_with(&self.dir) {
+            return Err(io::Error::other(format!("unsafe path {path}")));
         }
         Ok(target)
     }
@@ -235,6 +256,33 @@ mod tests {
                 true
             ))
             .is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn top_level_names_that_are_not_a_single_plain_name_are_refused() {
+        let dir = scratch("top");
+        for name in ["..", ".", "", "a/b", "../evil", "/etc"] {
+            assert!(
+                TreeSaver::new(dir.clone(), &[name.into()]).is_err(),
+                "{name:?} must be refused"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_backslash_or_colon_is_refused_only_where_it_splits_a_path() {
+        let dir = scratch("child");
+        let mut saver = TreeSaver::new(dir.clone(), &["x".into()]).unwrap();
+        for path in ["x/..\\evil", "x/c:evil"] {
+            let written = saver.write(record(path, Some(PaneUploadEntryKind::File), 0, b"!", true));
+            assert_eq!(written.is_err(), cfg!(windows), "{path:?}");
+        }
+        assert_eq!(
+            TreeSaver::new(dir.clone(), &["a:b.log".into()]).is_err(),
+            cfg!(windows)
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
