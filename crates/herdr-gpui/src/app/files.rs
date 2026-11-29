@@ -93,8 +93,73 @@ impl HerdrApp {
         }
     }
 
+    /// The details band: the selected path as the server reports it.
+    fn render_details(&self) -> Option<impl IntoElement> {
+        let (path, stat) = self.details.as_ref()?;
+        if self.model.files.selected.as_deref() != Some(path.as_str()) {
+            return None;
+        }
+        let lines = crate::details::lines(stat, self.model.files.git.get(path).map(String::as_str));
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .px_3()
+                .py_2()
+                .border_t_1()
+                .border_color(rgb(color::border()))
+                .children(lines.into_iter().enumerate().map(|(index, line)| {
+                    // Why only the name stays on one line: the facts wrap
+                    // in a narrow sidebar rather than lose their end.
+                    div()
+                        .text_xs()
+                        .when(index == 0, |this| {
+                            this.whitespace_nowrap().overflow_hidden().text_ellipsis()
+                        })
+                        .text_color(rgb(if index == 0 {
+                            color::text()
+                        } else {
+                            color::muted()
+                        }))
+                        .child(line)
+                })),
+        )
+    }
+
+    /// Reads the facts of the selected path for the details band, unless
+    /// they are the ones shown.
+    pub(super) fn refresh_details(&mut self) {
+        let Some(path) = self.model.files.selected.clone() else {
+            self.details = None;
+            return;
+        };
+        if self
+            .details
+            .as_ref()
+            .is_some_and(|(shown, _)| *shown == path)
+        {
+            return;
+        }
+        let method = self
+            .model
+            .files
+            .workspace_id
+            .as_deref()
+            .and_then(|workspace| {
+                self.model
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| requests::stat(snapshot, workspace, &path))
+            });
+        if let Some(method) = method {
+            self.request(method, Pending::Stat(path));
+        }
+    }
+
     pub(super) fn open_file(&mut self, path: String, cx: &mut Context<Self>) {
         self.model.files.selected = Some(path.clone());
+        self.refresh_details();
         if crate::model::is_image(&path) {
             self.model.open_preview(&path);
             if !self.images.contains_key(&path) {
@@ -631,6 +696,7 @@ impl HerdrApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if directory {
                             this.model.files.selected = Some(path.clone());
+                            this.refresh_details();
                             if let Some(listing) = this.model.files.toggle(&path) {
                                 if let Some(workspace) = this.model.files.workspace_id.clone() {
                                     this.list(workspace, Some(listing));
@@ -672,6 +738,7 @@ impl HerdrApp {
             .children(prompt)
             .children(upload_choice)
             .child(tree)
+            .children(self.render_details())
             .into_any_element()
     }
 

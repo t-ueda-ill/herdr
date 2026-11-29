@@ -194,6 +194,7 @@ impl HerdrApp {
         self.images.clear();
         self.image_errors.clear();
         self.downloads.clear();
+        self.details = None;
         self.not_git = None;
         if let Some(snapshot) = self.links[index].snapshot.clone() {
             if let Some(workspace) = self.model.apply_snapshot(snapshot) {

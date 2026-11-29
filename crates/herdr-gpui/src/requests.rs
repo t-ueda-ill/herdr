@@ -544,6 +544,18 @@ pub fn pane_recent(pane_id: &str, lines: u32) -> Option<Method> {
     )
 }
 
+/// What the server knows of one path: on the host, or through the space's
+/// pane in an ssh host or a container.
+pub fn stat(snapshot: &ClientShellSnapshot, workspace_id: &str, path: &str) -> Option<Method> {
+    match off_host_pane(snapshot, workspace_id) {
+        Some(pane_id) => method(
+            "pane.file.stat",
+            serde_json::json!({ "pane_id": pane_id, "path": path }),
+        ),
+        None => method("files.stat", serde_json::json!({ "path": path })),
+    }
+}
+
 /// Starts or stops the pane surface stream of a connection.
 pub fn surface_active(active: bool) -> Option<Method> {
     method(
@@ -974,6 +986,18 @@ mod tests {
         assert!(matches!(task_result("t1"), Some(Method::TaskResult(p)) if p.task_id == "t1"));
         assert!(
             matches!(pane_recent("p1", 40), Some(Method::PaneRead(p)) if p.pane_id == "p1" && p.lines == Some(40))
+        );
+    }
+
+    #[test]
+    fn a_path_is_stated_on_the_host_or_through_an_off_host_pane() {
+        let mut snapshot = crate::model::tests_support::snapshot();
+        assert!(
+            matches!(stat(&snapshot, "a", "/r/x"), Some(Method::FileStat(p)) if p.path == "/r/x")
+        );
+        snapshot.panes[0].ssh_host = Some("box".into());
+        assert!(
+            matches!(stat(&snapshot, "a", "/srv/x"), Some(Method::PaneFileStat(p)) if p.pane_id == "pa" && p.path == "/srv/x")
         );
     }
 

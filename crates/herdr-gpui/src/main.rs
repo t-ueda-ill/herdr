@@ -13,6 +13,7 @@
 mod app;
 mod cells;
 mod connection;
+mod details;
 mod download;
 mod input;
 mod model;

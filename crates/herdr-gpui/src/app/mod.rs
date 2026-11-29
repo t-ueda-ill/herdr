@@ -300,6 +300,8 @@ enum Pending {
     },
     /// A preview started; its address opens in the browser.
     PreviewStarted,
+    /// Facts about the selected path, for the details band.
+    Stat(String),
     /// The list the open card shows.
     PickerList,
     /// Something the card did; its list is read again.
@@ -404,6 +406,8 @@ pub struct HerdrApp {
     clear_card_input: bool,
     /// The window's own preferences.
     settings: crate::settings::Settings,
+    /// The selected path and what the server reported of it.
+    details: Option<(String, herdr::api::schema::FileStat)>,
     /// Notifications in the window's corner.
     toasts: crate::model::Toasts,
     /// Until when the terminal shows a bell.
@@ -501,6 +505,7 @@ impl HerdrApp {
             preview_after_search: false,
             split_next: None,
             toasts: Default::default(),
+            details: None,
             picker: None,
             menu: None,
             card_input: cx.new(|cx| InputState::new(window, cx).placeholder("new branch name")),
@@ -732,6 +737,18 @@ impl HerdrApp {
             Pending::UploadWrite => self.continue_upload(),
             Pending::SplitRatio => self.send_split_ratio(),
             Pending::PickerList => self.on_picker_list(result),
+            Pending::Stat(path) => {
+                let stat = match result {
+                    ResponseResult::FileStat { stat } => Some(stat),
+                    ResponseResult::PaneFileStat(status) => Some(status.stat),
+                    _ => None,
+                };
+                if let Some(stat) = stat {
+                    if self.model.files.selected.as_deref() == Some(path.as_str()) {
+                        self.details = Some((path, stat));
+                    }
+                }
+            }
             Pending::PreviewStarted => {
                 if let ResponseResult::PreviewStarted { preview } = result {
                     self.model.status = format!("serving {}", preview.url);
@@ -860,34 +877,37 @@ impl HerdrApp {
     ) {
         let key = event.keystroke.key.as_str();
         match self.model.layer {
-            Layer::Files => match key {
-                "down" => self.model.files.step(1),
-                "up" => self.model.files.step(-1),
-                "left" => self.model.files.collapse_or_parent(),
-                "right" | "enter" => {
-                    let Some(row) = self.model.files.selected_row() else {
-                        return;
-                    };
-                    if row.directory {
-                        if key == "right" && row.expanded {
-                            self.model.files.step(1);
-                        } else if let Some(listing) = self.model.files.toggle(&row.path) {
-                            if let Some(workspace) = self.model.files.workspace_id.clone() {
-                                self.list(workspace, Some(listing));
+            Layer::Files => {
+                match key {
+                    "down" => self.model.files.step(1),
+                    "up" => self.model.files.step(-1),
+                    "left" => self.model.files.collapse_or_parent(),
+                    "right" | "enter" => {
+                        let Some(row) = self.model.files.selected_row() else {
+                            return;
+                        };
+                        if row.directory {
+                            if key == "right" && row.expanded {
+                                self.model.files.step(1);
+                            } else if let Some(listing) = self.model.files.toggle(&row.path) {
+                                if let Some(workspace) = self.model.files.workspace_id.clone() {
+                                    self.list(workspace, Some(listing));
+                                }
+                            }
+                        } else if key == "enter" {
+                            self.open_file(row.path, cx);
+                            if let Some(editor) = self
+                                .editors
+                                .get(&self.model.files.selected.clone().unwrap_or_default())
+                            {
+                                editor.update(cx, |editor, cx| editor.focus(window, cx));
                             }
                         }
-                    } else if key == "enter" {
-                        self.open_file(row.path, cx);
-                        if let Some(editor) = self
-                            .editors
-                            .get(&self.model.files.selected.clone().unwrap_or_default())
-                        {
-                            editor.update(cx, |editor, cx| editor.focus(window, cx));
-                        }
                     }
+                    _ => return,
                 }
-                _ => return,
-            },
+                self.refresh_details();
+            }
             Layer::Spaces => {
                 let Some(snapshot) = self.model.snapshot.as_ref() else {
                     return;
