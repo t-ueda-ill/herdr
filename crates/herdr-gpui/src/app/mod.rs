@@ -295,6 +295,8 @@ enum Pending {
     IntegrationInstalled,
     /// The link regions under the pointer.
     LinkResolve(crate::terminal::LinkProbe),
+    /// The space's file names, for the palette.
+    FileIndex,
     /// The prompt a jump found.
     PromptJump {
         pane_id: String,
@@ -410,6 +412,8 @@ pub struct HerdrApp {
     /// The latest cell to look for a link at, waiting for the question
     /// before it to be answered.
     link_probe: Option<crate::terminal::LinkProbe>,
+    /// Whether the palette lists files by name, and the names it has.
+    file_palette: Option<palette::FileIndex>,
     /// The card listing something to act on, if one is open.
     picker: Option<pickers::Picker>,
     /// The menu at the pointer, if one is open.
@@ -544,6 +548,7 @@ impl HerdrApp {
             closed_notices: Vec::new(),
             last_find: None,
             link_probe: None,
+            file_palette: None,
             startup: None,
             focus: cx.focus_handle(),
             rail_focus: cx.focus_handle(),
@@ -808,6 +813,7 @@ impl HerdrApp {
             Pending::PaneSearch { pane_id, query } => self.show_match(pane_id, query, result, cx),
             Pending::PromptJump { pane_id } => self.show_prompt(pane_id, result, cx),
             Pending::LinkResolve(probe) => self.show_link(probe, result, cx),
+            Pending::FileIndex => self.on_file_index(result, cx),
             Pending::CommandOutput { pane_id } => self.show_command_output(pane_id, result, cx),
             Pending::WordStart { pane_id, point } => {
                 self.finish_word(pane_id, point, None, result, cx)

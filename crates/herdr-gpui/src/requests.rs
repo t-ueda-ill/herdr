@@ -39,6 +39,28 @@ pub fn off_host_pane(snapshot: &ClientShellSnapshot, workspace_id: &str) -> Opti
         .map(|pane| pane.pane_id.clone())
 }
 
+/// Every file name under `path`, or the space's root when `None`, from
+/// Git's index of the work tree.
+pub fn index_directory(
+    snapshot: &ClientShellSnapshot,
+    workspace_id: &str,
+    path: Option<String>,
+) -> Method {
+    match off_host_pane(snapshot, workspace_id) {
+        Some(pane_id) => Method::PaneDirectoryIndex(herdr::api::schema::PaneDirectoryIndexParams {
+            pane_id,
+            path,
+            trust_repository: false,
+        }),
+        None => Method::DirectoryIndex(herdr::api::schema::DirectoryIndexParams {
+            workspace_id: Some(workspace_id.to_owned()),
+            pane_id: None,
+            path,
+            trust_repository: false,
+        }),
+    }
+}
+
 /// Lists `path`, or the space's root when `None`.
 pub fn list_directory(
     snapshot: &ClientShellSnapshot,
@@ -948,6 +970,20 @@ mod tests {
         assert!(matches!(
             read_file(&snapshot, "a", "/srv/x", None),
             Method::PaneFileRead(params) if params.pane_id == "pa"
+        ));
+    }
+
+    #[test]
+    fn a_host_space_indexes_through_the_host_and_an_ssh_space_through_its_pane() {
+        let mut snapshot = crate::model::tests_support::snapshot();
+        assert!(matches!(
+            index_directory(&snapshot, "a", Some("/r".into())),
+            Method::DirectoryIndex(params) if params.workspace_id.as_deref() == Some("a") && params.path.as_deref() == Some("/r")
+        ));
+        snapshot.panes[0].ssh_host = Some("buildbox".into());
+        assert!(matches!(
+            index_directory(&snapshot, "a", None),
+            Method::PaneDirectoryIndex(params) if params.pane_id == "pa"
         ));
     }
 

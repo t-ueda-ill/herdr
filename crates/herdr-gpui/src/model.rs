@@ -605,6 +605,8 @@ pub enum PaletteCommand {
     FindPrevious,
     /// The shell prompt above (`false`) or below (`true`) the selection.
     JumpToPrompt(bool),
+    /// The palette lists the space's files by name instead of actions.
+    GoToFile,
     /// Selects what the command at the selection printed.
     SelectCommandOutput,
     ClearPane,
@@ -783,6 +785,7 @@ pub fn palette_entries(snapshot: Option<&ClientShellSnapshot>) -> Vec<PaletteEnt
         action("Move the space to the top", "", MoveSpaceToTop),
         action("Find text in the focused pane", "", FindInPane),
         action("Find the previous match in the pane", "", FindPrevious),
+        action("Go to a file by name", "", GoToFile),
         action("Jump to the previous prompt", "", JumpToPrompt(false)),
         action("Jump to the next prompt", "", JumpToPrompt(true)),
         action("Select the command's output", "", SelectCommandOutput),
@@ -1281,6 +1284,35 @@ impl Model {
     }
 }
 
+/// The files whose path holds every word of `query`, ignoring case: those
+/// with the first word in their own name first, then shorter paths.
+pub fn file_matches<'a>(entries: &'a [String], query: &str, limit: usize) -> Vec<&'a str> {
+    let words = query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>();
+    let mut found = entries
+        .iter()
+        .filter_map(|entry| {
+            let lower = entry.to_lowercase();
+            if !words.iter().all(|word| lower.contains(word.as_str())) {
+                return None;
+            }
+            let name = lower.rsplit('/').next().unwrap_or(&lower);
+            let in_name = words
+                .first()
+                .is_none_or(|word| name.contains(word.as_str()));
+            Some((!in_name, entry.len(), entry.as_str()))
+        })
+        .collect::<Vec<_>>();
+    found.sort_unstable();
+    found
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, entry)| entry)
+        .collect()
+}
+
 /// Whether a pressed key is the one a binding names. A symbol such as `+`
 /// that the keyboard types with shift matches by the character it types,
 /// since the binding names the character, not the key under it.
@@ -1490,6 +1522,7 @@ mod tests {
             .iter()
             .any(|entry| entry.command == PaletteCommand::ToggleZoom));
         for command in [
+            PaletteCommand::GoToFile,
             PaletteCommand::JumpToPrompt(false),
             PaletteCommand::JumpToPrompt(true),
             PaletteCommand::SelectCommandOutput,
@@ -1542,6 +1575,32 @@ mod tests {
         );
         assert!(next.search.query.is_empty());
         assert!(next.status.is_empty());
+    }
+
+    #[test]
+    fn files_match_every_word_and_names_come_before_folders() {
+        let entries: Vec<String> = [
+            "src/app/render.rs",
+            "docs/render/notes.md",
+            "src/render.rs",
+            "README.md",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(
+            file_matches(&entries, "render", 10),
+            ["src/render.rs", "src/app/render.rs", "docs/render/notes.md"]
+        );
+        assert_eq!(
+            file_matches(&entries, "APP rend", 10),
+            ["src/app/render.rs"]
+        );
+        assert_eq!(file_matches(&entries, "render", 1), ["src/render.rs"]);
+        assert_eq!(
+            file_matches(&entries, "", 2).len(),
+            2,
+            "no words lists the first files"
+        );
     }
 
     #[test]

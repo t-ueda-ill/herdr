@@ -2,6 +2,19 @@
 
 use super::*;
 
+/// The space's file names while the palette lists files.
+#[derive(Clone, Debug)]
+pub(super) enum FileIndex {
+    Reading,
+    Ready {
+        /// Where the names are relative to.
+        root: String,
+        names: Vec<String>,
+    },
+    /// Why there are none: not a Git work tree, or Git failed.
+    Missing(String),
+}
+
 impl HerdrApp {
     pub(super) fn open_palette(
         &mut self,
@@ -9,15 +22,86 @@ impl HerdrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.file_palette = None;
         self.palette = Some(0);
         self.palette_input.update(cx, |input, cx| {
+            input.set_placeholder("Type a command, agent or space", window, cx);
             input.set_value("", window, cx);
             input.focus(window, cx);
         });
         cx.notify();
     }
 
+    /// Opens the palette on the space's files, read from Git's index.
+    pub(super) fn open_file_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let method = self.model.snapshot.as_ref().and_then(|snapshot| {
+            let workspace = self
+                .model
+                .files
+                .workspace_id
+                .clone()
+                .or_else(|| snapshot.focused_workspace_id.clone())?;
+            Some(requests::index_directory(
+                snapshot,
+                &workspace,
+                self.model.files.root.clone(),
+            ))
+        });
+        let Some(method) = method else {
+            return;
+        };
+        self.open_palette(&OpenPalette, window, cx);
+        self.palette_input.update(cx, |input, cx| {
+            input.set_placeholder("Type part of a file's path", window, cx)
+        });
+        self.file_palette = Some(FileIndex::Reading);
+        self.request(method, Pending::FileIndex);
+    }
+
+    pub(super) fn on_file_index(&mut self, result: ResponseResult, cx: &mut Context<Self>) {
+        if self.file_palette.is_none() {
+            return;
+        }
+        let (repo_root, entries, git_error) = match result {
+            ResponseResult::DirectoryIndex {
+                repo_root,
+                entries,
+                git_error,
+                ..
+            } => (repo_root, entries, git_error),
+            ResponseResult::PaneDirectoryIndex(index) => {
+                (index.repo_root, index.entries, index.git_error)
+            }
+            _ => (None, Vec::new(), None),
+        };
+        self.file_palette = Some(match repo_root {
+            Some(root) => FileIndex::Ready {
+                root,
+                names: entries,
+            },
+            None => FileIndex::Missing(git_error.unwrap_or_else(|| "not a Git work tree".into())),
+        });
+        cx.notify();
+    }
+
     pub(super) fn palette_matches(&self, cx: &App) -> Vec<crate::model::PaletteEntry> {
+        let query = self.palette_input.read(cx).value().to_string();
+        if let Some(index) = &self.file_palette {
+            let FileIndex::Ready { root, names } = index else {
+                return Vec::new();
+            };
+            return crate::model::file_matches(names, &query, 50)
+                .into_iter()
+                .map(|name| crate::model::PaletteEntry {
+                    label: name.to_owned(),
+                    hint: String::new(),
+                    command: crate::model::PaletteCommand::FileOpen(format!(
+                        "{}/{name}",
+                        root.trim_end_matches('/')
+                    )),
+                })
+                .collect();
+        }
         let mut entries = crate::model::palette_entries(self.model.snapshot.as_ref());
         let machines = self
             .links
@@ -29,7 +113,6 @@ impl HerdrApp {
             &machines,
             self.active,
         ));
-        let query = self.palette_input.read(cx).value().to_string();
         crate::model::palette_filter(&query, &entries)
             .into_iter()
             .cloned()
@@ -41,6 +124,7 @@ impl HerdrApp {
             return;
         };
         let matches = self.palette_matches(cx);
+        self.file_palette = None;
         let Some(entry) = matches.get(index.min(matches.len().saturating_sub(1))) else {
             cx.notify();
             return;
@@ -166,6 +250,7 @@ impl HerdrApp {
             },
             C::MoveSpaceToTop => self.move_space_to_top(cx),
             C::JumpToPrompt(forward) => self.jump_to_prompt(forward, cx),
+            C::GoToFile => self.open_file_palette(window, cx),
             C::SelectCommandOutput => self.select_command_output(cx),
             C::ClearPane => self.clear_pane(cx),
             C::Custom(command_id) => self.invoke_custom(&command_id, cx),
@@ -277,7 +362,10 @@ impl HerdrApp {
         match event.keystroke.key.as_str() {
             "down" => self.palette = Some((index + 1).min(count.saturating_sub(1))),
             "up" => self.palette = Some(index.saturating_sub(1)),
-            "escape" => self.palette = None,
+            "escape" => {
+                self.palette = None;
+                self.file_palette = None;
+            }
             _ => return,
         }
         cx.stop_propagation();
@@ -309,6 +397,21 @@ impl HerdrApp {
                         .border_color(rgb(color::border()))
                         .capture_key_down(cx.listener(Self::palette_key))
                         .child(Input::new(&self.palette_input))
+                        .children(self.file_palette.as_ref().and_then(|index| {
+                            let note = match index {
+                                FileIndex::Reading => "reading the file names…".to_owned(),
+                                FileIndex::Missing(why) => why.clone(),
+                                FileIndex::Ready { .. } => return None,
+                            };
+                            Some(
+                                div()
+                                    .px_2()
+                                    .py_1()
+                                    .text_sm()
+                                    .text_color(rgb(color::muted()))
+                                    .child(note),
+                            )
+                        }))
                         .children(matches.into_iter().take(14).enumerate().map(
                             |(index, entry)| {
                                 div()
