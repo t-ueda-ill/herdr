@@ -93,7 +93,17 @@ impl Target {
             }
             Self::Ssh { destination } => {
                 let mut command = Command::new("ssh");
-                command.arg("-T").arg(destination).arg(bridge);
+                // Why never prompting: the window has no terminal to type a
+                // password or a host key answer into, so ssh would wait for
+                // ever; keys and agents still work.
+                command
+                    .arg("-T")
+                    .arg("-o")
+                    .arg("BatchMode=yes")
+                    .arg("-o")
+                    .arg("ConnectTimeout=10")
+                    .arg(destination)
+                    .arg(bridge);
                 command
             }
         }
@@ -114,6 +124,17 @@ impl Target {
 /// The line the bridge command prints just before the protocol starts, the
 /// same as `herdr --remote` uses.
 pub const READY_MARKER: &str = "herdr-remote-output-ready:1";
+
+/// The error to show when the bridge failed: what it last said on stderr,
+/// when it said anything, since that names the cause.
+pub fn explain_failure(error: io::Error, last_stderr: &str) -> io::Error {
+    let last = last_stderr.trim();
+    if last.is_empty() {
+        error
+    } else {
+        io::Error::new(error.kind(), last.to_owned())
+    }
+}
 
 /// Reads and drops whatever comes before the ready marker's line. Why
 /// bounded: a shell that never runs the bridge must not be read forever.
@@ -262,6 +283,12 @@ pub fn classify(message: ServerMessage, partial: &mut Vec<u8>) -> Option<Event> 
             })
         }
         ServerMessage::ClientShellError { message } => Some(Event::Notice(message)),
+        // Why a sound is a bell: its message names a sound, not news, and
+        // the window plays none.
+        ServerMessage::Notify {
+            kind: herdr::protocol::NotifyKind::Sound,
+            ..
+        } => Some(Event::Bell),
         ServerMessage::Notify { message, body, .. } => Some(Event::Toast {
             title: message,
             body,
@@ -336,8 +363,34 @@ impl Connection {
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(Stdio::piped())
             .spawn()?;
+        // Why kept: when the bridge never starts, ssh or the shell says why
+        // on stderr, which tells more than an early end of the protocol.
+        let said = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        if let Some(stderr) = child.stderr.take() {
+            let said = said.clone();
+            thread::Builder::new()
+                .name("herdr-gpui-bridge-stderr".into())
+                .spawn(move || {
+                    use std::io::BufRead as _;
+                    for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                        log::debug!("bridge: {line}");
+                        if !line.trim().is_empty() {
+                            if let Ok(mut last) = said.lock() {
+                                *last = line;
+                            }
+                        }
+                    }
+                })?;
+        }
+        let explain = |error: io::Error| {
+            // Why a short wait: the stderr line may arrive just after the
+            // stream ends.
+            thread::sleep(std::time::Duration::from_millis(100));
+            let last = said.lock().map(|last| last.clone()).unwrap_or_default();
+            explain_failure(error, &last)
+        };
         let stdin = child
             .stdin
             .take()
@@ -351,10 +404,11 @@ impl Connection {
         writer.flush()?;
         let mut reader = BufReader::new(stdout);
         if target.needs_ready_marker() {
-            skip_to_ready_marker(&mut reader)?;
+            skip_to_ready_marker(&mut reader).map_err(explain)?;
         }
-        let welcome =
-            read_message::<_, ServerMessage>(&mut reader, MAX_FRAME_SIZE).map_err(framing)?;
+        let welcome = read_message::<_, ServerMessage>(&mut reader, MAX_FRAME_SIZE)
+            .map_err(framing)
+            .map_err(explain)?;
         let methods = accept_welcome(welcome).map_err(io::Error::other)?;
         log::info!("endpoint welcome accepted with {} methods", methods.len());
         emit(Event::Connected { methods });
@@ -483,15 +537,37 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_bridge_is_explained_by_its_last_stderr_line() {
+        let eof = io::Error::new(io::ErrorKind::UnexpectedEof, "the bridge ended");
+        let explained = explain_failure(
+            eof,
+            "ssh: Could not resolve hostname nohost.invalid: Name or service not known\n",
+        );
+        assert_eq!(
+            explained.to_string(),
+            "ssh: Could not resolve hostname nohost.invalid: Name or service not known"
+        );
+        let silent = explain_failure(io::Error::other("the bridge ended"), "  ");
+        assert_eq!(silent.to_string(), "the bridge ended");
+    }
+
+    #[test]
     fn session_names_are_quoted_for_the_remote_shell() {
         let command = Target::Ssh {
             destination: "devbox".into(),
         }
         .bridge_command("a b");
+        let args = args(&command);
         assert!(
-            args(&command)[2].ends_with("exec herdr --session 'a b' remote-client-bridge"),
-            "{:?}",
-            args(&command)
+            args.last()
+                .unwrap()
+                .ends_with("exec herdr --session 'a b' remote-client-bridge"),
+            "{args:?}"
+        );
+        assert!(
+            args.windows(2)
+                .any(|pair| pair[0] == "-o" && pair[1] == "BatchMode=yes"),
+            "an ssh that would ask for a password fails instead of waiting: {args:?}"
         );
     }
 
@@ -613,6 +689,17 @@ mod tests {
                 &mut partial
             ),
             Some(Event::Toast { title, pane_id: None, .. }) if title == "saved"
+        ));
+        assert!(matches!(
+            classify(
+                ServerMessage::Notify {
+                    kind: herdr::protocol::NotifyKind::Sound,
+                    message: "done".into(),
+                    body: None,
+                },
+                &mut partial
+            ),
+            Some(Event::Bell)
         ));
     }
 

@@ -107,6 +107,17 @@ pub(super) fn go_to_rows(
 
 use herdr::protocol::ClientShellSnapshot;
 
+/// The request Go to shows for a pane: the newest one sent to it.
+pub(super) fn latest_task_for(
+    tasks: Vec<herdr::api::schema::TaskInfo>,
+    pane_id: &str,
+) -> Option<herdr::api::schema::TaskInfo> {
+    tasks
+        .into_iter()
+        .filter(|task| task.pane_id.as_deref() == Some(pane_id))
+        .max_by_key(|task| task.created_at_ms)
+}
+
 impl HerdrApp {
     fn machines_view(&self) -> Vec<(usize, String, Option<&ClientShellSnapshot>)> {
         self.links
@@ -238,11 +249,7 @@ impl HerdrApp {
                 if pane_id != row.pane_id {
                     return;
                 }
-                let latest = tasks
-                    .into_iter()
-                    .filter(|task| task.pane_id.as_deref() == Some(pane_id.as_str()))
-                    .max_by_key(|task| task.created_at_ms);
-                match latest {
+                match latest_task_for(tasks, &pane_id) {
                     Some(task) => {
                         set(
                             self,
@@ -1070,6 +1077,33 @@ fn picker_title(picker: &Picker) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn task(id: &str, pane: Option<&str>, created: u64) -> herdr::api::schema::TaskInfo {
+        serde_json::from_value(serde_json::json!({
+            "task_id": id,
+            "state": "completed",
+            "target": "t",
+            "terminal_id": "term",
+            "location": { "id": "local", "kind": "host" },
+            "text": format!("request {id}"),
+            "created_at_ms": created,
+            "pane_id": pane,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn go_to_shows_the_newest_request_sent_to_the_pane() {
+        let tasks = vec![
+            task("a", Some("p1"), 10),
+            task("b", Some("p2"), 30),
+            task("c", Some("p1"), 20),
+            task("d", None, 40),
+        ];
+        assert_eq!(latest_task_for(tasks.clone(), "p1").unwrap().task_id, "c");
+        assert_eq!(latest_task_for(tasks.clone(), "p2").unwrap().task_id, "b");
+        assert!(latest_task_for(tasks, "p9").is_none());
+    }
 
     #[test]
     fn go_to_lists_every_machines_agents_once_most_urgent_first() {

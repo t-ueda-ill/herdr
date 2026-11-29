@@ -164,8 +164,12 @@ impl HerdrApp {
                                 .text_color(rgb(tone))
                                 .child(state),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.switch_machine(machine, cx);
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if matches!(this.links[machine].status, links::LinkStatus::Down(_)) {
+                                this.reconnect_now(machine, window, cx);
+                            } else {
+                                this.switch_machine(machine, cx);
+                            }
                         }))
                         .into_any_element();
                 };

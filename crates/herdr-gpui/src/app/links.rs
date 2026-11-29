@@ -26,6 +26,16 @@ pub(super) struct Link {
     pub(super) queue: requests::RequestQueue,
     pub(super) next_request: u64,
     pub(super) snapshot: Option<ClientShellSnapshot>,
+    /// Failed connections in a row, for the wait before the next try.
+    pub(super) attempts: u32,
+    /// Whether a connection is being opened or waits to be retried.
+    pub(super) opening: bool,
+}
+
+/// How long to wait before reconnecting after `attempts` failures in a
+/// row: doubling from two seconds up to half a minute.
+pub(super) fn retry_delay(attempts: u32) -> std::time::Duration {
+    std::time::Duration::from_secs((2u64 << attempts.min(4)).min(30))
 }
 
 impl Link {
@@ -41,6 +51,8 @@ impl Link {
             queue: requests::RequestQueue::default(),
             next_request: 0,
             snapshot: None,
+            attempts: 0,
+            opening: false,
         }
     }
 
@@ -54,7 +66,49 @@ impl HerdrApp {
         &self.links[self.active]
     }
 
+    /// Tries the machine again after a wait that grows with each failure.
+    pub(super) fn schedule_reconnect(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let link = &mut self.links[index];
+        if link.opening {
+            return;
+        }
+        link.opening = true;
+        let delay = retry_delay(link.attempts);
+        link.attempts = link.attempts.saturating_add(1);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.links[index].opening = false;
+                this.connect(index, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    /// Reconnects a machine that is down, at once.
+    pub(super) fn reconnect_now(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let link = &self.links[index];
+        if link.connection.is_none() && !link.opening {
+            self.connect(index, window, cx);
+        }
+    }
+
     pub(super) fn connect(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.links[index].opening {
+            return;
+        }
+        self.links[index].opening = true;
+        self.links[index].status = LinkStatus::Connecting;
         let (sender, receiver) = smol::channel::unbounded::<Event>();
         let target = self.links[index].target.clone();
         let session = self.links[index].session.clone();
@@ -77,6 +131,8 @@ impl HerdrApp {
                         let link = &mut this.links[index];
                         link.connection = Some(connection);
                         link.status = LinkStatus::Connected;
+                        link.opening = false;
+                        link.attempts = 0;
                         if index == this.active {
                             this.model.status = format!("connected to {}", this.link().label);
                             this.send_resize(cx);
@@ -85,11 +141,16 @@ impl HerdrApp {
                     });
                 }
                 Err(error) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.links[index].status = LinkStatus::Down(error.to_string());
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        let link = &mut this.links[index];
+                        link.opening = false;
+                        let delay = retry_delay(link.attempts);
+                        link.status =
+                            LinkStatus::Down(format!("{error}; retrying in {}s", delay.as_secs()));
                         if index == this.active {
                             this.model.status = format!("could not connect: {error}");
                         }
+                        this.schedule_reconnect(index, window, cx);
                         cx.notify();
                     });
                     return;
@@ -174,6 +235,11 @@ impl HerdrApp {
     pub(super) fn switch_machine(&mut self, index: usize, cx: &mut Context<Self>) -> bool {
         if index == self.active || index >= self.links.len() {
             return index == self.active;
+        }
+        if self.upload.is_some() {
+            self.model.status = "wait for the upload to finish before switching machines".into();
+            cx.notify();
+            return false;
         }
         if self.model.documents.iter().any(|document| document.dirty()) {
             self.model.status =
@@ -314,7 +380,11 @@ impl HerdrApp {
                 link.queue.clear();
                 link.pending.clear();
                 link.connection = None;
-                link.status = LinkStatus::Down(reason.clone());
+                link.status = LinkStatus::Down(format!(
+                    "{reason}; reconnecting in {}s",
+                    retry_delay(link.attempts).as_secs()
+                ));
+                self.schedule_reconnect(index, window, cx);
                 if shown {
                     self.upload = None;
                     self.upload_collision = None;
@@ -323,5 +393,16 @@ impl HerdrApp {
             }
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::retry_delay;
+
+    #[test]
+    fn retries_wait_longer_after_each_failure_up_to_half_a_minute() {
+        let waits = (0..7).map(|n| retry_delay(n).as_secs()).collect::<Vec<_>>();
+        assert_eq!(waits, [2, 4, 8, 16, 30, 30, 30]);
     }
 }
