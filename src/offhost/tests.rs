@@ -809,6 +809,31 @@ fn write_leaves_the_file_as_it_was_when_the_text_arrives_cut_short() {
 
 #[cfg(unix)]
 #[test]
+fn write_stages_through_a_private_file_where_mktemp_is_missing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tools = TempDir::new("no-mktemp-path");
+    for tool in ["cat", "cksum", "wc", "tr", "rm", "printf"] {
+        if let Ok(path) = std::panic::catch_unwind(|| which(tool)) {
+            std::os::unix::fs::symlink(path, tools.path().join(tool)).unwrap();
+        }
+    }
+    let mut shell = LocalShell::sh();
+    shell.only_path = Some(tools.path().to_owned());
+    let dir = TempDir::new("write-no-mktemp");
+    let file = dir.file("note.txt", b"before\n");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let revision = read(&LocalShell::sh(), &file, None)
+        .unwrap()
+        .document
+        .revision;
+
+    write(&shell, &file, &revision, "after\n").unwrap();
+
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "after\n");
+}
+
+#[cfg(unix)]
+#[test]
 fn write_keeps_the_mode_of_the_file() {
     use std::os::unix::fs::PermissionsExt as _;
     let shell = LocalShell::sh();

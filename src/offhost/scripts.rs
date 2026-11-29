@@ -245,7 +245,10 @@ head -c {cap} "$1"
 /// Why written in place: an editor's save keeps the file's mode, owner and
 /// links, which a rename over the file would drop. Why staged first: writing
 /// straight from the connection empties the file at once, so a connection
-/// cut mid-save would leave it empty or cut. Why every early exit reads
+/// cut mid-save would leave it empty or cut. Why the revision is checked
+/// again after staging: the file may change while a slow connection
+/// delivers the text. Why `set -C` without `mktemp`: the fallback name is
+/// guessable, and a link planted there must not be written through. Why every early exit reads
 /// stdin: a writer refused before reading would see a broken pipe and report
 /// the refusal as a transport failure.
 pub(crate) fn write_script() -> String {
@@ -260,12 +263,21 @@ if [ "$2" != "cksum:$4:$5" ]; then
   printf 'conflict\0cksum:%s:%s\0' "$4" "$5"
   exit 0
 fi
-staged=$(mktemp "${TMPDIR:-/tmp}/herdr-write.XXXXXX" 2>/dev/null) ||
-  { staged="${TMPDIR:-/tmp}/herdr-write.$$"; (umask 077; : > "$staged"); }
+staged=$(mktemp "${TMPDIR:-/tmp}/herdr-write.XXXXXX" 2>/dev/null) || {
+  staged="${TMPDIR:-/tmp}/herdr-write.$$"
+  (set -C; umask 077; : > "$staged") 2>/dev/null ||
+    { cat > /dev/null; printf 'eacces\0'; exit 0; }
+}
 cat > "$staged" || { rm -f "$staged"; cat > /dev/null; printf 'eacces\0'; exit 0; }
 if [ "$(wc -c < "$staged" | tr -d ' ')" != "$3" ]; then
   rm -f "$staged"
   printf 'short\0'
+  exit 0
+fi
+set -- "$1" "$2" "$3" $(cksum < "$1")
+if [ "$2" != "cksum:$4:$5" ]; then
+  rm -f "$staged"
+  printf 'conflict\0cksum:%s:%s\0' "$4" "$5"
   exit 0
 fi
 cat "$staged" > "$1" || { rm -f "$staged"; printf 'eacces\0'; exit 0; }
