@@ -281,14 +281,12 @@ impl ClientShellState {
                     if let Some(path) = path {
                         self.set_file_viewer_expanded(path, None, outcome);
                     }
-                } else {
-                    let mode = if code == KeyCode::Enter {
-                        OpenFileMode::Editor
-                    } else {
-                        OpenFileMode::Pager
-                    };
-                    self.investigation_open_file(mode, outcome);
+                } else if code == KeyCode::Char(' ') {
+                    self.investigation_open_file(OpenFileMode::Pager, outcome);
                 }
+                // Why Enter opens no file: it also confirms the fields and
+                // opens folders, so a stray press landed in the editor. The
+                // pager's `v` reaches the editor instead.
             }
             KeyCode::Home | KeyCode::End => {
                 tab.move_list(if code == KeyCode::Home {
@@ -851,7 +849,7 @@ impl ClientShellState {
                                 self.set_file_viewer_expanded(path, None, outcome);
                             }
                         } else if double {
-                            self.investigation_open_file(OpenFileMode::Editor, outcome);
+                            self.investigation_open_file(OpenFileMode::Pager, outcome);
                         }
                     }
                 }

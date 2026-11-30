@@ -266,6 +266,77 @@ async fn open_file_needs_an_existing_file_only_for_the_pager() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[tokio::test]
+async fn open_file_refuses_a_binary_file_in_the_pager_but_not_in_the_editor() {
+    use crate::api::schema::OpenFileMode;
+    let (mut app, _, _, _) = app_with_two_panes();
+    let (dir, _) = file_in_temp_dir("open-binary");
+    let binary = dir.join("image.bin");
+    std::fs::write(&binary, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
+
+    let pager = app.handle_pane_open_file_with(
+        "open".into(),
+        open_params(&binary, None, OpenFileMode::Pager),
+        recording_opener,
+    );
+
+    assert_eq!(error_code(&pager), "binary_file");
+    assert!(app.overlay_panes.is_empty());
+    let editor = app.handle_pane_open_file_with(
+        "open".into(),
+        open_params(&binary, None, OpenFileMode::Editor),
+        recording_opener,
+    );
+    assert!(
+        serde_json::from_str::<SuccessResponse>(&editor).is_ok(),
+        "{editor}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn open_file_shows_text_that_is_not_utf8_in_the_pager() {
+    use crate::api::schema::OpenFileMode;
+    let (mut app, _, _, _) = app_with_two_panes();
+    let (dir, _) = file_in_temp_dir("open-sjis");
+    let sjis = dir.join("sjis.txt");
+    std::fs::write(&sjis, b"\x82\xa0\x82\xa2\n").unwrap();
+
+    let pager = app.handle_pane_open_file_with(
+        "open".into(),
+        open_params(&sjis, None, OpenFileMode::Pager),
+        recording_opener,
+    );
+
+    assert!(
+        serde_json::from_str::<SuccessResponse>(&pager).is_ok(),
+        "{pager}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn open_file_answers_for_a_fifo_in_the_pager_instead_of_waiting_for_a_writer() {
+    use crate::api::schema::OpenFileMode;
+    let (mut app, _, _, _) = app_with_two_panes();
+    let (dir, _) = file_in_temp_dir("open-fifo");
+    let fifo = dir.join("pipe");
+    let c_path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+
+    let pager = app.handle_pane_open_file_with(
+        "open".into(),
+        open_params(&fifo, None, OpenFileMode::Pager),
+        recording_opener,
+    );
+
+    assert!(
+        serde_json::from_str::<SuccessResponse>(&pager).is_ok(),
+        "{pager}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn open_file_rejects_line_zero_as_invalid_params() {
     let decoded = serde_json::from_value::<crate::api::schema::PaneOpenFileParams>(

@@ -168,6 +168,7 @@ impl HerdrApp {
             cx.notify();
             return;
         }
+        let previous = self.model.main.clone();
         if self.model.open_document(&path) {
             let (Some(snapshot), Some(workspace)) = (
                 self.model.snapshot.as_ref(),
@@ -176,7 +177,13 @@ impl HerdrApp {
                 return;
             };
             let method = requests::read_file(snapshot, &workspace, &path, None);
-            self.request(method, Pending::Read(Some(workspace)));
+            self.request(
+                method,
+                Pending::Read {
+                    workspace: Some(workspace),
+                    opened: Some((path, previous)),
+                },
+            );
         }
         cx.notify();
     }
@@ -797,7 +804,13 @@ impl HerdrApp {
                                 {
                                     let method =
                                         requests::read_file(snapshot, &workspace, &path, None);
-                                    this.request(method, Pending::Read(Some(workspace)));
+                                    this.request(
+                                        method,
+                                        Pending::Read {
+                                            workspace: Some(workspace),
+                                            opened: None,
+                                        },
+                                    );
                                 }
                                 if let Some(editor) = this.editors.get(&path) {
                                     let saved = this

@@ -5966,23 +5966,79 @@ mod details {
     }
 
     #[test]
-    fn enter_opens_the_editor_and_space_the_pager_where_the_server_offers_pane_open_file() {
-        for (code, mode) in [
-            (KeyCode::Enter, OpenFileMode::Editor),
-            (KeyCode::Char(' '), OpenFileMode::Pager),
-        ] {
-            let mut state = with_file_selected();
-            state.set_endpoint_methods(Some(vec!["pane.open_file".into()]));
+    fn space_opens_the_pager_where_the_server_offers_pane_open_file() {
+        let mut state = with_file_selected();
+        state.set_endpoint_methods(Some(vec!["pane.open_file".into()]));
 
-            let sent = sent_methods(&press(&mut state, code, M::empty()));
+        let sent = sent_methods(&press(&mut state, KeyCode::Char(' '), M::empty()));
 
-            let [Method::PaneOpenFile(open)] = &sent[..] else {
-                panic!("{sent:?}");
-            };
-            assert_eq!(open.path, "/repo/a.txt");
-            assert_eq!(open.line, None);
-            assert_eq!(open.mode, mode);
-        }
+        let [Method::PaneOpenFile(open)] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(open.path, "/repo/a.txt");
+        assert_eq!(open.line, None);
+        assert_eq!(open.mode, OpenFileMode::Pager);
+    }
+
+    #[test]
+    fn enter_on_a_file_or_a_search_hit_opens_nothing() {
+        let mut state = with_file_selected();
+        state.set_endpoint_methods(Some(vec!["pane.open_file".into()]));
+
+        let on_file = press(&mut state, KeyCode::Enter, M::empty());
+
+        assert!(sent_methods(&on_file).is_empty());
+        assert!(!state.workbench.editor_opening);
+
+        let tab = state.investigation_mut().unwrap();
+        tab.content_search = true;
+        tab.focus = Focus::Results;
+        tab.matches.push(a_match());
+
+        let on_hit = press(&mut state, KeyCode::Enter, M::empty());
+
+        assert!(sent_methods(&on_hit).is_empty());
+    }
+
+    #[test]
+    fn a_double_click_on_a_file_opens_the_pager_and_a_single_click_only_selects() {
+        let mut state = with_file_selected();
+        state.set_endpoint_methods(Some(vec!["pane.open_file".into()]));
+        let index = state.investigation().unwrap().browser.selected;
+
+        let first = left_click_row(&mut state, index);
+        assert!(sent_methods(&first).is_empty());
+
+        let second = left_click_row(&mut state, index);
+        let sent = sent_methods(&second);
+        let [Method::PaneOpenFile(open)] = &sent[..] else {
+            panic!("{sent:?}");
+        };
+        assert_eq!(open.path, "/repo/a.txt");
+        assert_eq!(open.mode, OpenFileMode::Pager);
+    }
+
+    fn left_click_row(state: &mut ClientShellState, index: usize) -> ClientShellInput {
+        state.set_pane_surface(crate::client::shell::tests::surface());
+        state.compose(120, 32).expect("composed investigation");
+        let rect = state
+            .investigation_hits
+            .rows
+            .iter()
+            .find(|(_, i)| *i == index)
+            .map(|(r, _)| *r)
+            .expect("row is drawn");
+        let mut outcome = ClientShellInput::default();
+        state.handle_investigation_mouse(
+            crossterm::event::MouseEvent {
+                kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                column: rect.x + 1,
+                row: rect.y,
+                modifiers: M::empty(),
+            },
+            &mut outcome,
+        );
+        outcome
     }
 
     #[test]
@@ -6184,15 +6240,47 @@ mod details {
     }
 
     #[test]
+    fn a_pager_refused_for_a_binary_file_says_why_and_lets_the_next_open_through() {
+        let mut state = with_file_selected();
+        state.set_endpoint_methods(Some(vec!["pane.open_file".into()]));
+        let outcome = press(&mut state, KeyCode::Char(' '), M::empty());
+        let open_id = outcome
+            .actions
+            .iter()
+            .find_map(|action| match action {
+                ClientShellAction::Endpoint { request, .. } => Some(request.id.clone()),
+                _ => None,
+            })
+            .expect("sent");
+
+        state.handle_endpoint_result(
+            "boot-1",
+            &open_id,
+            Err(ClientShellEndpointError {
+                code: Some("binary_file".into()),
+                message: crate::files::BINARY_PAGER_MESSAGE.into(),
+            }),
+        );
+
+        let notice = state.visible_endpoint_notice.as_ref().expect("a notice");
+        assert!(
+            notice.body.contains(crate::files::BINARY_PAGER_MESSAGE),
+            "{}",
+            notice.body
+        );
+        assert!(!state.workbench.editor_opening);
+    }
+
+    #[test]
     fn an_open_whose_answer_was_dropped_does_not_block_the_next_one() {
         let mut state = with_file_selected();
         state.set_endpoint_methods(Some(vec!["pane.open_file".into()]));
-        press(&mut state, KeyCode::Enter, M::empty());
+        press(&mut state, KeyCode::Char(' '), M::empty());
         assert!(state.workbench.editor_opening);
         state.pending_requests.clear();
 
         state.tick_investigation(std::time::Instant::now(), &mut ClientShellInput::default());
-        let sent = sent_methods(&press(&mut state, KeyCode::Enter, M::empty()));
+        let sent = sent_methods(&press(&mut state, KeyCode::Char(' '), M::empty()));
 
         assert!(matches!(&sent[..], [Method::PaneOpenFile(_)]), "{sent:?}");
     }

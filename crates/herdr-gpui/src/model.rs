@@ -1240,6 +1240,15 @@ impl Model {
         self.document(path).is_none()
     }
 
+    /// The first read of `path` was refused, a binary file for one: shows
+    /// `previous` again instead of a tab that would wait forever. A document
+    /// already open keeps its tab.
+    pub fn fail_open(&mut self, path: &str, previous: Option<MainTab>) {
+        if self.document(path).is_none() && self.main == Some(MainTab::Document(path.to_owned())) {
+            self.main = previous;
+        }
+    }
+
     /// The documents to read again for changes made on disk: the unedited
     /// ones, with the revision each was read at.
     pub fn documents_to_poll(&self) -> Vec<(String, String, Option<String>)> {
@@ -1608,6 +1617,32 @@ mod tests {
             matches,
             ..Search::default()
         }
+    }
+
+    #[test]
+    fn a_refused_first_read_shows_the_previous_tab_again() {
+        let mut model = Model {
+            main: Some(MainTab::Terminals),
+            ..Model::default()
+        };
+        let previous = model.main.clone();
+
+        assert!(model.open_document("/repo/app.bin"));
+        model.fail_open("/repo/app.bin", previous);
+
+        assert_eq!(model.main, Some(MainTab::Terminals));
+        assert!(model.document("/repo/app.bin").is_none());
+    }
+
+    #[test]
+    fn a_refused_reread_keeps_the_open_document() {
+        let mut model = Model::default();
+        model.open_document("/repo/a.txt");
+        model.apply_document("/repo/a.txt".into(), "a".into(), "r".into(), None);
+
+        model.fail_open("/repo/a.txt", None);
+
+        assert_eq!(model.main, Some(MainTab::Document("/repo/a.txt".into())));
     }
 
     #[test]

@@ -54,6 +54,16 @@ pub(crate) fn read_prefix(path: &Path, cap: u64) -> Result<Vec<u8>> {
     file.take(cap).read_to_end(&mut bytes).map_err(failure)?;
     Ok(bytes)
 }
+/// How much of a file the pager's binary check reads. The off-host probe
+/// reads as much, so both sides judge a file alike.
+pub(crate) const BINARY_SNIFF_BYTES: u64 = 8000;
+pub(crate) const BINARY_PAGER_MESSAGE: &str = "binary file; not shown in the pager";
+/// A NUL in the first [`BINARY_SNIFF_BYTES`], the test `git` and `grep -I`
+/// use. Why not UTF-8 validity: Shift_JIS and Latin-1 text read fine in a
+/// pager.
+pub(crate) fn looks_binary(prefix: &[u8]) -> bool {
+    prefix.contains(&0)
+}
 pub(crate) const TOO_LARGE_MESSAGE: &str =
     "file exceeds the 8 MiB text limit; open in external editor";
 /// The text checks shared by the host and off-host readers, so a file is

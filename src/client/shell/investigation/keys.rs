@@ -62,7 +62,7 @@ const fn alt(c: char) -> Combo {
 }
 
 // Why `pin` and `read`: the names users configured when Enter pinned a
-// preview and Space read one; they now open the editor and pager.
+// preview and Space read one; they now expand a folder and open the pager.
 // Why the vim letters stand for the arrows: a configured key replaces only
 // the letter, and the arrows keep working.
 const NAMED_KEYS: &[NamedKey] = &[
@@ -108,7 +108,7 @@ const NAMED_KEYS: &[NamedKey] = &[
 
 /// Menu items with a files key, by the name of that key.
 const MENU_KEYS: &[(&str, &str)] = &[
-    (EDIT_FILE, "pin"),
+    (EDIT_FILE, "edit"),
     (VIEW_FILE, "read"),
     (COPY_PATH, "copy_path"),
     (SEND_PATH, "send_path"),
@@ -261,7 +261,7 @@ impl ClientShellState {
                 fixed("Esc clear"),
             ];
         }
-        let mut items = vec![item("pin", "edit"), item("read", "view")];
+        let mut items = vec![item("read", "view")];
         if let Some(clipboard) = &self.workbench.clipboard {
             items.push(self.files_key("paste").map(|key| {
                 format!(
@@ -317,7 +317,7 @@ impl ClientShellState {
             bindings.label().unwrap_or_else(|| "unset".into())
         };
         [
-            (key("pin"), "edit file / expand folder"),
+            (key("pin"), "expand folder"),
             (key("read"), "view file"),
             (pair("down", "up"), "move down / up"),
             (pair("collapse", "expand"), "collapse / expand"),

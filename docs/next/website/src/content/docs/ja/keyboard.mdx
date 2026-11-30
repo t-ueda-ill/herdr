@@ -138,8 +138,8 @@ files メニューには files タブ全体への操作（起点直下への作�
 | PageUp / PageDown | 1 画面ぶん上／下 |
 | Ctrl+U / Ctrl+D | 半画面ぶん上／下 |
 | `n` / `N` | 内容検索の結果で次／前のファイル |
-| Enter、ダブルクリック | ファイルを `$EDITOR` で開く（内容検索の一致箇所ではその行から）。ディレクトリは展開 |
-| Space | ファイルをページャで開く。ディレクトリは展開 |
+| Enter | ディレクトリを展開する。ファイルは開かない |
+| Space、ダブルクリック | ファイルをページャで開く（内容検索の一致箇所ではその行から）。ディレクトリは展開。`less` では `v` で `$EDITOR` に移る |
 | Esc | 入力欄から抜け、マークしたファイルを解除し、ターミナルへキー入力を戻す |
 | Tab / Shift+Tab | 入力欄と結果の間を移動 |
 | `/` | ツリーをパスで絞り込む |
@@ -166,7 +166,7 @@ files メニューには files タブ全体への操作（起点直下への作�
 | Shift+F10、`≡` | files メニュー |
 | `?` | 設定を反映した files のキー一覧 |
 
-`ui.file_workbench_keys` で files のキーを名前ごとに置き換えられます（例: `details = "ctrl+t"`）。置き換えた 1 文字のキーは効かなくなりますが、矢印、Home/End、PageUp/PageDown はそのまま使えます。名前は `pin`（Enter）、`read`（Space）、`down`、`up`、`collapse`、`expand`、`top`、`bottom`、`half_page_down`、`half_page_up`、`mark`、`details`、`next_file`、`previous_file`、`new_file`、`new_directory`、`copy_path`、`send_path`、`change_root`、`find_files`、`search`、`replace`、`toggle_regex`、`toggle_case`、`toggle_whole_word`、`toggle_ignored`、`edit`、`copy`、`cut`、`paste`、`select_all`、`rename`、`delete`、`delete_permanently`、`actions`、`files_menu`、`refresh` です。
+`ui.file_workbench_keys` で files のキーを名前ごとに置き換えられます（例: `details = "ctrl+t"`）。置き換えた 1 文字のキーは効かなくなりますが、矢印、Home/End、PageUp/PageDown はそのまま使えます。名前は `pin`（Enter。ディレクトリのみ）、`read`（Space）、`down`、`up`、`collapse`、`expand`、`top`、`bottom`、`half_page_down`、`half_page_up`、`mark`、`details`、`next_file`、`previous_file`、`new_file`、`new_directory`、`copy_path`、`send_path`、`change_root`、`find_files`、`search`、`replace`、`toggle_regex`、`toggle_case`、`toggle_whole_word`、`toggle_ignored`、`edit`、`copy`、`cut`、`paste`、`select_all`、`rename`、`delete`、`delete_permanently`、`actions`、`files_menu`、`refresh` です。
 
 内容検索は入力が止まると更新され、検索語と対象／除外のファイルパターンを組み合わせられます。
 パターンはカンマで区切り、`**/*.rs` なら起点直下とサブディレクトリの Rust ファイルを対象にします。
@@ -203,7 +203,7 @@ Linux のゴミ箱には `gio`、macOS では Finder、Windows ではごみ箱�
 
 ファイル、内容検索の一致箇所、詳細欄のメニューには、パスのコピー（`copy path`）と送信（`send path to terminal…`）、`edit file`、`view file` があり、フォルダのメニューにはパスのコピーがあります。
 送信先のペインを表示して確認し、改行を付けずにパスを送り、files タブを維持します。
-`edit file`（Enter）は `$EDITOR`（Unix での既定値は `vi`、Windows は `notepad.exe`）を使い、`view file`（Space）は `$PAGER` を使います。`$PAGER` が無ければ `less`、`more` の順に探し、どちらも無ければ `cat` で表示します。短いファイルがすぐ消えないよう、`less` 以外のページャは終了後に `[press Enter]` で待ち、`less` には `-+F` を付けて `LESS=-F` でもすぐ終了しないようにします。どちらもフォーカス中のペインの上に開き、内容検索の一致箇所では、プログラムが `+line` 引数を受け付けるなら該当行から表示し、終了後は files タブへ戻ります。`pane.open_file`（SSH やコンテナのタブでは `pane.directory.open_file`）を持たないサーバーでは、Windows のサーバーも含め、どちらもエディタでファイルの先頭から開きます。
+`edit file`（Ctrl+E）は `$EDITOR`（Unix での既定値は `vi`、Windows は `notepad.exe`）を使い、`view file`（Space）は `$PAGER` を使います。`$PAGER` が無ければ `less`、`more` の順に探し、どちらも無ければ `cat` で表示します。短いファイルがすぐ消えないよう、`less` 以外のページャは終了後に `[press Enter]` で待ち、`less` には `-+F` を付けて `LESS=-F` でもすぐ終了しないようにします。`pane.open_file` を持つサーバーでは、`view file` は先頭 8000 バイトに NUL バイトを含むバイナリファイルを開きません。どちらもフォーカス中のペインの上に開き、内容検索の一致箇所では、プログラムが `+line` 引数を受け付けるなら該当行から表示し、終了後は files タブへ戻ります。`pane.open_file`（SSH やコンテナのタブでは `pane.directory.open_file`）を持たないサーバーでは、Windows のサーバーも含め、どちらもエディタでファイルの先頭から開きます。
 
 一覧の下の詳細欄には、選択中の項目の情報を表示します。ファイルなら名前、サイズ、更新日時、パーミッション、所有者、フォルダなら項目数（`..` や何も選択していないときは表示中のフォルダ）、ファイルをマークしている間は件数と合計サイズ、内容検索の一致箇所ではパス、行番号、前後の行です。高さは表示する行数に合わせ、既定では 8 行と files タブの 3 分の 1 までに収めます。一覧が 5 行未満になるときは隠します。files メニューの `toggle details` で表示と非表示を切り替えられ、この選択はクライアントごとに保存します。情報は、選択が止まってから約 150 ms 後、一覧の更新日時が新しくなったとき、`F5` の後、エディタやページャを閉じた後に取り直します。各行の内容はテンプレートで変えられます。[Files の詳細表示](/ja/docs/configuration/#files-の詳細表示)を参照してください。
 SSH 越しやコンテナ内でシェルが動くペインから開いた files タブは、Herdr サーバーではなくその環境のファイルシステムを閲覧します。ツリー、パス検索、詳細欄は同じで、`edit file` と `view file` もその環境のログインシェルの設定に従ってエディタとページャを開きます。files タブはペインではなく環境（SSH のエイリアス、またはコンテナと SSH ホストの組）に結びつきます。要求は、同じワークスペースでその環境にいる生きたペイン（フォーカス中のものを優先）を通して出します。1 つも無くなるとタブは残り、同じ環境のペインが戻るまで `no pane running in <location>` を表示します。`open_files` は、フォーカス中のペインの環境に一致するタブを開き直し、無ければ新しく開きます。開き直したタブは、ペインの現在のディレクトリが分かり、ルートと異なるときにルートをそこへ移します。タブを表示している間、ルートはペインに追従しません。環境名はタブのラベルとタイトルのパスの前に付きます。SSH 先のコンテナは `app@devbox:work` と `files · app@devbox:/work`、ローカルのコンテナは `app:work`、SSH ペインは `devbox:proj` です。

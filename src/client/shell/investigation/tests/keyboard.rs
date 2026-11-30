@@ -787,7 +787,9 @@ mod footer {
         let mut state = listed();
         let line = footer(&mut state, COLS);
         assert!(
-            line.starts_with("Enter edit · Space view · / filter · K details · a new · F2 rename · Del trash · F10 menu"),
+            line.starts_with(
+                "Space view · / filter · K details · a new · F2 rename · Del trash · F10 menu"
+            ),
             "{line}"
         );
         assert!(line.ends_with("? keys"), "{line}");
@@ -801,7 +803,7 @@ mod footer {
         tab.matches = vec![found("/repo/a", 1)];
         let line = footer(&mut state, COLS);
         assert!(
-            line.starts_with("Enter edit · Space view · n/N file · Ctrl+H replace · F10 menu"),
+            line.starts_with("Space view · n/N file · Ctrl+H replace · F10 menu"),
             "{line}"
         );
     }
@@ -840,7 +842,7 @@ mod footer {
         press(&mut state, KeyCode::Char('c'), M::CONTROL);
         let line = footer(&mut state, COLS);
         assert!(
-            line.starts_with("Enter edit · Space view · Ctrl+V paste (copy 1 items)"),
+            line.starts_with("Space view · Ctrl+V paste (copy 1 items)"),
             "{line}"
         );
     }
@@ -860,7 +862,7 @@ mod footer {
         let mut state = listed();
         let line = footer(&mut state, 60);
         assert!(line.ends_with("? keys"), "{line}");
-        assert!(line.starts_with("Enter edit · Space view"), "{line}");
+        assert!(line.starts_with("Space view"), "{line}");
         assert!(!line.contains("F10 menu"), "{line}");
         for item in line.trim_end_matches("? keys").split(" · ") {
             assert!(!item.trim().is_empty(), "{line}");
@@ -897,7 +899,10 @@ mod key_list {
         assert!(first_group(&rows).contains("│ files "));
         assert!(rows
             .iter()
-            .any(|r| r.contains("Enter") && r.contains("edit file / expand folder")));
+            .any(|r| r.contains("Enter") && r.contains("expand folder")));
+        assert!(!rows
+            .iter()
+            .any(|r| r.contains("Enter") && r.contains("edit file")));
     }
 
     #[test]
@@ -1027,7 +1032,8 @@ mod menu_hints {
         let rows = screen(&mut state, COLS);
         for (label, key) in [
             ("copy path", "y"),
-            ("edit file", "Enter"),
+            ("edit file", "Ctrl+E"),
+            ("view file", "Space"),
             ("rename…", "F2"),
         ] {
             assert!(

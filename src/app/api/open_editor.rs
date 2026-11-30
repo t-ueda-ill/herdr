@@ -73,7 +73,7 @@ impl App {
         )
     }
 
-    /// `must_exist`: a pager has nothing to show for a missing file, while an
+    /// `pager`: a pager has nothing to show for a missing file, while an
     /// editor creates it on save.
     fn open_overlay_on_file(
         &mut self,
@@ -81,7 +81,7 @@ impl App {
         workspace_id: Option<&str>,
         pane_id: Option<&str>,
         path: &str,
-        must_exist: bool,
+        pager: bool,
         argv: impl FnOnce(&Path) -> std::io::Result<Vec<String>>,
     ) -> String {
         let path = match requested_path(path) {
@@ -95,8 +95,16 @@ impl App {
                 format!("path is a directory: {}", path.display()),
             );
         }
-        if must_exist && !path.exists() {
+        if pager && !path.exists() {
             return encode_error(id, "not_found", format!("not found: {}", path.display()));
+        }
+        // Why only the pager: an editor is asked for on purpose, and a hex
+        // mode or `xxd` can make sense of the bytes there.
+        if pager
+            && crate::files::read_prefix(&path, crate::files::BINARY_SNIFF_BYTES)
+                .is_ok_and(|prefix| crate::files::looks_binary(&prefix))
+        {
+            return encode_error(id, "binary_file", crate::files::BINARY_PAGER_MESSAGE);
         }
         let (ws_idx, pane_id) = match self.directory_target(workspace_id, pane_id) {
             Ok((Some(ws_idx), Some(pane_id))) => (ws_idx, pane_id),

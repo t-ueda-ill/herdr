@@ -290,13 +290,26 @@ pub(crate) fn probe_openable(
     if mode == crate::api::schema::OpenFileMode::Pager && output.starts_with(b"missing\0") {
         return Err(("not_found", format!("not found: {path}")));
     }
+    if mode == crate::api::schema::OpenFileMode::Pager && output.starts_with(b"binary\0") {
+        return Err(("binary_file", crate::files::BINARY_PAGER_MESSAGE.to_owned()));
+    }
     Ok(())
 }
 
-const PROBE_OPEN_SCRIPT: &str = r#"
+/// `binary` when the first [`crate::files::BINARY_SNIFF_BYTES`] hold a NUL,
+/// as [`crate::files::looks_binary`] judges a host file.
+/// Why `dd` and `tr -dc`: `head -c` is not POSIX, and counting the kept NULs
+/// needs no arithmetic on `wc`'s padded output. Why `LC_ALL=C`: BSD `tr`
+/// stops at the first byte invalid in a UTF-8 locale, before any NUL.
+pub(super) const PROBE_OPEN_SCRIPT: &str = r#"
 printf 'HERDR-OFFHOST-1\0'
 parent=${1%/*}
 if [ -d "$1" ]; then printf 'dir\0'
+elif [ -f "$1" ] && [ -r "$1" ]; then
+  case $(dd if="$1" bs=8000 count=1 2>/dev/null | LC_ALL=C tr -dc '\000' | wc -c) in
+    *[1-9]*) printf 'binary\0' ;;
+    *) printf 'other\0' ;;
+  esac
 elif [ -e "$1" ] || { [ -d "${parent:-/}" ] && [ ! -x "${parent:-/}" ]; }; then printf 'other\0'
 else printf 'missing\0'; fi
 "#;

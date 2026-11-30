@@ -254,8 +254,12 @@ const SHOWN_MATCHES: usize = 500;
 /// What a request in flight was for.
 enum Pending {
     List,
-    /// A file read for the space it was opened from.
-    Read(Option<String>),
+    /// A file read for the space it was opened from. `opened` is the path
+    /// of a first read and the tab shown before it.
+    Read {
+        workspace: Option<String>,
+        opened: Option<(String, Option<MainTab>)>,
+    },
     /// A background reread of an open document.
     Poll,
     Save {
@@ -661,6 +665,16 @@ impl HerdrApp {
                     self.cancel_upload(format!("upload failed: {error}"));
                     return;
                 }
+                if let Pending::Read {
+                    opened: Some((path, previous)),
+                    ..
+                } = pending
+                {
+                    self.model.fail_open(&path, previous);
+                    self.model.status = format!("{}: {error}", self.shown_path(&path));
+                    cx.notify();
+                    return;
+                }
                 if let Pending::Save { path, .. } = &pending {
                     if let Some(document) = self.model.document_mut(path) {
                         document.conflict = true;
@@ -683,7 +697,7 @@ impl HerdrApp {
                     self.run_startup(&root, window, cx);
                 }
             }
-            Pending::Read(workspace) => {
+            Pending::Read { workspace, .. } => {
                 if let Some((path, Some(text), revision)) = requests::document(result) {
                     self.model
                         .apply_document(path.clone(), text, revision, workspace);
