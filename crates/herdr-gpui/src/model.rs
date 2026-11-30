@@ -496,14 +496,14 @@ impl Document {
 pub enum MainTab {
     /// The terminals of the focused space's active tab.
     Terminals,
-    /// One open document, with the terminals beside it.
+    /// One open document, over the whole main area.
     Document(String),
     /// Content search results across the space.
     Search,
     /// How a file differs from `HEAD`.
     Diff(String),
     /// A file shown as it reads: a rendered Markdown file or an image, in
-    /// its own tab beside the document that edits it.
+    /// its own tab over the whole main area.
     Preview(String),
 }
 
@@ -600,6 +600,7 @@ pub enum PaletteCommand {
     ReloadConfig,
     Help,
     Integrations,
+    WhatsNew,
     FindInPane,
     /// The match of the last pane search before the one shown.
     FindPrevious,
@@ -639,6 +640,66 @@ pub enum PaletteCommand {
     SwitchMachine(usize),
     /// Show another machine and focus one of its agents.
     FocusAgentOn(usize, String),
+    PreviousTab,
+    NextTab,
+    /// The tab at this place, from 0.
+    SwitchTab(usize),
+    /// The space at this place in the list, from 0.
+    SwitchSpace(usize),
+    PreviousSpace,
+    NextSpace,
+    /// The next pane (`true`) or the one before.
+    CyclePane(bool),
+    LastPane,
+}
+
+impl PaletteCommand {
+    /// Whether the command changes or reads the panes, so the terminals
+    /// must be in view for it.
+    pub fn acts_on_terminals(&self) -> bool {
+        matches!(
+            self,
+            Self::NewTab
+                | Self::SplitRight
+                | Self::SplitDown
+                | Self::ClosePane
+                | Self::NewSpace
+                | Self::CopySelection
+                | Self::RenameTab
+                | Self::RenameSpace
+                | Self::CloseTab
+                | Self::CloseSpace
+                | Self::FocusSpace(_)
+                | Self::FocusAgent(_)
+                | Self::FocusPaneToward(_)
+                | Self::ResizePane(_)
+                | Self::SwapPane(_)
+                | Self::ToggleZoom
+                | Self::RenamePane
+                | Self::EditScrollback
+                | Self::MoveTab(_)
+                | Self::MoveSpace(_)
+                | Self::FindInPane
+                | Self::FindPrevious
+                | Self::JumpToPrompt(_)
+                | Self::SelectCommandOutput
+                | Self::ClearPane
+                | Self::MoveSpaceToTop
+                | Self::Custom(_)
+                | Self::Paste
+                | Self::FileEditor(_)
+                | Self::SwitchMachine(_)
+                | Self::FocusAgentOn(..)
+                | Self::PreviousTab
+                | Self::NextTab
+                | Self::SwitchTab(_)
+                | Self::SwitchSpace(_)
+                | Self::PreviousSpace
+                | Self::NextSpace
+                | Self::CyclePane(_)
+                | Self::LastPane
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -791,6 +852,7 @@ pub fn palette_entries(snapshot: Option<&ClientShellSnapshot>) -> Vec<PaletteEnt
         action("Select the command's output", "", SelectCommandOutput),
         action("Clear the focused pane", "", ClearPane),
         action("Agent integrations", "", Integrations),
+        action("What's new in this release", "", WhatsNew),
         action("Actions and keys", "F1", Help),
         action(
             "Go to an agent, with its request and result",
@@ -1139,9 +1201,78 @@ pub fn undo_changes(
         .collect()
 }
 
+/// The shown space's tabs in their order.
+fn shown_tabs(snapshot: &ClientShellSnapshot) -> Vec<&herdr::protocol::ClientShellTab> {
+    let mut tabs = snapshot
+        .tabs
+        .iter()
+        .filter(|tab| Some(&tab.workspace_id) == snapshot.focused_workspace_id.as_ref())
+        .collect::<Vec<_>>();
+    tabs.sort_by_key(|tab| tab.number);
+    tabs
+}
+
+/// The id `delta` places from `current` in `ids`, wrapping around.
+fn step_from(ids: &[&str], current: Option<&str>, delta: isize) -> Option<String> {
+    if ids.is_empty() {
+        return None;
+    }
+    let at = current
+        .and_then(|current| ids.iter().position(|id| *id == current))
+        .unwrap_or(0) as isize;
+    let next = (at + delta).rem_euclid(ids.len() as isize) as usize;
+    Some(ids[next].to_owned())
+}
+
+pub fn tab_step(snapshot: &ClientShellSnapshot, delta: isize) -> Option<String> {
+    let tabs = shown_tabs(snapshot);
+    let ids = tabs
+        .iter()
+        .map(|tab| tab.tab_id.as_str())
+        .collect::<Vec<_>>();
+    step_from(&ids, snapshot.focused_tab_id.as_deref(), delta)
+}
+
+pub fn tab_at(snapshot: &ClientShellSnapshot, index: usize) -> Option<String> {
+    shown_tabs(snapshot)
+        .get(index)
+        .map(|tab| tab.tab_id.clone())
+}
+
+pub fn space_step(snapshot: &ClientShellSnapshot, delta: isize) -> Option<String> {
+    let ids = snapshot
+        .workspaces
+        .iter()
+        .map(|workspace| workspace.workspace_id.as_str())
+        .collect::<Vec<_>>();
+    step_from(&ids, snapshot.focused_workspace_id.as_deref(), delta)
+}
+
+pub fn space_at(snapshot: &ClientShellSnapshot, index: usize) -> Option<String> {
+    snapshot
+        .workspaces
+        .get(index)
+        .map(|workspace| workspace.workspace_id.clone())
+}
+
+/// The pane `delta` places from the focused one within its tab.
+pub fn pane_step(snapshot: &ClientShellSnapshot, delta: isize) -> Option<String> {
+    let ids = snapshot
+        .panes
+        .iter()
+        .filter(|pane| Some(&pane.tab_id) == snapshot.focused_tab_id.as_ref())
+        .map(|pane| pane.pane_id.as_str())
+        .collect::<Vec<_>>();
+    step_from(&ids, snapshot.focused_pane_id.as_deref(), delta)
+}
+
 /// The window's whole state.
 #[derive(Default)]
 pub struct Model {
+    /// The pane focused before the current one, for going back to it.
+    pub previous_pane: Option<String>,
+    /// The document a `:wq` closes once its save succeeds.
+    close_after_save: Option<String>,
     /// A pane clicked whose focus the server has not reported yet.
     requested_focus: Option<String>,
     pub snapshot: Option<ClientShellSnapshot>,
@@ -1180,6 +1311,22 @@ impl Model {
 
     pub fn main_tab(&self) -> MainTab {
         self.main.clone().unwrap_or(MainTab::Terminals)
+    }
+
+    /// Whether the shown tab takes the whole main area. Why a document and
+    /// a preview do and the rest do not: reading or editing a file wants
+    /// every column, while search results and a diff are read against the
+    /// agent working beside them.
+    pub fn covers_terminals(&self) -> bool {
+        matches!(self.main_tab(), MainTab::Document(_) | MainTab::Preview(_))
+    }
+
+    /// Shows the terminals again when a document covers them, so an action
+    /// on a pane is seen to happen.
+    pub fn reveal_terminals(&mut self) {
+        if self.covers_terminals() {
+            self.main = Some(MainTab::Terminals);
+        }
     }
 
     pub fn document(&self, path: &str) -> Option<&Document> {
@@ -1223,6 +1370,13 @@ impl Model {
             if acknowledged || gone {
                 self.requested_focus = None;
             }
+        }
+        let before = self
+            .snapshot
+            .as_ref()
+            .and_then(|old| old.focused_pane_id.clone());
+        if before.is_some() && before != snapshot.focused_pane_id {
+            self.previous_pane = before;
         }
         let focused = snapshot.focused_workspace_id.clone();
         self.snapshot = Some(snapshot);
@@ -1318,6 +1472,31 @@ impl Model {
         true
     }
 
+    /// `:wq`: close `path` once the save under way succeeds.
+    pub fn close_after_save(&mut self, path: &str) {
+        self.close_after_save = Some(path.to_owned());
+    }
+
+    pub fn save_failed(&mut self, path: &str) {
+        if self.close_after_save.as_deref() == Some(path) {
+            self.close_after_save = None;
+        }
+    }
+
+    /// After `path` saved: closes it when a `:wq` waited for that save and
+    /// nothing was typed since. Returns whether it closed.
+    pub fn saved_closes(&mut self, path: &str) -> bool {
+        if self.close_after_save.as_deref() != Some(path) {
+            return false;
+        }
+        self.close_after_save = None;
+        if self.document(path).is_none_or(Document::dirty) {
+            return false;
+        }
+        self.close_document(path);
+        true
+    }
+
     pub fn close_document(&mut self, path: &str) {
         let Some(index) = self.documents.iter().position(|d| d.path == path) else {
             return;
@@ -1399,6 +1578,24 @@ pub fn key_matches(binding: &herdr::DirectKey, pressed: &gpui::Keystroke) -> boo
     symbol && pressed.key_char.as_deref() == Some(binding.key.as_str())
 }
 
+/// The address a clicked link leaves to this window: the server answers
+/// with it unless a plugin took the link. Why only these schemes: the text
+/// comes from whatever a program printed, and another scheme could start
+/// an arbitrary handler on this desktop. Why not `file`: the desktop's
+/// shell runs what it names (an executable, or one on a remote share), and
+/// the path is the server's anyway, not this desktop's.
+pub fn link_to_open(result: &herdr::api::schema::ResponseResult) -> Option<String> {
+    let herdr::api::schema::ResponseResult::PaneLinkActivated {
+        url: Some(url),
+        handled: false,
+    } = result
+    else {
+        return None;
+    };
+    let scheme = url.split_once(':')?.0.to_ascii_lowercase();
+    matches!(scheme.as_str(), "http" | "https" | "mailto").then(|| url.clone())
+}
+
 /// What a key does in the prefix sequence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PrefixStep {
@@ -1406,39 +1603,100 @@ pub enum PrefixStep {
     Pass,
     /// The prefix: wait for the next key.
     Arm,
-    /// The key after the prefix runs this custom command.
-    Run(String),
+    /// The key after the prefix runs this command.
+    Run(PaletteCommand),
+    /// The key after the prefix names an action this window cannot do.
+    Unsupported(herdr::KeybindAction),
     /// The prefix twice: send the prefix itself to the program.
     Literal,
-    /// A key after the prefix that names nothing.
+    /// A key after the prefix that names nothing, or escape.
     Drop,
 }
 
-/// Where a key falls in the prefix sequence, `armed` after a prefix.
-/// Why the prefix passes through when no custom command sits behind it:
-/// the window's own chords need no prefix, so taking the key would only
-/// cost the program under it.
+/// The window's command for a built-in action, or `None` for one only the
+/// terminal client has (copy mode, resize mode, detach and the like).
+pub fn command_for_action(action: herdr::KeybindAction) -> Option<PaletteCommand> {
+    use crate::requests::Direction::{Down, Left, Right, Up};
+    use herdr::KeybindAction as A;
+    use PaletteCommand as C;
+    Some(match action {
+        A::NewWorkspace => C::NewSpace,
+        A::NewWorktree | A::OpenWorktree | A::RemoveWorktree => C::Worktrees,
+        A::OpenSshWorkspace => C::OpenSsh,
+        A::OpenContainerWorkspace => C::OpenContainer,
+        A::OpenFiles => C::ToggleLayer,
+        A::AskAi => C::Assist,
+        A::RenameWorkspace => C::RenameSpace,
+        A::CloseWorkspace => C::CloseSpace,
+        A::SwitchWorkspace(index) => C::SwitchSpace(index),
+        A::SwitchTab(index) => C::SwitchTab(index),
+        A::WorkspacePicker | A::OpenNavigator => C::GoTo,
+        A::PreviousWorkspace => C::PreviousSpace,
+        A::NextWorkspace => C::NextSpace,
+        A::NewTab => C::NewTab,
+        A::RenameTab => C::RenameTab,
+        A::PreviousTab => C::PreviousTab,
+        A::NextTab => C::NextTab,
+        A::MoveTabPrevious => C::MoveTab(-1),
+        A::MoveTabNext => C::MoveTab(1),
+        A::CloseTab => C::CloseTab,
+        A::RenamePane => C::RenamePane,
+        A::FocusPaneLeft => C::FocusPaneToward(Left),
+        A::FocusPaneDown => C::FocusPaneToward(Down),
+        A::FocusPaneUp => C::FocusPaneToward(Up),
+        A::FocusPaneRight => C::FocusPaneToward(Right),
+        A::SwapPaneLeft => C::SwapPane(Left),
+        A::SwapPaneDown => C::SwapPane(Down),
+        A::SwapPaneUp => C::SwapPane(Up),
+        A::SwapPaneRight => C::SwapPane(Right),
+        A::SplitVertical => C::SplitRight,
+        A::SplitHorizontal => C::SplitDown,
+        A::ClosePane => C::ClosePane,
+        A::EditScrollback => C::EditScrollback,
+        A::ClearPane => C::ClearPane,
+        A::Zoom => C::ToggleZoom,
+        A::ResizePaneLeft => C::ResizePane(Left),
+        A::ResizePaneDown => C::ResizePane(Down),
+        A::ResizePaneUp => C::ResizePane(Up),
+        A::ResizePaneRight => C::ResizePane(Right),
+        A::CyclePaneNext => C::CyclePane(true),
+        A::CyclePanePrevious => C::CyclePane(false),
+        A::LastPane => C::LastPane,
+        A::Help => C::Help,
+        A::Settings => C::Settings,
+        A::ReloadConfig => C::ReloadConfig,
+        A::FocusAgent(_)
+        | A::PreviousAgent
+        | A::NextAgent
+        | A::CopyMode
+        | A::EnterResizeMode
+        | A::ToggleSidebar
+        | A::OpenNotificationTarget
+        | A::Detach => return None,
+    })
+}
+
+fn pressed_key(pressed: &gpui::Keystroke) -> herdr::PressedKey<'_> {
+    herdr::PressedKey {
+        key: &pressed.key,
+        key_char: pressed.key_char.as_deref(),
+        ctrl: pressed.modifiers.control,
+        alt: pressed.modifiers.alt,
+        shift: pressed.modifiers.shift,
+        platform: pressed.modifiers.platform,
+    }
+}
+
+/// Where a key falls in the prefix sequence, `armed` after a prefix. The
+/// order after the prefix follows the terminal client: built-in actions,
+/// then custom commands, then the numbered ones.
 pub fn prefix_step(
     armed: bool,
     snapshot: &ClientShellSnapshot,
     pressed: &gpui::Keystroke,
 ) -> PrefixStep {
-    let behind = snapshot
-        .commands
-        .iter()
-        .filter_map(|command| {
-            let keys = command
-                .binding_labels
-                .iter()
-                .filter_map(|label| herdr::prefix_key(label))
-                .collect::<Vec<_>>();
-            (!keys.is_empty()).then_some((command, keys))
-        })
-        .collect::<Vec<_>>();
-    if behind.is_empty() {
-        return PrefixStep::Pass;
-    }
-    let is_prefix = herdr::prefix_keys(snapshot.server_keybindings_toml.as_deref())
+    let profile = snapshot.server_keybindings_toml.as_deref();
+    let is_prefix = herdr::prefix_keys(profile)
         .iter()
         .any(|key| key_matches(key, pressed));
     if !armed {
@@ -1451,16 +1709,33 @@ pub fn prefix_step(
     if is_prefix {
         return PrefixStep::Literal;
     }
-    behind
-        .iter()
-        .find(|(_, keys)| keys.iter().any(|key| key_matches(key, pressed)))
-        .map(|(command, _)| PrefixStep::Run(command.command_id.clone()))
+    if pressed.key == "escape" {
+        return PrefixStep::Drop;
+    }
+    let key = pressed_key(pressed);
+    let run = |action: herdr::KeybindAction| match command_for_action(action) {
+        Some(command) => PrefixStep::Run(command),
+        None => PrefixStep::Unsupported(action),
+    };
+    if let Some(action) = herdr::prefix_action(profile, &key) {
+        return run(action);
+    }
+    let custom = snapshot.commands.iter().find(|command| {
+        command
+            .binding_labels
+            .iter()
+            .filter_map(|label| herdr::prefix_key(label))
+            .any(|binding| key_matches(&binding, pressed))
+    });
+    if let Some(command) = custom {
+        return PrefixStep::Run(PaletteCommand::Custom(command.command_id.clone()));
+    }
+    herdr::prefix_indexed_action(profile, &key)
+        .map(run)
         .unwrap_or(PrefixStep::Drop)
 }
 
 /// The custom command whose key, pressed without the prefix, this is.
-/// Why prefix keys are left to the palette: this window has no prefix
-/// mode, and inventing one would take a key from every terminal program.
 pub fn custom_command_for(
     snapshot: &ClientShellSnapshot,
     pressed: &gpui::Keystroke,
@@ -1628,6 +1903,112 @@ mod tests {
     }
 
     #[test]
+    fn stepping_through_tabs_spaces_and_panes_wraps_around_and_counts_from_one_place() {
+        let mut snapshot = tests_support::snapshot();
+        snapshot.tabs.push(herdr::protocol::ClientShellTab {
+            tab_id: "tab_a2".into(),
+            number: 2,
+            focused: false,
+            ..snapshot.tabs[0].clone()
+        });
+        snapshot.panes.push(tests_support::pane("pa2", "a"));
+        assert_eq!(tab_step(&snapshot, 1).as_deref(), Some("tab_a2"));
+        assert_eq!(tab_step(&snapshot, -1).as_deref(), Some("tab_a2"), "wraps");
+        assert_eq!(tab_at(&snapshot, 1).as_deref(), Some("tab_a2"));
+        assert_eq!(tab_at(&snapshot, 2), None, "only the shown space's tabs");
+        assert_eq!(space_step(&snapshot, 1).as_deref(), Some("b"));
+        assert_eq!(space_step(&snapshot, -1).as_deref(), Some("b"));
+        assert_eq!(space_at(&snapshot, 0).as_deref(), Some("a"));
+        assert_eq!(pane_step(&snapshot, 1).as_deref(), Some("pa2"));
+        assert_eq!(pane_step(&snapshot, 2).as_deref(), Some("pa"));
+
+        let mut model = Model::default();
+        model.apply_snapshot(snapshot.clone());
+        assert_eq!(model.previous_pane, None);
+        snapshot.focused_pane_id = Some("pa2".into());
+        model.apply_snapshot(snapshot);
+        assert_eq!(model.previous_pane.as_deref(), Some("pa"));
+    }
+
+    #[test]
+    fn write_and_quit_closes_only_after_its_save_succeeds_with_nothing_newer() {
+        let mut model = Model::default();
+        model
+            .documents
+            .push(Document::new("/a".into(), "one".into(), "r1".into()));
+        model.main = Some(MainTab::Document("/a".into()));
+        model.close_after_save("/a");
+        assert!(!model.saved_closes("/b"), "another file's save");
+        model.document_mut("/a").unwrap().text = "two".into();
+        assert!(
+            !model.saved_closes("/a"),
+            "edits newer than the save keep the document open"
+        );
+        model.close_after_save("/a");
+        model
+            .document_mut("/a")
+            .unwrap()
+            .apply_saved("two".into(), "r2".into());
+        assert!(model.saved_closes("/a"));
+        assert!(model.document("/a").is_none());
+        model.close_after_save("/a");
+        model.save_failed("/a");
+        assert!(!model.saved_closes("/a"), "a failed save forgets the close");
+    }
+
+    #[test]
+    fn a_full_page_document_gives_way_when_the_terminals_are_acted_on() {
+        use PaletteCommand as C;
+        assert!(C::NewTab.acts_on_terminals());
+        assert!(C::FocusPaneToward(crate::requests::Direction::Left).acts_on_terminals());
+        assert!(C::Custom("x".into()).acts_on_terminals());
+        assert!(!C::Save.acts_on_terminals());
+        assert!(!C::ToggleLayer.acts_on_terminals());
+        let mut model = Model {
+            main: Some(MainTab::Document("a.rs".into())),
+            ..Model::default()
+        };
+        assert!(model.covers_terminals());
+        model.reveal_terminals();
+        assert_eq!(model.main_tab(), MainTab::Terminals);
+        model.main = Some(MainTab::Search);
+        assert!(
+            !model.covers_terminals(),
+            "results stay beside the terminals"
+        );
+        model.reveal_terminals();
+        assert_eq!(model.main_tab(), MainTab::Search);
+    }
+
+    #[test]
+    fn a_clicked_link_opens_here_only_when_no_plugin_took_it_and_its_scheme_is_safe() {
+        use herdr::api::schema::ResponseResult;
+        let answer = |url: &str, handled| ResponseResult::PaneLinkActivated {
+            url: Some(url.into()),
+            handled,
+        };
+        assert_eq!(
+            link_to_open(&answer("https://example.com/a", false)).as_deref(),
+            Some("https://example.com/a")
+        );
+        assert_eq!(link_to_open(&answer("https://example.com", true)), None);
+        assert_eq!(link_to_open(&answer("javascript:alert(1)", false)), None);
+        assert_eq!(
+            link_to_open(&answer("file://server/share/run.exe", false)),
+            None,
+            "a file link could start a program on this desktop"
+        );
+        assert_eq!(link_to_open(&answer("no scheme", false)), None);
+        assert_eq!(
+            link_to_open(&ResponseResult::PaneLinkActivated {
+                url: None,
+                handled: false
+            }),
+            None
+        );
+    }
+
+    #[test]
     fn a_refused_first_read_shows_the_previous_tab_again() {
         let mut model = Model {
             main: Some(MainTab::Terminals),
@@ -1784,34 +2165,63 @@ mod tests {
     }
 
     #[test]
-    fn the_prefix_waits_for_a_custom_command_key_and_twice_sends_itself() {
+    fn the_prefix_runs_the_next_key_s_built_in_or_custom_action_and_twice_sends_itself() {
+        use PaletteCommand as C;
         let mut with = snapshot();
         with.server_keybindings_toml = Some("[keys]\nprefix = \"ctrl+a\"\n".into());
         let ctrl_a = pressed("a", None, true, false);
-        let plain_g = pressed("g", Some("g"), false, false);
+        let key = |name: &'static str| pressed(name, Some(name), false, false);
+        assert_eq!(prefix_step(false, &with, &ctrl_a), PrefixStep::Arm);
+        assert_eq!(prefix_step(false, &with, &key("c")), PrefixStep::Pass);
         assert_eq!(
-            prefix_step(false, &with, &ctrl_a),
-            PrefixStep::Pass,
-            "without a command behind the prefix, the key stays the program's"
+            prefix_step(true, &with, &key("c")),
+            PrefixStep::Run(C::NewTab)
+        );
+        assert_eq!(
+            prefix_step(true, &with, &key("v")),
+            PrefixStep::Run(C::SplitRight)
+        );
+        assert_eq!(
+            prefix_step(true, &with, &key("h")),
+            PrefixStep::Run(C::FocusPaneToward(crate::requests::Direction::Left))
+        );
+        assert_eq!(
+            prefix_step(true, &with, &key("3")),
+            PrefixStep::Run(C::SwitchTab(2))
+        );
+        assert_eq!(
+            prefix_step(true, &with, &key("q")),
+            PrefixStep::Unsupported(herdr::KeybindAction::Detach),
+            "an action this window has no way to do is said so, not typed"
         );
         with.commands.push(herdr::protocol::ClientShellCommand {
             command_id: "lazygit".into(),
-            binding_label: "prefix+g".into(),
-            binding_labels: vec!["prefix+g".into()],
+            binding_label: "prefix+y".into(),
+            binding_labels: vec!["prefix+y".into()],
             action: herdr::protocol::ClientShellCommandAction::Pane,
             description: None,
         });
-        assert_eq!(prefix_step(false, &with, &ctrl_a), PrefixStep::Arm);
-        assert_eq!(prefix_step(false, &with, &plain_g), PrefixStep::Pass);
         assert_eq!(
-            prefix_step(true, &with, &plain_g),
-            PrefixStep::Run("lazygit".into())
+            prefix_step(true, &with, &key("y")),
+            PrefixStep::Run(C::Custom("lazygit".into()))
         );
         assert_eq!(prefix_step(true, &with, &ctrl_a), PrefixStep::Literal);
+        assert_eq!(prefix_step(true, &with, &key("escape")), PrefixStep::Drop);
+        assert_eq!(prefix_step(true, &with, &key("u")), PrefixStep::Drop);
+    }
+
+    #[test]
+    fn every_built_in_action_maps_to_a_command_or_is_named_unsupported() {
+        use herdr::KeybindAction as A;
         assert_eq!(
-            prefix_step(true, &with, &pressed("x", Some("x"), false, false)),
-            PrefixStep::Drop
+            command_for_action(A::NewWorkspace),
+            Some(PaletteCommand::NewSpace)
         );
+        assert_eq!(
+            command_for_action(A::SwitchWorkspace(0)),
+            Some(PaletteCommand::SwitchSpace(0))
+        );
+        assert_eq!(command_for_action(A::CopyMode), None);
     }
 
     #[test]

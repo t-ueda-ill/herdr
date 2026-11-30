@@ -39,6 +39,7 @@ mod pickers;
 mod render;
 mod replace;
 mod upload;
+mod vim;
 
 actions!(
     herdr,
@@ -299,6 +300,8 @@ enum Pending {
     IntegrationInstalled,
     /// The link regions under the pointer.
     LinkResolve(crate::terminal::LinkProbe),
+    /// A clicked link; one no plugin took opens in the browser here.
+    LinkActivate,
     /// A pane focused by a click; a refusal hands typing back.
     FocusPane(String),
     /// The space's file names, for the palette.
@@ -422,6 +425,8 @@ pub struct HerdrApp {
     file_palette: Option<palette::FileIndex>,
     /// Whether the prefix was pressed and the next key is awaited.
     prefix_armed: bool,
+    /// The title the window's own title bar shows.
+    window_title: String,
     /// The pane a mouse press went to, which gets the rest of the gesture.
     pointer_pane: Option<String>,
     /// The card listing something to act on, if one is open.
@@ -454,6 +459,9 @@ pub struct HerdrApp {
     focus: FocusHandle,
     rail_focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
+    vim: crate::vim::Vim,
+    /// The document the vim state belongs to.
+    vim_path: Option<String>,
 }
 
 impl HerdrApp {
@@ -514,10 +522,17 @@ impl HerdrApp {
                 _ => {}
             },
         ));
+        let settings = crate::settings::path()
+            .map(|path| crate::settings::load_from(&path))
+            .unwrap_or_default();
         let links = machines
             .into_iter()
             .map(|machine| links::Link::new(machine.target, machine.session, machine.label))
             .collect::<Vec<_>>();
+        let window_title = links.first().map_or_else(
+            || "herdr".to_owned(),
+            |link| format!("herdr — {}", link.label),
+        );
         let mut app = Self {
             links,
             active: 0,
@@ -550,21 +565,22 @@ impl HerdrApp {
             card_input: cx.new(|cx| InputState::new(window, cx).placeholder("new branch name")),
             picker_focus: cx.focus_handle(),
             clear_card_input: false,
-            settings: crate::settings::path()
-                .map(|path| crate::settings::load_from(&path))
-                .unwrap_or_default(),
+            closed_notices: overlay::closed_from_seen(&settings.seen_release_notes),
+            settings,
             bell_until: None,
             overlay: None,
-            closed_notices: Vec::new(),
             last_find: None,
             link_probe: None,
             file_palette: None,
             prefix_armed: false,
+            window_title,
             pointer_pane: None,
             startup: None,
             focus: cx.focus_handle(),
             rail_focus: cx.focus_handle(),
             _subscriptions: subscriptions,
+            vim: Default::default(),
+            vim_path: None,
         };
         app.model.layer = startup.layer;
         app.startup = Some(startup);
@@ -582,6 +598,11 @@ impl HerdrApp {
             terminal.focus_handle(cx).focus(window, cx)
         });
         app.start_polling(window, cx);
+        let weak = cx.entity().downgrade();
+        app._subscriptions
+            .push(cx.intercept_keystrokes(move |event, window, cx| {
+                let _ = weak.update(cx, |this, cx| this.vim_keystroke(event, window, cx));
+            }));
         app
     }
 
@@ -679,6 +700,7 @@ impl HerdrApp {
                     if let Some(document) = self.model.document_mut(path) {
                         document.conflict = true;
                     }
+                    self.model.save_failed(path);
                     self.model.status = format!("not saved: {error}");
                 } else {
                     self.model.status = error;
@@ -717,12 +739,16 @@ impl HerdrApp {
                         document.apply_saved(text, revision);
                     }
                     self.model.status = format!("saved {}", self.shown_path(&path));
+                    if self.model.saved_closes(&path) {
+                        self.editors.remove(&path);
+                    }
                     self.request_git_status();
                 }
                 Err(error) => {
                     if let Some(document) = self.model.document_mut(&path) {
                         document.conflict = true;
                     }
+                    self.model.save_failed(&path);
                     self.model.status = format!("not saved: {error}");
                 }
             },
@@ -851,6 +877,11 @@ impl HerdrApp {
             Pending::PaneSearch { pane_id, query } => self.show_match(pane_id, query, result, cx),
             Pending::PromptJump { pane_id } => self.show_prompt(pane_id, result, cx),
             Pending::LinkResolve(probe) => self.show_link(probe, result, cx),
+            Pending::LinkActivate => {
+                if let Some(url) = crate::model::link_to_open(&result) {
+                    cx.open_url(&url);
+                }
+            }
             Pending::FocusPane(_) => {}
             Pending::FileIndex => self.on_file_index(result, cx),
             Pending::CommandOutput { pane_id } => self.show_command_output(pane_id, result, cx),

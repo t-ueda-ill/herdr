@@ -24,6 +24,7 @@ mod selection;
 mod settings;
 mod terminal;
 mod upload;
+mod vim;
 
 use gpui::{px, size, AppContext as _, Bounds, WindowBounds, WindowOptions};
 
@@ -174,49 +175,54 @@ fn main() {
         }
     };
     let title = format!("herdr — {}", machines[0].label);
-    gpui_platform::application().run(move |cx| {
-        gpui_component::init(cx);
-        gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
-        app::bind_keys(cx);
-        let mut font = gpui::font(options.font_family.clone());
-        font.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![
-            "Noto Sans CJK JP".into(),
-            "IPAGothic".into(),
-            "Yu Gothic UI".into(),
-            "MS Gothic".into(),
-        ]));
-        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-        let title = title.clone();
-        let font_size = px(options.font_size);
-        let startup = options.startup.clone();
-        let opened = cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(title.into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-            move |window, cx| {
-                let app = cx.new(|cx| {
-                    app::HerdrApp::new(
-                        std::mem::take(&mut machines),
-                        font,
-                        font_size,
-                        startup,
-                        window,
-                        cx,
-                    )
-                });
-                cx.new(|cx| gpui_component::Root::new(app, window, cx))
-            },
-        );
-        if let Err(error) = opened {
-            eprintln!("could not open the window: {error}");
-            cx.quit();
-        }
-    });
+    gpui_platform::application()
+        .with_assets(gpui_kit_assets::AllAssets)
+        .run(move |cx| {
+            gpui_component::init(cx);
+            gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
+            app::bind_keys(cx);
+            let mut font = gpui::font(options.font_family.clone());
+            font.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![
+                "Noto Sans CJK JP".into(),
+                "IPAGothic".into(),
+                "Yu Gothic UI".into(),
+                "MS Gothic".into(),
+            ]));
+            let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+            let title = title.clone();
+            let font_size = px(options.font_size);
+            let startup = options.startup.clone();
+            let opened = cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(gpui::TitlebarOptions {
+                        title: Some(title.into()),
+                        ..gpui_component::TitleBar::title_bar_options()
+                    }),
+                    // Why client decorations: the desktop's frame would sit
+                    // above the window's own bar in its own colours.
+                    window_decorations: Some(gpui::WindowDecorations::Client),
+                    ..gpui_component::TitleBar::window_options()
+                },
+                move |window, cx| {
+                    let app = cx.new(|cx| {
+                        app::HerdrApp::new(
+                            std::mem::take(&mut machines),
+                            font,
+                            font_size,
+                            startup,
+                            window,
+                            cx,
+                        )
+                    });
+                    cx.new(|cx| gpui_component::Root::new(app, window, cx))
+                },
+            );
+            if let Err(error) = opened {
+                eprintln!("could not open the window: {error}");
+                cx.quit();
+            }
+        });
 }
 
 #[cfg(test)]

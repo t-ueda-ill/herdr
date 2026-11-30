@@ -35,6 +35,11 @@ pub struct Settings {
     pub desktop_notifications: bool,
     /// Whether the first-run card has been closed.
     pub onboarded: bool,
+    /// Release versions whose notes were closed, so they open by themselves
+    /// only after the next update.
+    pub seen_release_notes: Vec<String>,
+    /// Whether documents edit with vim's keys.
+    pub vim_mode: bool,
 }
 
 impl Default for Settings {
@@ -46,6 +51,8 @@ impl Default for Settings {
             attention: true,
             desktop_notifications: true,
             onboarded: false,
+            seen_release_notes: Vec::new(),
+            vim_mode: true,
         }
     }
 }
@@ -106,6 +113,8 @@ mod tests {
             attention: false,
             desktop_notifications: false,
             onboarded: true,
+            seen_release_notes: vec!["1.0".into()],
+            vim_mode: false,
         };
         save_to(&file, &changed).unwrap();
         assert_eq!(load_from(&file), changed);
@@ -113,6 +122,7 @@ mod tests {
         let partial = load_from(&file);
         assert_eq!(partial.theme, Theme::Light);
         assert!(partial.bell_tint, "a missing field takes its default");
+        assert!(partial.vim_mode, "the editor starts in vim mode");
         std::fs::write(&file, "not json").unwrap();
         assert_eq!(load_from(&file), Settings::default());
         std::fs::remove_dir_all(dir).unwrap();

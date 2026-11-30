@@ -9,9 +9,12 @@ layers:
   names that space, drawn like its row in the space list; click it to pick
   another space. The `Spaces` switch counts blocked agents in other spaces.
 
-Files open as documents in the main area, beside the terminals of the space,
-so an agent's edit can be read next to the agent. Documents are edited in
-place and saved with `Ctrl+S`; the server refuses a save when the file
+Files open as documents over the whole main area; an action on the
+terminals (a pane, tab or space command, or a click on a space or agent)
+shows them again. Documents are edited in place with vim's keys (normal,
+insert, visual and visual line modes; the mode shows in the status line),
+or with the usual editor keys when `Settings` sets `Editor keys` to
+`Standard`, and saved with `Ctrl+S` or `:w`; the server refuses a save when the file
 changed on disk since it was read, so an agent's edit is never overwritten.
 Content search (`Ctrl+Shift+F`) lists matches in the main area; type a
 replacement above them and `Preview` shows each changed line before `Apply`
@@ -23,7 +26,7 @@ there ask whether to keep both or replace. Changed
 files are coloured in the tree from `git status`, and a folder that holds a
 change is marked even while closed; `diff` (or `Ctrl+Shift+D`) shows a
 document's changes against `HEAD`. Images, and Markdown through `preview`
-in a document's header, open in their own preview tab beside the document;
+in a document's header, open in their own preview tab, also over the whole main area;
 the Markdown preview follows unsaved edits. Images are read with
 `file.read_bytes`, or through the space's pane with `pane.download.*` on
 servers without it and in ssh and container spaces. Open documents,
@@ -89,12 +92,17 @@ that supports endpoint generation 1. `--herdr <program>` (or
 others work anywhere outside a text field, so typing in the search or a
 document never triggers them.
 
-`Editor` in the files toolbar opens the selected file in `$EDITOR` over the
+The files toolbar is a row of icons, each named when pointed at: refresh,
+open in the terminal's editor, new file, new folder, rename and move to the
+trash; the ones that need a selected file are dimmed without one. The
+terminal's editor button opens the selected file in `$EDITOR` over the
 space's terminal, on the host or in its ssh host or container, and
 `↗ editor` beside a match opens it at that line.
 
 Double-clicking a word in a terminal selects it. Holding `Ctrl` over a link
-underlines all of it, and `Ctrl`-clicking opens it. The palette also swaps
+underlines all of it, and `Ctrl`-clicking opens it in this desktop's
+browser unless a server plugin took it (only `http`, `https` and `mailto`
+links). The palette also swaps
 panes, moves tabs and spaces, renames a pane, opens a pane's scrollback in
 the editor, sets who gets right clicks, finds text in a pane (`Find text in
 the focused pane`, then `Find the previous match`), jumps to the previous or
@@ -105,10 +113,18 @@ file by name` turns the palette into a list of the space's files from Git's
 index: type parts of a path and pick one to open it. Custom commands of the
 server's configuration run from the palette and, while a terminal has
 focus, from their keys: a key without the prefix at once, and one behind it
-after the server's prefix key (`prefix` shows in the status line while the
-next key is awaited; the prefix twice sends it to the program). Without a
-custom command behind the prefix, the prefix key stays the program's. The
-server's announcements and release notes show as a card until closed.
+after the server's prefix key. The prefix also runs herdr's own actions as
+the server's key profile binds them (`prefix c` new tab, `v` and `-` split,
+`h j k l` focus, `1`–`9` tabs, and so on), in the TUI's order: built-in
+actions, then custom commands, then the numbered ones. `prefix` shows in the
+status line while the next key is awaited; the prefix twice sends it to the
+program, and escape or an unbound key drops it. Actions only the TUI has
+(copy mode, resize mode, detach, the sidebar, agent stepping and the
+notification target) say so in the status line. The server's announcements
+show as a card until closed; release notes show once per released version
+(the closed versions are kept in this window's settings), not for an update
+that is downloaded but not yet running, and `What's new in this release` in
+the palette opens them again.
 Notifications show in the top right corner for a while; clicking one about
 a pane shows it. While the window is behind others they also go to the
 desktop's notifications (`notify-send` on Linux, a toast on Windows, which
@@ -146,8 +162,10 @@ While the server shows the agent view, the Spaces layer lists its agents in
 the view's order under the view's name instead of grouping them by space.
 
 Typing in the terminal goes through the window's input method handler, so
-an IME's composition is drawn at the cursor and its committed text is sent
-to the pane; this has not yet been tried with a real IME.
+an IME's composition is drawn at the cursor in the terminal's font, a wide
+character over two cells, the candidates under the part being converted,
+and its committed text is sent to the pane; this has not yet been tried
+with a real IME.
 
 Files of an ssh or container space are listed, read and saved through that
 pane (`pane.file.write`, which also refuses a file changed since it was
@@ -189,7 +207,18 @@ GPUI's shaders compiled by the Windows SDK's `fxc.exe` into
 build script does only on a Windows host; from WSL, `fxc.exe` runs through
 interop.
 
+The window draws its own title bar in its colours, with the desktop's
+window buttons, instead of the desktop's frame.
+
 ## Not yet
+
+- Vim keys cover motions (`h j k l w b e W B E 0 ^ $ gg G { } % f F t T ; ,
+  n N * #`), operators (`d c y > <` with motions, text objects `iw aw i" a"
+  i( a( i[ i{ i<` and the like, and doubled for lines), `x X s S D C Y p P r
+  ~ J gJ u Ctrl+R o O i a I A`, visual and visual line with `o d c y p ~ u U
+  > < J`, counts, `/ ?` searches and `:w :q :wq :x :<line>`. Not yet: `.`,
+  registers by name, marks, macros, visual block, `Ctrl+O` and ex ranges.
+  The register is the window's own, not the clipboard.
 
 - The Windows build has been cross-built from WSL and run on Windows against
   the WSL server, and files dropped from Explorer upload there; typing

@@ -340,6 +340,7 @@ impl HerdrApp {
                                     .child(detail)
                             }))
                             .on_click(cx.listener(move |this, _, _, cx| {
+                                this.model.reveal_terminals();
                                 if this.switch_machine(machine, cx) {
                                     this.request(
                                         requests::focus_workspace(&workspace_id),
@@ -379,6 +380,7 @@ impl HerdrApp {
                                 .child(format!("· {tab}"))
                         }))
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            this.model.reveal_terminals();
                             if this.switch_machine(machine, cx) {
                                 this.request(requests::focus_pane(&pane_id), Pending::Ignore);
                             }
@@ -666,6 +668,26 @@ impl HerdrApp {
         )
     }
 
+    /// The window's top edge drawn in the window's own colours instead of
+    /// the desktop's frame. Why the rail's colour: the bar then reads as
+    /// one piece with the sidebar under it.
+    fn render_title_bar(&self) -> impl IntoElement {
+        gpui_component::TitleBar::new()
+            .bg(rgb(color::rail()))
+            .border_color(rgb(color::border()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(rgb(color::muted()))
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .overflow_hidden()
+                    .child(self.window_title.clone()),
+            )
+    }
+
     pub(super) fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let connected = self.link().connection.is_some();
         div()
@@ -722,6 +744,10 @@ impl HerdrApp {
             .when(self.prefix_armed, |this| {
                 this.child(div().text_color(rgb(color::accent())).child("prefix"))
             })
+            .children(
+                self.vim_status()
+                    .map(|mode| div().text_color(rgb(color::accent())).child(mode)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -757,9 +783,20 @@ impl Render for HerdrApp {
             self.card_input
                 .update(cx, |input, cx| input.set_value("", window, cx));
         }
-        if orphaned {
-            let terminal = self.terminal.read(cx).focus_handle(cx);
-            window.focus(&terminal, cx);
+        // Why the hidden terminal counts as orphaned under a full-page
+        // document: keys sent to it would type into a pane out of sight.
+        let covered = self.model.covers_terminals();
+        let terminal_focus = self.terminal.read(cx).focus_handle(cx);
+        if orphaned || (covered && terminal_focus.is_focused(window)) {
+            let editor = match self.model.main_tab() {
+                MainTab::Document(path) => self.editors.get(&path).cloned(),
+                _ => None,
+            };
+            match (covered, editor) {
+                (true, Some(editor)) => editor.update(cx, |editor, cx| editor.focus(window, cx)),
+                (true, None) => window.focus(&self.focus, cx),
+                (false, _) => window.focus(&terminal_focus, cx),
+            }
         }
         let rail_body = match self.model.layer {
             Layer::Spaces => self.render_spaces(cx),
@@ -772,8 +809,8 @@ impl Render for HerdrApp {
             MainTab::Diff(path) => Some(self.render_diff(&path, cx)),
             MainTab::Preview(path) => Some(self.render_preview(&path, cx)),
         };
-        // Why the terminals stay on screen beside a document: the agent that
-        // edits the file is the one the reader is checking it against.
+        // Why the terminals stay on screen beside search results and a
+        // diff: those are checked against the agent that made the changes.
         let bell = self.settings.bell_tint
             && self
                 .bell_until
@@ -789,6 +826,7 @@ impl Render for HerdrApp {
             });
         let main = match side {
             None => terminal.into_any_element(),
+            Some(side) if covered => side,
             Some(side) => h_resizable("document-split")
                 .child(
                     resizable_panel()
@@ -857,6 +895,7 @@ impl Render for HerdrApp {
             .flex_col()
             .bg(rgb(color::bg()))
             .text_color(rgb(color::text()))
+            .child(self.render_title_bar())
             .child(
                 div().flex_1().min_h_0().child(
                     h_resizable("window-split")

@@ -157,9 +157,14 @@ impl HerdrApp {
                 cx.stop_propagation();
                 return;
             }
-            PrefixStep::Run(command_id) => {
+            PrefixStep::Unsupported(action) => {
                 cx.stop_propagation();
-                self.invoke_custom(&command_id, cx);
+                self.model.status = format!("{action:?} is not available in this window");
+                return;
+            }
+            PrefixStep::Run(command) => {
+                cx.stop_propagation();
+                self.run_command(command, window, cx);
                 return;
             }
         }
@@ -547,7 +552,7 @@ impl HerdrApp {
 
     pub(super) fn open_link(&mut self, pane_id: &str, col: u16, row: u16) {
         if let Some(method) = requests::activate_link(pane_id, col, row) {
-            self.request(method, Pending::Ignore);
+            self.request(method, Pending::LinkActivate);
         }
     }
 }

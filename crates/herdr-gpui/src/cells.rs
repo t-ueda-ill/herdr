@@ -119,27 +119,38 @@ pub fn row_runs(frame: &FrameData, row: u16, palette: &Palette) -> Vec<Run> {
         return Vec::new();
     };
     let mut runs: Vec<Run> = Vec::new();
+    // Why a cell after a wide character is its other half even without the
+    // skip mark: a blank there would draw the character three cells wide.
+    let mut wide_before = false;
     for (column, cell) in cells.iter().enumerate() {
-        if cell.skip {
+        if cell.skip || (wide_before && cell.symbol.is_empty()) {
+            wide_before = false;
             if let Some(last) = runs.last_mut() {
                 last.width += 1;
             }
             continue;
         }
+        wide_before = unicode_width::UnicodeWidthStr::width(cell.symbol.as_str()) > 1;
         let (foreground, background, modifier) = style_of(cell, palette);
         let symbol = if cell.symbol.is_empty() {
             " "
         } else {
             cell.symbol.as_str()
         };
-        let same = runs.last().is_some_and(|last| {
-            last.foreground == foreground
-                && last.background == background
-                && last.bold == (modifier & BOLD != 0)
-                && last.italic == (modifier & ITALIC != 0)
-                && last.underline == (modifier & UNDERLINED != 0)
-                && last.strikethrough == (modifier & CROSSED_OUT != 0)
-        });
+        // Why text outside ASCII stands alone: the window's fonts give it
+        // advances that need not match the cells, and a shaped run would
+        // push everything after it off the grid.
+        let alone = |text: &str| !text.is_ascii();
+        let same = !alone(symbol)
+            && runs.last().is_some_and(|last| {
+                !alone(&last.text)
+                    && last.foreground == foreground
+                    && last.background == background
+                    && last.bold == (modifier & BOLD != 0)
+                    && last.italic == (modifier & ITALIC != 0)
+                    && last.underline == (modifier & UNDERLINED != 0)
+                    && last.strikethrough == (modifier & CROSSED_OUT != 0)
+            });
         if same {
             let last = runs.last_mut().expect("checked above");
             last.text.push_str(symbol);
@@ -222,23 +233,36 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_character_spans_its_skipped_cell() {
-        let mut wide = cell("日", 0, 0, 0);
-        wide.skip = false;
+    fn a_wide_character_stands_alone_at_its_column_over_two_cells() {
         let mut tail = cell("", 0, 0, 0);
         tail.skip = true;
         let frame = FrameData {
-            cells: vec![wide, tail, cell("x", 0, 0, 0)],
-            width: 3,
+            cells: vec![
+                cell("a", 0, 0, 0),
+                cell("日", 0, 0, 0),
+                tail,
+                cell("本", 0, 0, 0),
+                // A spacer without the skip mark still adds no blank.
+                cell("", 0, 0, 0),
+                cell("x", 0, 0, 0),
+                cell("y", 0, 0, 0),
+            ],
+            width: 7,
             height: 1,
             cursor: None,
             hyperlinks: Vec::new(),
             graphics: Vec::new(),
         };
         let runs = row_runs(&frame, 0, &Palette::default());
-        assert_eq!(runs.len(), 1);
-        assert_eq!(runs[0].text, "日x");
-        assert_eq!(runs[0].width, 3);
+        let placed = runs
+            .iter()
+            .map(|run| (run.column, run.width, run.text.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            placed,
+            vec![(0, 1, "a"), (1, 2, "日"), (3, 2, "本"), (5, 2, "xy")],
+            "each wide character is drawn at its own cell, so a font's wider glyphs cannot push the rest along"
+        );
     }
 
     #[test]

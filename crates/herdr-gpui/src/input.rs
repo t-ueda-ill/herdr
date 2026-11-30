@@ -115,6 +115,37 @@ pub fn key_event(press: KeyPress<'_>) -> Option<ClientPaneInputEvent> {
     })
 }
 
+/// Each character of text being composed with the cell it starts at and
+/// how many cells it takes, the way the terminal will lay it out once
+/// committed. Why per character: a wide character takes two cells, and the
+/// window's own text layout would not line up with the grid.
+pub fn preedit_cells(text: &str) -> Vec<(String, u16, u16)> {
+    let mut column = 0u16;
+    text.chars()
+        .map(|character| {
+            let width = unicode_width::UnicodeWidthChar::width(character).unwrap_or(0) as u16;
+            let cell = (character.to_string(), column, width);
+            column = column.saturating_add(width);
+            cell
+        })
+        .collect()
+}
+
+/// The cells the composed text covers before a UTF-16 offset into it.
+pub fn preedit_columns(text: &str, offset_utf16: usize) -> u16 {
+    let mut units = 0;
+    let mut columns = 0u16;
+    for character in text.chars() {
+        if units >= offset_utf16 {
+            break;
+        }
+        units += character.len_utf16();
+        columns = columns
+            .saturating_add(unicode_width::UnicodeWidthChar::width(character).unwrap_or(0) as u16);
+    }
+    columns
+}
+
 /// Committed IME text goes to the pane as typed text.
 pub fn text_event(text: &str) -> Option<ClientPaneInputEvent> {
     (!text.is_empty()).then(|| ClientPaneInputEvent::TextCommit(text.to_owned()))
@@ -161,6 +192,26 @@ mod tests {
             }) => (code, modifiers, generated_text),
             other => panic!("not a key: {other:?}"),
         }
+    }
+
+    #[test]
+    fn composing_text_takes_two_cells_for_each_wide_character() {
+        assert_eq!(
+            preedit_cells("あaZ"),
+            vec![
+                ("あ".to_owned(), 0, 2),
+                ("a".to_owned(), 2, 1),
+                ("Z".to_owned(), 3, 1)
+            ]
+        );
+        assert_eq!(preedit_columns("あああZ", 0), 0);
+        assert_eq!(
+            preedit_columns("あああZ", 2),
+            4,
+            "offsets count UTF-16 units"
+        );
+        assert_eq!(preedit_columns("あああZ", 4), 7);
+        assert_eq!(preedit_columns("あ", 9), 2, "past the end stops at the end");
     }
 
     #[test]

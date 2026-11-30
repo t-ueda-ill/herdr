@@ -1,6 +1,7 @@
 //! The files layer, open documents and their changes.
 
 use super::*;
+use gpui_kit_assets::IconName;
 
 impl HerdrApp {
     /// Opens `path` in `$EDITOR` in the space's pane, at `line` when given,
@@ -39,7 +40,22 @@ impl HerdrApp {
         let text = document.text.clone();
         if let Some(editor) = self.editors.get(path) {
             if editor.read(cx).value().as_ref() != text {
-                editor.update(cx, |editor, cx| editor.set_value(text, window, cx));
+                editor.update(cx, |editor, cx| {
+                    // Why the caret is kept: the disk moved under an unedited
+                    // document, and normal mode needs the caret on the text.
+                    let at = editor.cursor();
+                    editor.set_value(text, window, cx);
+                    let clamped = crate::vim::normal_clamp(editor.value().as_ref(), at);
+                    editor.set_selected_range(clamped..clamped, cx);
+                });
+                // Why back to normal mode: a selection or a half-typed
+                // command was made against the text the disk replaced.
+                if self.vim_path.as_deref() == Some(path) {
+                    self.vim.reset();
+                    // Why at once: read-only follows mode changes made by
+                    // keys, and an input method could type in meanwhile.
+                    self.sync_vim_readonly(cx);
+                }
             }
             return;
         }
@@ -52,6 +68,10 @@ impl HerdrApp {
                 .soft_wrap(false);
             state.set_value(text, window, cx);
             state
+        });
+        // Why read-only from the start: vim's normal mode takes the keys.
+        editor.update(cx, |state, cx| {
+            state.set_readonly(self.settings.vim_mode, cx)
         });
         let watched = path.to_owned();
         let subscription = cx.subscribe_in(
@@ -482,24 +502,53 @@ impl HerdrApp {
                 .hover(|this| this.bg(rgb(color::hover())).text_color(rgb(color::text())))
                 .child(label)
         };
+        let has_selection = self.model.files.selected.is_some();
+        // Why icons with the name only on hover: six words wrapped onto two
+        // rows above the tree, and the shapes are the usual ones for these.
+        let icon_button = |id: &'static str, icon: IconName, name: &'static str, enabled: bool| {
+            div()
+                .id(id)
+                .p_1()
+                .rounded_md()
+                .text_sm()
+                .text_color(rgb(if enabled {
+                    color::muted()
+                } else {
+                    color::border()
+                }))
+                .when(enabled, |this| {
+                    this.cursor_pointer()
+                        .hover(|this| this.bg(rgb(color::hover())).text_color(rgb(color::text())))
+                })
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(name).build(window, cx)
+                })
+                .child(gpui_component::Icon::new(icon))
+        };
         let host_only = !space.as_ref().is_some_and(|space| space.off_host);
         let toolbar = div()
             .flex()
             .flex_row()
-            .flex_wrap()
-            .gap_1()
+            .items_center()
+            .gap_0p5()
             .px_2()
             .child(
-                toolbar_button("files-refresh", "Refresh").on_click(cx.listener(
-                    |this, _, _, cx| {
+                icon_button("files-refresh", IconName::RefreshCw, "Refresh", true).on_click(
+                    cx.listener(|this, _, _, cx| {
                         this.not_git = None;
                         this.refresh_files();
                         cx.notify();
-                    },
-                )),
+                    }),
+                ),
             )
             .child(
-                toolbar_button("files-editor", "Editor").on_click(cx.listener(|this, _, _, cx| {
+                icon_button(
+                    "files-editor",
+                    IconName::SquareTerminal,
+                    "Open in the terminal's editor",
+                    has_selection,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
                     let file = this.model.files.selected.clone().filter(|path| {
                         this.model
                             .files
@@ -518,34 +567,38 @@ impl HerdrApp {
             )
             .when(host_only, |this| {
                 this.child(
-                    toolbar_button("files-new-file", "New file").on_click(cx.listener(
-                        |this, _, window, cx| {
+                    icon_button("files-new-file", IconName::FilePlus, "New file", true).on_click(
+                        cx.listener(|this, _, window, cx| {
                             if let Some(directory) = this.target_directory() {
                                 this.start_prompt(Prompt::NewFile(directory), window, cx);
                             }
-                        },
-                    )),
+                        }),
+                    ),
                 )
                 .child(
-                    toolbar_button("files-new-folder", "New folder").on_click(cx.listener(
-                        |this, _, window, cx| {
+                    icon_button("files-new-folder", IconName::FolderPlus, "New folder", true)
+                        .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(directory) = this.target_directory() {
                                 this.start_prompt(Prompt::NewFolder(directory), window, cx);
                             }
-                        },
-                    )),
+                        })),
                 )
                 .child(
-                    toolbar_button("files-rename", "Rename").on_click(cx.listener(
-                        |this, _, window, cx| {
+                    icon_button("files-rename", IconName::Pencil, "Rename", has_selection)
+                        .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(path) = this.model.files.selected.clone() {
                                 this.start_prompt(Prompt::Rename(path), window, cx);
                             }
-                        },
-                    )),
+                        })),
                 )
-                .child(toolbar_button("files-trash", "Trash").on_click(cx.listener(
-                    |this, _, _, cx| {
+                .child(
+                    icon_button(
+                        "files-trash",
+                        IconName::Trash,
+                        "Move to trash",
+                        has_selection,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(path) = this.model.files.selected.take() {
                             this.request(
                                 requests::operate(FileOperation::Trash, vec![path], None),
@@ -553,8 +606,8 @@ impl HerdrApp {
                             );
                             cx.notify();
                         }
-                    },
-                )))
+                    })),
+                )
             });
         let prompt = self.prompt.as_ref().and_then(|prompt| {
             let label = match prompt {
