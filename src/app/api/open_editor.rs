@@ -100,6 +100,25 @@ impl App {
                 return true;
             }
         };
+        // Why pinned now: a request naming no pane means the one focused
+        // when it was sent; resolved after the probe, it would be whichever
+        // pane took focus meanwhile.
+        let mut params = params;
+        let target = self
+            .directory_target(params.workspace_id.as_deref(), params.pane_id.as_deref())
+            .and_then(|target| match target {
+                (Some(ws_idx), Some(pane)) => self
+                    .public_pane_id(ws_idx, pane)
+                    .ok_or_else(|| ("pane_not_found", "no focused pane".to_owned())),
+                _ => Err(("pane_not_found", "no focused pane".to_owned())),
+            });
+        match target {
+            Ok(pane_id) => params.pane_id = Some(pane_id),
+            Err((code, message)) => {
+                let _ = respond_to.send(encode_error(id, code, message));
+                return true;
+            }
+        }
         let Some(permit) = self.try_acquire_directory_slot(&id, &respond_to) else {
             return true;
         };

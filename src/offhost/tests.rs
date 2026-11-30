@@ -1336,6 +1336,27 @@ fn probe_openable_refuses_a_binary_file_only_for_the_pager() {
 }
 
 #[test]
+fn the_editor_probe_reads_no_content() {
+    use crate::api::schema::OpenFileMode;
+    let dir = TempDir::new("probe-editor-reads");
+    let file = dir.file("a.txt", b"text\n");
+    let tools = TempDir::new("probe-editor-dd");
+    let marker = tools.path().join("dd-ran");
+    let dd = tools.file(
+        "dd",
+        format!("#!/bin/sh\n: > '{}'\n", marker.display()).as_bytes(),
+    );
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&dd, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut shell = LocalShell::sh();
+    shell.tool_dir = Some(tools.path().to_owned());
+
+    assert!(ops::probe_openable(&shell, file.to_str().unwrap(), OpenFileMode::Editor).is_ok());
+
+    assert!(!marker.exists());
+}
+
+#[test]
 fn the_probe_reads_as_many_bytes_as_the_host_check() {
     let block = format!("bs={}", crate::files::BINARY_SNIFF_BYTES);
     assert!(ops::PROBE_OPEN_SCRIPT.contains(&block));

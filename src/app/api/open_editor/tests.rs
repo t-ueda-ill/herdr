@@ -349,6 +349,40 @@ async fn the_pager_check_answers_for_a_fifo_instead_of_waiting_for_a_writer() {
 }
 
 #[tokio::test]
+async fn a_pager_request_naming_no_pane_keeps_the_pane_focused_when_it_was_sent() {
+    let (mut app, _, _, other_id) = app_with_two_panes();
+    let (dir, file) = file_in_temp_dir("open-pinned");
+    let (respond_to, response_rx) = std::sync::mpsc::channel();
+    let request = crate::api::schema::Request {
+        id: "open".into(),
+        method: crate::api::schema::Method::PaneOpenFile(open_params(
+            &file,
+            None,
+            crate::api::schema::OpenFileMode::Pager,
+        )),
+    };
+    assert!(app.handle_deferred_host_pager_request(request, respond_to));
+    let event = tokio::time::timeout(std::time::Duration::from_secs(10), app.event_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, other) = app.parse_pane_id(&other_id).unwrap();
+    app.state.workspaces[0].tabs[0].layout.focus_pane(other);
+    let AppEvent::HostPagerProbed(result) = event else {
+        panic!("unexpected event");
+    };
+
+    assert!(!app.handle_host_pager_probed_with(*result, recording_opener));
+
+    assert_eq!(
+        error_code(&response_rx.try_recv().unwrap()),
+        "stale_pane_target"
+    );
+    assert!(app.overlay_panes.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
 async fn the_pager_rechecks_focus_after_the_probe() {
     let (mut app, _, _, other_id) = app_with_two_panes();
     let (dir, file) = file_in_temp_dir("open-refocus");

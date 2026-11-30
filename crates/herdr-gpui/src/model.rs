@@ -1242,16 +1242,19 @@ impl Model {
 
     /// The first read of `path` was refused, a binary file for one: shows
     /// `previous` again instead of a tab that would wait forever. A document
-    /// already open keeps its tab. A previous document that never loaded,
-    /// refused itself meanwhile, gives way to the terminals.
+    /// already open keeps its tab. A previous tab closed meanwhile, or a
+    /// document that never loaded, gives way to the terminals: `close_*`
+    /// cannot close a tab no list holds.
     pub fn fail_open(&mut self, path: &str, previous: Option<MainTab>) {
         if self.document(path).is_some() || self.main != Some(MainTab::Document(path.to_owned())) {
             return;
         }
-        self.main = match previous {
-            Some(MainTab::Document(earlier)) if self.document(&earlier).is_none() => None,
-            previous => previous,
-        };
+        self.main = previous.filter(|tab| match tab {
+            MainTab::Document(earlier) => self.document(earlier).is_some(),
+            MainTab::Preview(earlier) => self.previews.contains(earlier),
+            MainTab::Diff(earlier) => self.diffs.contains_key(earlier),
+            MainTab::Terminals | MainTab::Search => true,
+        });
     }
 
     /// The documents to read again for changes made on disk: the unedited
@@ -1652,6 +1655,19 @@ mod tests {
 
         model.fail_open("/repo/a.bin", before_a);
         model.fail_open("/repo/b.bin", before_b);
+
+        assert_eq!(model.main_tab(), MainTab::Terminals);
+    }
+
+    #[test]
+    fn a_preview_closed_while_the_read_ran_is_not_restored() {
+        let mut model = Model::default();
+        model.open_preview("/repo/README.md");
+        let previous = model.main.clone();
+        model.open_document("/repo/app.bin");
+        model.previews.clear();
+
+        model.fail_open("/repo/app.bin", previous);
 
         assert_eq!(model.main_tab(), MainTab::Terminals);
     }

@@ -280,7 +280,16 @@ pub(crate) fn probe_openable(
     mode: crate::api::schema::OpenFileMode,
 ) -> Result<(), Failure> {
     let output = runner
-        .run(PROBE_OPEN_SCRIPT, &[path])
+        .run(
+            PROBE_OPEN_SCRIPT,
+            &[
+                path,
+                match mode {
+                    crate::api::schema::OpenFileMode::Pager => "pager",
+                    crate::api::schema::OpenFileMode::Editor => "editor",
+                },
+            ],
+        )
         .map_err(|err| err.failure())?;
     let output =
         super::parse::after_marker(&output).map_err(|failure| script_failure(failure, path))?;
@@ -296,8 +305,10 @@ pub(crate) fn probe_openable(
     Ok(())
 }
 
-/// `binary` when the first [`crate::files::BINARY_SNIFF_BYTES`] hold a NUL,
-/// as [`crate::files::looks_binary`] judges a host file.
+/// `$2` is the mode. For the pager, `binary` when the first
+/// [`crate::files::BINARY_SNIFF_BYTES`] hold a NUL, as
+/// [`crate::files::looks_binary`] judges a host file; the editor reads no
+/// content, so a slow filesystem does not run its probe out of time.
 /// Why `dd` and `tr -dc`: `head -c` is not POSIX, and counting the kept NULs
 /// needs no arithmetic on `wc`'s padded output. Why `LC_ALL=C`: BSD `tr`
 /// stops at the first byte invalid in a UTF-8 locale, before any NUL.
@@ -305,7 +316,7 @@ pub(super) const PROBE_OPEN_SCRIPT: &str = r#"
 printf 'HERDR-OFFHOST-1\0'
 parent=${1%/*}
 if [ -d "$1" ]; then printf 'dir\0'
-elif [ -f "$1" ] && [ -r "$1" ]; then
+elif [ "$2" = pager ] && [ -f "$1" ] && [ -r "$1" ]; then
   case $(dd if="$1" bs=8000 count=1 2>/dev/null | LC_ALL=C tr -dc '\000' | wc -c) in
     *[1-9]*) printf 'binary\0' ;;
     *) printf 'other\0' ;;
