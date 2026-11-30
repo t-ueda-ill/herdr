@@ -3,8 +3,8 @@
 # Upstream's release.yml/preview.yml were removed from this fork: they were
 # gated on github.repository == 'herdrdev/herdr', required repository-admin
 # actors, and required a published preview tag. This workflow builds the same
-# five assets from a v* tag, publishes a GitHub Release, and opens and merges a
-# PR that updates distribution/latest.json on master so `herdr update` and the
+# five server assets, plus the Windows desktop client, from a v* tag, publishes
+# a GitHub Release, and opens and merges a PR that updates distribution/latest.json on master so `herdr update` and the
 # installers can find the release (master is protected, so the workflow token
 # cannot push to it directly, but the ruleset needs no approvals or checks).
 name: Release (fork)
@@ -190,8 +190,61 @@ jobs:
           name: ${{ matrix.name }}
           path: ${{ matrix.name }}
 
+  # The desktop client ships for Windows only: there it opens a window on a
+  # server in WSL, which no other packaged client does.
+  build-gpui:
+    needs: validate
+    if: github.repository == 't-ueda-ill/herdr'
+    permissions:
+      contents: read
+    runs-on: windows-2022
+    env:
+      LIBGHOSTTY_VT_OPTIMIZE: ReleaseFast
+      LIBGHOSTTY_VT_SIMD: 'true'
+
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          ref: ${{ needs.validate.outputs.tag }}
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # v1
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN_VERSION }}
+          targets: x86_64-pc-windows-msvc
+
+      - name: Install Zig
+        uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
+        with:
+          version: 0.16.0
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@f0d9c3887740aee45f6153b24b3a6b815192ec16 # v2
+        with:
+          key: release-fork-gpui-x86_64-pc-windows-msvc
+
+      - name: Remove Zig caches
+        shell: bash
+        run: rm -rf .zig-cache vendor/libghostty-vt/.zig-cache vendor/libghostty-vt/zig-out
+
+      - name: Build
+        run: cargo build --release --locked -p herdr-gpui --target x86_64-pc-windows-msvc
+
+      - name: Package artifact
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Compress-Archive -Path target\x86_64-pc-windows-msvc\release\herdr-gpui.exe -DestinationPath herdr-gpui-windows-x86_64.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: herdr-gpui-windows-x86_64.zip
+          path: herdr-gpui-windows-x86_64.zip
+
   release:
-    needs: [validate, build]
+    needs: [validate, build, build-gpui]
     if: github.repository == 't-ueda-ill/herdr'
     runs-on: ubuntu-latest
     permissions:
@@ -220,7 +273,7 @@ jobs:
             echo "SHA-256:"
             echo
             echo '```'
-            for name in herdr-linux-x86_64 herdr-linux-aarch64 herdr-macos-x86_64 herdr-macos-aarch64 herdr-windows-x86_64.zip; do
+            for name in herdr-linux-x86_64 herdr-linux-aarch64 herdr-macos-x86_64 herdr-macos-aarch64 herdr-windows-x86_64.zip herdr-gpui-windows-x86_64.zip; do
               (cd "$name" && sha256sum "$name")
             done
             echo '```'
@@ -237,6 +290,7 @@ jobs:
             herdr-macos-x86_64/herdr-macos-x86_64
             herdr-macos-aarch64/herdr-macos-aarch64
             herdr-windows-x86_64.zip/herdr-windows-x86_64.zip
+            herdr-gpui-windows-x86_64.zip/herdr-gpui-windows-x86_64.zip
           body_path: RELEASE_NOTES.md
           generate_release_notes: true
           fail_on_unmatched_files: true
