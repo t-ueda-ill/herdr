@@ -90,6 +90,7 @@ mod thread_spawn;
 mod transfer;
 mod ui;
 mod update;
+pub mod update_manifest;
 mod upload;
 mod url_open;
 mod workspace;

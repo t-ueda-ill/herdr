@@ -32,6 +32,10 @@ EXPECTED_ASSET_NAMES = {
     **{target: f"herdr-{target}" for target in CORE_ASSET_TARGETS},
     "windows-x86_64": "herdr-windows-x86_64.zip",
 }
+# The desktop client ships for fewer platforms than the server, and releases
+# from before it was published have none, so every client target is optional.
+CLIENT_ASSET_TARGETS = ("windows-x86_64",)
+CLIENT_ASSET_NAMES = {"windows-x86_64": "herdr-gpui-windows-x86_64.zip"}
 
 
 @dataclass(frozen=True)
@@ -191,6 +195,7 @@ def normalize_assets(
     value: Any,
     label: str,
     required_targets: tuple[str, ...] = ASSET_TARGETS,
+    targets: tuple[str, ...] = ASSET_TARGETS,
 ) -> dict[str, str]:
     if not isinstance(value, dict):
         raise ChangelogError(f"{label} must be an object")
@@ -200,7 +205,7 @@ def normalize_assets(
         raise ChangelogError(f"{label} is missing asset URL for {', '.join(missing_targets)}")
 
     normalized_assets: dict[str, str] = {}
-    for target in ASSET_TARGETS:
+    for target in targets:
         if target not in value:
             continue
         url = value.get(target)
@@ -214,6 +219,7 @@ def normalize_sha256(
     value: Any,
     label: str,
     required_targets: tuple[str, ...] = ASSET_TARGETS,
+    targets: tuple[str, ...] = ASSET_TARGETS,
 ) -> dict[str, str]:
     if not isinstance(value, dict):
         raise ChangelogError(f"{label} must be an object")
@@ -223,7 +229,7 @@ def normalize_sha256(
         raise ChangelogError(f"{label} has invalid SHA-256 for {missing_targets[0]}")
 
     checksums: dict[str, str] = {}
-    for target in ASSET_TARGETS:
+    for target in targets:
         if target not in value:
             continue
         checksum = value.get(target)
@@ -233,6 +239,29 @@ def normalize_sha256(
             raise ChangelogError(f"{label} has invalid SHA-256 for {target}")
         checksums[target] = checksum.strip().lower()
     return checksums
+
+
+def normalize_client_assets(
+    assets: Any,
+    sha256: Any,
+    label: str,
+) -> dict[str, dict[str, str]]:
+    """Return the client fields to write, empty when the release has no client."""
+    if assets is None and sha256 is None:
+        return {}
+    prefix = f"{label}." if label else ""
+    client_assets = normalize_assets(
+        assets, f"{prefix}client_assets", required_targets=(), targets=CLIENT_ASSET_TARGETS
+    )
+    client_sha256 = normalize_sha256(
+        sha256 if sha256 is not None else {},
+        f"{prefix}client_sha256",
+        required_targets=tuple(client_assets),
+        targets=CLIENT_ASSET_TARGETS,
+    )
+    if not client_assets:
+        return {}
+    return {"client_assets": client_assets, "client_sha256": client_sha256}
 
 
 def normalize_release_metadata(value: Any, label: str, version: str) -> dict[str, Any]:
@@ -246,6 +275,8 @@ def normalize_release_metadata(value: Any, label: str, version: str) -> dict[str
         "sha256",
         "protocol",
         "endpoint_generation",
+        "client_assets",
+        "client_sha256",
     }
     extra_keys = sorted(set(value) - allowed_keys)
     if extra_keys:
@@ -284,6 +315,9 @@ def normalize_release_metadata(value: Any, label: str, version: str) -> dict[str
             f"{label}.sha256",
             required_targets=CORE_ASSET_TARGETS,
         )
+    metadata.update(
+        normalize_client_assets(value.get("client_assets"), value.get("client_sha256"), label)
+    )
     announcement = normalize_announcement(value.get("announcement"), label)
     if announcement is not None:
         metadata["announcement"] = announcement
@@ -319,6 +353,8 @@ def build_latest_json(
     announcement: dict[str, str] | None = None,
     releases: dict[str, Any] | None = None,
     endpoint_generation: int | None = None,
+    client_assets: dict[str, str] | None = None,
+    client_sha256: dict[str, str] | None = None,
 ) -> str:
     normalized_version = normalize_version(version)
     normalized_notes = notes.strip()
@@ -330,6 +366,7 @@ def build_latest_json(
 
     ordered_assets = normalize_assets(assets, "assets")
     ordered_sha256 = normalize_sha256(sha256, "sha256")
+    client = normalize_client_assets(client_assets, client_sha256, "")
     normalized_announcement = normalize_announcement(announcement, "root")
     archived_releases = normalize_releases(releases)
     if endpoint_generation is None:
@@ -341,6 +378,7 @@ def build_latest_json(
         "assets": ordered_assets,
     }
     current_metadata["sha256"] = ordered_sha256
+    current_metadata.update(client)
     if normalized_announcement is not None:
         current_metadata["announcement"] = normalized_announcement
     archived_releases[normalized_version] = current_metadata
@@ -357,6 +395,7 @@ def build_latest_json(
         "assets": ordered_assets,
     }
     manifest["sha256"] = ordered_sha256
+    manifest.update(client)
     if normalized_announcement is not None:
         manifest["announcement"] = normalized_announcement
     manifest["releases"] = archived_releases
@@ -426,7 +465,22 @@ def manifest_from_release_payload(
         manifest_assets[target] = url
         manifest_sha256[target] = digest_match.group(1).lower()
 
-    return {
+    client_assets: dict[str, str] = {}
+    client_sha256: dict[str, str] = {}
+    for target, asset_name in CLIENT_ASSET_NAMES.items():
+        asset = release_assets.get(asset_name)
+        if not isinstance(asset, dict):
+            continue
+        url = str(asset.get("url") or "").strip()
+        if not url:
+            raise ChangelogError(f"GitHub release asset {asset_name} is missing a download URL")
+        digest_match = re.fullmatch(r"sha256:([0-9a-fA-F]{64})", str(asset.get("digest") or "").strip())
+        if digest_match is None:
+            raise ChangelogError(f"GitHub release asset {asset_name} is missing a SHA-256 digest")
+        client_assets[target] = url
+        client_sha256[target] = digest_match.group(1).lower()
+
+    manifest = {
         "version": normalized_version,
         "protocol": protocol if protocol is not None else read_protocol_version(),
         "endpoint_generation": endpoint_generation if endpoint_generation is not None else read_endpoint_protocol_generation(),
@@ -434,6 +488,10 @@ def manifest_from_release_payload(
         "assets": manifest_assets,
         "sha256": manifest_sha256,
     }
+    if client_assets:
+        manifest["client_assets"] = client_assets
+        manifest["client_sha256"] = client_sha256
+    return manifest
 
 
 def canonicalize_manifest(manifest: dict[str, Any], label: str) -> dict[str, Any]:
@@ -468,6 +526,9 @@ def canonicalize_manifest(manifest: dict[str, Any], label: str) -> dict[str, Any
     }
     if endpoint_generation is not None:
         canonical["endpoint_generation"] = endpoint_generation
+    canonical.update(
+        normalize_client_assets(manifest.get("client_assets"), manifest.get("client_sha256"), label)
+    )
     return canonical
 
 
@@ -499,6 +560,11 @@ def ensure_current_release_assets_are_mirrored(manifest: dict[str, Any], label: 
         raise ChangelogError(
             f"{label} releases.{canonical['version']}.sha256 must match top-level sha256"
         )
+    for key in ("client_assets", "client_sha256"):
+        if metadata.get(key) != canonical.get(key):
+            raise ChangelogError(
+                f"{label} releases.{canonical['version']}.{key} must match top-level {key}"
+            )
 
 
 def load_text(path: Path) -> str:
@@ -553,6 +619,11 @@ def archived_releases_from_current_manifest(manifest: dict[str, Any]) -> dict[st
                 "current root sha256",
                 required_targets=CORE_ASSET_TARGETS,
             )
+        metadata.update(
+            normalize_client_assets(
+                manifest.get("client_assets"), manifest.get("client_sha256"), "current root"
+            )
+        )
         announcement = normalize_announcement(manifest.get("announcement"), "current root")
         if announcement is not None:
             metadata["announcement"] = announcement
@@ -720,6 +791,8 @@ def cmd_sync_latest_json(args: argparse.Namespace) -> int:
         announcement=announcement,
         releases=archived_releases_from_current_manifest(current_manifest),
         endpoint_generation=args.endpoint_generation,
+        client_assets=new_manifest.get("client_assets"),
+        client_sha256=new_manifest.get("client_sha256"),
     )
     write_text(manifest_path, output)
     if announcement is not None:

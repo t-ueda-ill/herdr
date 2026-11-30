@@ -176,6 +176,82 @@ class ChangelogScriptTests(unittest.TestCase):
         self.assertEqual(manifest["releases"]["0.1.1"]["notes"], "### Fixed\n- One")
         self.assertEqual(manifest["releases"]["0.1.1"]["assets"], default_release_assets("0.1.1"))
 
+    def test_build_latest_json_publishes_client_assets_at_the_root_and_in_the_release(self) -> None:
+        client_assets = {"windows-x86_64": "https://example.com/gpui.zip"}
+        client_sha256 = {"windows-x86_64": "f" * 64}
+        manifest = json.loads(
+            build_latest_json(
+                "0.1.2",
+                "### Fixed\n- Two",
+                release_assets("0.1.2"),
+                release_sha256(),
+                client_assets=client_assets,
+                client_sha256=client_sha256,
+            )
+        )
+
+        self.assertEqual(manifest["client_assets"], client_assets)
+        self.assertEqual(manifest["client_sha256"], client_sha256)
+        self.assertEqual(manifest["releases"]["0.1.2"]["client_assets"], client_assets)
+        self.assertEqual(manifest["releases"]["0.1.2"]["client_sha256"], client_sha256)
+
+    def test_build_latest_json_without_a_client_writes_no_client_fields(self) -> None:
+        manifest = json.loads(
+            build_latest_json("0.1.2", "### Fixed\n- Two", release_assets("0.1.2"), release_sha256())
+        )
+
+        self.assertNotIn("client_assets", manifest)
+        self.assertNotIn("client_assets", manifest["releases"]["0.1.2"])
+
+    def test_build_latest_json_rejects_client_assets_without_checksums(self) -> None:
+        with self.assertRaisesRegex(ChangelogError, "client_sha256 has invalid SHA-256 for windows-x86_64"):
+            build_latest_json(
+                "0.1.2",
+                "### Fixed\n- Two",
+                release_assets("0.1.2"),
+                release_sha256(),
+                client_assets={"windows-x86_64": "https://example.com/gpui.zip"},
+                client_sha256={},
+            )
+
+    def test_build_latest_json_keeps_archived_client_assets(self) -> None:
+        client = {
+            "client_assets": {"windows-x86_64": "https://example.com/gpui-0.1.1.zip"},
+            "client_sha256": {"windows-x86_64": "f" * 64},
+        }
+        manifest = json.loads(
+            build_latest_json(
+                "0.1.2",
+                "### Fixed\n- Two",
+                release_assets("0.1.2"),
+                release_sha256(),
+                releases={"0.1.1": {"notes": "### Fixed\n- One", **client}},
+            )
+        )
+
+        self.assertEqual(manifest["releases"]["0.1.1"]["client_assets"], client["client_assets"])
+        self.assertEqual(manifest["releases"]["0.1.1"]["client_sha256"], client["client_sha256"])
+
+    def test_archived_releases_from_current_manifest_keeps_root_client_assets(self) -> None:
+        current = json.loads(
+            build_latest_json(
+                "0.1.1",
+                "### Fixed\n- One",
+                release_assets("0.1.1"),
+                release_sha256(),
+                client_assets={"windows-x86_64": "https://example.com/gpui.zip"},
+                client_sha256={"windows-x86_64": "f" * 64},
+            )
+        )
+
+        releases = archived_releases_from_current_manifest(current)
+
+        self.assertEqual(
+            releases["0.1.1"]["client_assets"],
+            {"windows-x86_64": "https://example.com/gpui.zip"},
+        )
+        self.assertEqual(releases["0.1.1"]["client_sha256"], {"windows-x86_64": "f" * 64})
+
     def test_build_latest_json_accepts_release_metadata_assets(self) -> None:
         assets = default_release_assets("0.1.1")
         manifest = json.loads(
@@ -390,6 +466,65 @@ class ChangelogScriptTests(unittest.TestCase):
         self.assertEqual(manifest["protocol"], 42)
         self.assertEqual(manifest["endpoint_generation"], 7)
 
+    def test_manifest_from_release_payload_adds_the_desktop_client_when_released(self) -> None:
+        assets = [
+            *release_assets_with_digests(),
+            {
+                "name": "herdr-gpui-windows-x86_64.zip",
+                "url": "https://example.com/gpui-windows-x86_64.zip",
+                "digest": "sha256:" + "F" * 64,
+            },
+        ]
+        manifest = manifest_from_release_payload(
+            {
+                "tagName": "v0.1.1",
+                "isDraft": False,
+                "isPrerelease": False,
+                "body": "### Fixed\n- One\n",
+                "assets": assets,
+            },
+            "0.1.1",
+        )
+
+        self.assertEqual(
+            manifest["client_assets"],
+            {"windows-x86_64": "https://example.com/gpui-windows-x86_64.zip"},
+        )
+        self.assertEqual(manifest["client_sha256"], {"windows-x86_64": "f" * 64})
+
+    def test_manifest_from_release_payload_has_no_client_fields_without_a_client_asset(self) -> None:
+        manifest = manifest_from_release_payload(
+            {
+                "tagName": "v0.1.1",
+                "isDraft": False,
+                "isPrerelease": False,
+                "body": "### Fixed\n- One\n",
+                "assets": release_assets_with_digests(),
+            },
+            "0.1.1",
+        )
+
+        self.assertNotIn("client_assets", manifest)
+        self.assertNotIn("client_sha256", manifest)
+
+    def test_manifest_from_release_payload_rejects_a_client_asset_without_digest(self) -> None:
+        assets = [
+            *release_assets_with_digests(),
+            {"name": "herdr-gpui-windows-x86_64.zip", "url": "https://example.com/g.zip"},
+        ]
+
+        with self.assertRaisesRegex(ChangelogError, "herdr-gpui-windows-x86_64.zip is missing a SHA-256"):
+            manifest_from_release_payload(
+                {
+                    "tagName": "v0.1.1",
+                    "isDraft": False,
+                    "isPrerelease": False,
+                    "body": "### Fixed\n- One\n",
+                    "assets": assets,
+                },
+                "0.1.1",
+            )
+
     def test_manifest_from_release_payload_rejects_missing_digest(self) -> None:
         assets = release_assets_with_digests()
         assets[0].pop("digest")
@@ -432,6 +567,43 @@ class ChangelogScriptTests(unittest.TestCase):
 
     def test_ensure_manifest_is_outdated_allows_older_version(self) -> None:
         ensure_manifest_is_outdated({"version": "0.1.0"}, "0.1.1")
+
+    def test_release_state_compares_client_assets(self) -> None:
+        def manifest(client_url: str) -> dict:
+            return json.loads(
+                build_latest_json(
+                    "0.1.1",
+                    "### Fixed\n- One",
+                    release_assets("0.1.1"),
+                    release_sha256(),
+                    client_assets={"windows-x86_64": client_url},
+                    client_sha256={"windows-x86_64": "f" * 64},
+                )
+            )
+
+        with self.assertRaises(ChangelogError):
+            ensure_manifest_matches_expected(
+                manifest("https://example.com/stale.zip"),
+                manifest("https://example.com/gpui.zip"),
+                "local",
+            )
+
+    def test_release_state_requires_client_assets_mirrored_in_the_release(self) -> None:
+        current = json.loads(
+            build_latest_json(
+                "0.1.1",
+                "### Fixed\n- One",
+                release_assets("0.1.1"),
+                release_sha256(),
+                client_assets={"windows-x86_64": "https://example.com/gpui.zip"},
+                client_sha256={"windows-x86_64": "f" * 64},
+            )
+        )
+        del current["releases"]["0.1.1"]["client_assets"]
+        del current["releases"]["0.1.1"]["client_sha256"]
+
+        with self.assertRaisesRegex(ChangelogError, "client_assets must match"):
+            ensure_current_release_assets_are_mirrored(current, "local")
 
     def test_canonicalize_manifest_requires_all_asset_targets(self) -> None:
         with self.assertRaisesRegex(ChangelogError, "missing asset URL for macos-aarch64"):
