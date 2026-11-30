@@ -1554,7 +1554,9 @@ pub fn key_matches(binding: &herdr::DirectKey, pressed: &gpui::Keystroke) -> boo
 /// The address a clicked link leaves to this window: the server answers
 /// with it unless a plugin took the link. Why only these schemes: the text
 /// comes from whatever a program printed, and another scheme could start
-/// an arbitrary handler on this desktop.
+/// an arbitrary handler on this desktop. Why not `file`: the desktop's
+/// shell runs what it names (an executable, or one on a remote share), and
+/// the path is the server's anyway, not this desktop's.
 pub fn link_to_open(result: &herdr::api::schema::ResponseResult) -> Option<String> {
     let herdr::api::schema::ResponseResult::PaneLinkActivated {
         url: Some(url),
@@ -1564,7 +1566,7 @@ pub fn link_to_open(result: &herdr::api::schema::ResponseResult) -> Option<Strin
         return None;
     };
     let scheme = url.split_once(':')?.0.to_ascii_lowercase();
-    matches!(scheme.as_str(), "http" | "https" | "mailto" | "file").then(|| url.clone())
+    matches!(scheme.as_str(), "http" | "https" | "mailto").then(|| url.clone())
 }
 
 /// What a key does in the prefix sequence.
@@ -1938,6 +1940,11 @@ mod tests {
         );
         assert_eq!(link_to_open(&answer("https://example.com", true)), None);
         assert_eq!(link_to_open(&answer("javascript:alert(1)", false)), None);
+        assert_eq!(
+            link_to_open(&answer("file://server/share/run.exe", false)),
+            None,
+            "a file link could start a program on this desktop"
+        );
         assert_eq!(link_to_open(&answer("no scheme", false)), None);
         assert_eq!(
             link_to_open(&ResponseResult::PaneLinkActivated {

@@ -101,8 +101,8 @@ space's terminal, on the host or in its ssh host or container, and
 
 Double-clicking a word in a terminal selects it. Holding `Ctrl` over a link
 underlines all of it, and `Ctrl`-clicking opens it in this desktop's
-browser unless a server plugin took it (only `http`, `https`, `mailto` and
-`file` links). The palette also swaps
+browser unless a server plugin took it (only `http`, `https` and `mailto`
+links). The palette also swaps
 panes, moves tabs and spaces, renames a pane, opens a pane's scrollback in
 the editor, sets who gets right clicks, finds text in a pane (`Find text in
 the focused pane`, then `Find the previous match`), jumps to the previous or
