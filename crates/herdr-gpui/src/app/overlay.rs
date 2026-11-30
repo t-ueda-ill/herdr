@@ -50,15 +50,51 @@ pub(super) fn notice_for(snapshot: &ClientShellSnapshot, closed: &[Dismiss]) -> 
             });
         }
     }
-    let notes = snapshot.release_notes.as_ref()?;
+    // Why not notes of an update still waiting: they would open on every
+    // start until the update runs, and they show again once it does.
+    let notes = snapshot
+        .release_notes
+        .as_ref()
+        .filter(|notes| !notes.preview)?;
     let dismiss = Dismiss::ReleaseNotes {
         version: notes.version.clone(),
     };
-    (!closed.contains(&dismiss)).then(|| Overlay::Notice {
+    if closed.contains(&dismiss) {
+        return None;
+    }
+    release_notes_card(snapshot)
+}
+
+/// The card of the snapshot's release notes, seen or not.
+pub(super) fn release_notes_card(snapshot: &ClientShellSnapshot) -> Option<Overlay> {
+    let notes = snapshot.release_notes.as_ref()?;
+    Some(Overlay::Notice {
         title: format!("What's new in {}", notes.version),
         body: notes.body.clone(),
-        dismiss,
+        dismiss: Dismiss::ReleaseNotes {
+            version: notes.version.clone(),
+        },
     })
+}
+
+/// How many closed versions the settings keep. Why a bound: one entry per
+/// release would grow the file forever, and only recent versions come back.
+pub(super) const SEEN_KEPT: usize = 16;
+
+/// Notes the settings say were closed in an earlier run.
+pub(super) fn closed_from_seen(seen: &[String]) -> Vec<Dismiss> {
+    seen.iter()
+        .map(|version| Dismiss::ReleaseNotes {
+            version: version.clone(),
+        })
+        .collect()
+}
+
+pub(super) fn remember_seen(seen: &mut Vec<String>, version: &str) {
+    seen.retain(|kept| kept != version);
+    seen.push(version.to_owned());
+    let extra = seen.len().saturating_sub(SEEN_KEPT);
+    seen.drain(..extra);
 }
 
 fn target_name(target: IntegrationTarget) -> String {
@@ -86,7 +122,22 @@ impl HerdrApp {
             if let Some(method) = dismiss.method() {
                 self.request(method, Pending::Ignore);
             }
+            // Why kept here as well as on the server: the snapshot carries
+            // the latest notes whether or not they were seen, and every
+            // machine this window shows would open them on each start.
+            if let Dismiss::ReleaseNotes { version } = &dismiss {
+                remember_seen(&mut self.settings.seen_release_notes, version);
+                self.save_settings();
+            }
             self.closed_notices.push(dismiss);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn open_release_notes(&mut self, cx: &mut Context<Self>) {
+        match self.model.snapshot.as_ref().and_then(release_notes_card) {
+            Some(card) => self.overlay = Some(card),
+            None => self.model.status = "no release notes on this machine".into(),
         }
         cx.notify();
     }
@@ -398,6 +449,59 @@ mod tests {
             ]
         )
         .is_none());
+    }
+
+    #[test]
+    fn release_notes_show_by_themselves_once_per_released_version() {
+        let mut with = snapshot();
+        with.release_notes = Some(ClientShellReleaseNotes {
+            version: "1.2".into(),
+            body: "notes".into(),
+            preview: false,
+        });
+        let seen = vec!["1.2".to_owned()];
+        assert!(
+            notice_for(&with, &closed_from_seen(&seen)).is_none(),
+            "a version closed in an earlier run stays closed"
+        );
+        with.release_notes.as_mut().unwrap().version = "1.3".into();
+        assert!(
+            notice_for(&with, &closed_from_seen(&seen)).is_some(),
+            "the next release shows again"
+        );
+        with.release_notes.as_mut().unwrap().preview = true;
+        assert!(
+            notice_for(&with, &[]).is_none(),
+            "notes of an update not yet running wait for it"
+        );
+    }
+
+    #[test]
+    fn the_release_notes_open_on_request_even_when_seen() {
+        let mut with = snapshot();
+        assert!(release_notes_card(&with).is_none());
+        with.release_notes = Some(ClientShellReleaseNotes {
+            version: "1.2".into(),
+            body: "notes".into(),
+            preview: true,
+        });
+        let Some(Overlay::Notice { title, .. }) = release_notes_card(&with) else {
+            panic!("the notes");
+        };
+        assert_eq!(title, "What's new in 1.2");
+    }
+
+    #[test]
+    fn remembering_a_version_keeps_the_list_short_and_unique() {
+        let mut seen = vec!["1.0".to_owned()];
+        remember_seen(&mut seen, "1.1");
+        remember_seen(&mut seen, "1.1");
+        assert_eq!(seen, vec!["1.0", "1.1"]);
+        for minor in 2..40 {
+            remember_seen(&mut seen, &format!("1.{minor}"));
+        }
+        assert_eq!(seen.len(), SEEN_KEPT);
+        assert_eq!(seen.last().map(String::as_str), Some("1.39"));
     }
 
     #[test]

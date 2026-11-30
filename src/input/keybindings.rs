@@ -16,8 +16,9 @@ pub(crate) enum KeybindMatch {
     Command(CustomCommandKeybind),
 }
 
+/// A built-in action a key binding names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum KeybindAction {
+pub enum KeybindAction {
     NewWorkspace,
     NewWorktree,
     OpenWorktree,
@@ -268,11 +269,154 @@ fn action_matches(
     }
 }
 
+/// A key as a desktop window reports it, for clients that are not
+/// terminals: the key's name (`a`, `enter`, `left`, `f5`, `space`), the
+/// text it types, and its modifiers.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PressedKey<'a> {
+    pub key: &'a str,
+    pub key_char: Option<&'a str>,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub platform: bool,
+}
+
+impl PressedKey<'_> {
+    fn terminal_key(&self) -> Option<TerminalKey> {
+        use crossterm::event::KeyModifiers;
+        let code = match self.key {
+            "enter" => KeyCode::Enter,
+            "backspace" => KeyCode::Backspace,
+            "tab" if self.shift => KeyCode::BackTab,
+            "tab" => KeyCode::Tab,
+            "escape" => KeyCode::Esc,
+            "left" => KeyCode::Left,
+            "right" => KeyCode::Right,
+            "up" => KeyCode::Up,
+            "down" => KeyCode::Down,
+            "home" => KeyCode::Home,
+            "end" => KeyCode::End,
+            "pageup" => KeyCode::PageUp,
+            "pagedown" => KeyCode::PageDown,
+            "delete" => KeyCode::Delete,
+            "insert" => KeyCode::Insert,
+            "space" => KeyCode::Char(' '),
+            name => {
+                let mut chars = name.chars();
+                match (chars.next(), chars.next()) {
+                    (Some(character), None) => KeyCode::Char(character),
+                    _ => {
+                        let number = name.strip_prefix('f')?.parse::<u8>().ok()?;
+                        KeyCode::F(number)
+                    }
+                }
+            }
+        };
+        let mut modifiers = KeyModifiers::empty();
+        modifiers.set(KeyModifiers::CONTROL, self.ctrl);
+        modifiers.set(KeyModifiers::ALT, self.alt);
+        modifiers.set(KeyModifiers::SHIFT, self.shift);
+        modifiers.set(KeyModifiers::SUPER, self.platform);
+        let mut key = TerminalKey::new(code, modifiers);
+        key.generated_text = self.key_char.map(str::to_owned);
+        Some(key)
+    }
+}
+
+fn keybinds_of_profile(profile: Option<&str>) -> Keybinds {
+    profile
+        .and_then(|profile| crate::config::keybindings_from_profile_toml(profile).ok())
+        .map(|live| live.keybinds)
+        .unwrap_or_default()
+}
+
+/// The built-in action a key pressed after the prefix runs under the
+/// server's published key profile, before custom commands are tried.
+/// Indexed actions (`prefix+1..9`) come from [`prefix_indexed_action`],
+/// after custom commands, as the terminal client orders them.
+pub fn prefix_action(profile: Option<&str>, pressed: &PressedKey<'_>) -> Option<KeybindAction> {
+    let keybinds = keybinds_of_profile(profile);
+    let key = pressed.terminal_key()?;
+    resolve_non_indexed_action(&keybinds, &key, KeybindDispatch::Prefix).or_else(|| {
+        generated_character_key(&key).and_then(|generated| {
+            resolve_non_indexed_action(&keybinds, &generated, KeybindDispatch::Prefix)
+        })
+    })
+}
+
+/// The indexed action (switch tab, space or agent by number) a key pressed
+/// after the prefix runs.
+pub fn prefix_indexed_action(
+    profile: Option<&str>,
+    pressed: &PressedKey<'_>,
+) -> Option<KeybindAction> {
+    let keybinds = keybinds_of_profile(profile);
+    let key = pressed.terminal_key()?;
+    resolve_indexed_action(&keybinds, &key, KeybindDispatch::Prefix)
+}
+
 #[cfg(test)]
 mod tests {
     use crossterm::event::{KeyCode, KeyModifiers};
 
     use super::*;
+
+    fn pressed(key: &str) -> PressedKey<'_> {
+        PressedKey {
+            key,
+            key_char: Some(key),
+            ..PressedKey::default()
+        }
+    }
+
+    #[test]
+    fn a_desktop_key_after_the_prefix_finds_the_built_in_action() {
+        assert_eq!(
+            prefix_action(None, &pressed("c")),
+            Some(KeybindAction::NewTab)
+        );
+        assert_eq!(
+            prefix_action(None, &pressed("v")),
+            Some(KeybindAction::SplitVertical)
+        );
+        assert_eq!(
+            prefix_action(
+                None,
+                &PressedKey {
+                    key: "n",
+                    key_char: Some("N"),
+                    shift: true,
+                    ..PressedKey::default()
+                }
+            ),
+            Some(KeybindAction::NewWorkspace)
+        );
+        assert_eq!(
+            prefix_action(
+                None,
+                &PressedKey {
+                    key: "/",
+                    key_char: Some("?"),
+                    shift: true,
+                    ..PressedKey::default()
+                }
+            ),
+            Some(KeybindAction::Help),
+            "a symbol matches by the text it types"
+        );
+        assert_eq!(prefix_action(None, &pressed("1")), None);
+        assert_eq!(
+            prefix_indexed_action(None, &pressed("2")),
+            Some(KeybindAction::SwitchTab(1))
+        );
+        let profile = "[keys]\nnew_tab = \"prefix+t\"\n";
+        assert_eq!(
+            prefix_action(Some(profile), &pressed("t")),
+            Some(KeybindAction::NewTab)
+        );
+        assert_eq!(prefix_action(Some(profile), &pressed("c")), None);
+    }
 
     #[test]
     fn clear_pane_is_unbound_by_default_and_configurable() {

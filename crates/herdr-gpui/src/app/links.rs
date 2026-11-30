@@ -358,10 +358,11 @@ impl HerdrApp {
             }
             Event::Title(title) if shown => {
                 let base = format!("herdr — {}", self.links[index].label);
-                window.set_window_title(&match title {
+                self.window_title = match title {
                     Some(title) => format!("{title} — {base}"),
                     None => base,
-                });
+                };
+                window.set_window_title(&self.window_title);
             }
             Event::Clipboard(_) | Event::Title(_) => {}
             Event::Bell => {

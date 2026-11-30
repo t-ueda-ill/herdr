@@ -50,6 +50,7 @@ pub mod machines;
 /// Key binding labels read as keys, for clients that handle keys
 /// themselves.
 pub use config::{direct_key, prefix_key, prefix_keys, DirectKey};
+pub use input::{prefix_action, prefix_indexed_action, KeybindAction, PressedKey};
 /// Where a server popup sits, for clients that draw it themselves.
 pub use popup_size::popup_surface_geometry;
 

@@ -36,10 +36,26 @@ const LINK_UNDERLINE: u32 = 0x58a6ff;
 const POPUP_BORDER: u32 = 0x5b7bd6;
 
 /// One element per row of `frame`, its runs placed at their columns.
+/// The font size that fits a glyph `measured` wide into `available`, or
+/// `None` when it fits already. Why shrink rather than clip: a symbol the
+/// terminal counts as one cell (`○`, `②`, `■`) often comes from a fallback
+/// font that draws it two cells wide, and half a symbol reads as another.
+fn fitted_size(font_size: Pixels, measured: Pixels, available: Pixels) -> Option<Pixels> {
+    // Why a little slack: a glyph a hair wider than its cells looks right.
+    let slack = px(0.5);
+    (measured > available + slack && measured > px(0.))
+        .then(|| font_size * (f32::from(available) / f32::from(measured)))
+}
+
+/// The width the window's fonts give `text`, fallbacks included.
+type Measure<'a> = dyn Fn(&str, bool) -> Pixels + 'a;
+
 fn frame_rows(
     frame: &herdr::protocol::FrameData,
     palette: &Palette,
     cell: Size<Pixels>,
+    font_size: Pixels,
+    measure: &Measure<'_>,
 ) -> Vec<gpui::Div> {
     let mut rows = Vec::new();
     for row in 0..frame.height {
@@ -68,6 +84,17 @@ fn frame_rows(
                 .h(cell.height)
                 .whitespace_nowrap()
                 .text_color(rgb(run.foreground))
+                // Why a character outside ASCII is centred in its cells: its
+                // glyph comes from a fallback font whose width need not be
+                // two cells.
+                .when(!run.text.is_ascii(), |this| {
+                    let available = cell.width * f32::from(run.width);
+                    let fitted = fitted_size(font_size, measure(&run.text, run.bold), available);
+                    this.w(available)
+                        .flex()
+                        .justify_center()
+                        .when_some(fitted, |this, size| this.text_size(size))
+                })
                 .child(SharedString::from(run.text));
             if run.bold {
                 text = text.font_weight(FontWeight::BOLD);
@@ -669,13 +696,14 @@ impl TerminalPane {
         });
     }
 
-    fn cursor_bounds(&self) -> Option<Bounds<Pixels>> {
+    /// The cell `columns` past the cursor, where the IME's candidates go.
+    fn cursor_bounds(&self, columns: u16) -> Option<Bounds<Pixels>> {
         let bounds = self.bounds?;
-        let cursor = self.surface.as_ref()?.frame.cursor.as_ref()?;
+        let (x, y) = self.cursor_offset()?;
         Some(Bounds::new(
             point(
-                bounds.origin.x + self.cell.width * f32::from(cursor.x),
-                bounds.origin.y + self.cell.height * f32::from(cursor.y),
+                bounds.origin.x + self.cell.width * f32::from(x.saturating_add(columns)),
+                bounds.origin.y + self.cell.height * f32::from(y),
             ),
             self.cell,
         ))
@@ -762,13 +790,15 @@ impl EntityInputHandler for TerminalPane {
 
     fn bounds_for_range(
         &mut self,
-        _range_utf16: Range<usize>,
+        range_utf16: Range<usize>,
         _element_bounds: Bounds<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        // The IME places its candidates at the cursor.
-        self.cursor_bounds()
+        // The IME places its candidates under the part being converted.
+        let columns =
+            crate::input::preedit_columns(self.marked.as_deref().unwrap_or(""), range_utf16.start);
+        self.cursor_bounds(columns)
     }
 
     fn character_index_for_point(
@@ -790,12 +820,32 @@ impl Render for TerminalPane {
         let entity = cx.entity();
         let input_entity = entity.clone();
         let focus = self.focus.clone();
+        let font_size = self.font_size;
+        let text_system = window.text_system().clone();
+        let measured_font = font.clone();
+        let measure = move |text: &str, bold: bool| {
+            let mut font = measured_font.clone();
+            if bold {
+                font.weight = FontWeight::BOLD;
+            }
+            let run = gpui::TextRun {
+                len: text.len(),
+                font,
+                color: gpui::black(),
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            text_system
+                .shape_line(SharedString::from(text.to_owned()), font_size, &[run], None)
+                .width
+        };
         let mut rows = Vec::new();
         let mut cursor = None;
         let popup = self.popup_layout();
         if let Some(surface) = &self.surface {
             let frame = &surface.frame;
-            rows = frame_rows(frame, &palette, cell);
+            rows = frame_rows(frame, &palette, cell, self.font_size, &measure);
             cursor = frame.cursor.clone().filter(|cursor| cursor.visible);
         }
         // A server popup covers the panes and holds the cursor while open.
@@ -851,7 +901,13 @@ impl Render for TerminalPane {
                         .overflow_hidden()
                         .flex()
                         .flex_col()
-                        .children(frame_rows(&popup.frame, &palette, cell)),
+                        .children(frame_rows(
+                            &popup.frame,
+                            &palette,
+                            cell,
+                            self.font_size,
+                            &measure,
+                        )),
                 )
         });
         let focused = self.focus.is_focused(window);
@@ -973,14 +1029,38 @@ impl Render for TerminalPane {
                     .clone()
                     .zip(self.cursor_offset())
                     .map(|(marked, (x, y))| {
+                        let cells = crate::input::preedit_cells(&marked);
+                        let end = cells.last().map_or(0, |(_, at, width)| at + width);
                         div()
                             .absolute()
                             .left(cell.width * f32::from(x))
                             .top(cell.height * f32::from(y))
+                            .w(cell.width * f32::from(end) + px(1.))
+                            .h(cell.height)
                             .bg(rgb(palette.background))
                             .text_color(rgb(palette.foreground))
-                            .underline()
-                            .child(SharedString::from(marked))
+                            .font(self.font.clone())
+                            .text_size(self.font_size)
+                            .line_height(cell.height)
+                            .children(cells.into_iter().map(|(text, at, width)| {
+                                div()
+                                    .absolute()
+                                    .left(cell.width * f32::from(at))
+                                    .w(cell.width * f32::from(width))
+                                    .h(cell.height)
+                                    .flex()
+                                    .justify_center()
+                                    .underline()
+                                    .child(SharedString::from(text))
+                            }))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(cell.width * f32::from(end))
+                                    .w(px(1.))
+                                    .h(cell.height)
+                                    .bg(rgb(palette.foreground)),
+                            )
                     }),
             )
     }
@@ -1061,5 +1141,17 @@ impl TerminalPane {
     /// The popup's terminal, while one is open.
     pub fn popup_terminal(&self) -> Option<String> {
         self.popup_layout().map(|(popup, ..)| popup.terminal_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_glyph_wider_than_its_cells_shrinks_to_fit_and_others_keep_their_size() {
+        assert_eq!(fitted_size(px(14.), px(8.), px(8.4)), None);
+        assert_eq!(fitted_size(px(14.), px(8.6), px(8.4)), None, "a hair over");
+        assert_eq!(fitted_size(px(14.), px(16.8), px(8.4)), Some(px(7.)));
     }
 }

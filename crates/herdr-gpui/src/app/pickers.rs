@@ -704,6 +704,7 @@ impl HerdrApp {
                                 Some(workspace) => small(format!("show-{index}").into(), "Show").on_click(
                                     cx.listener(move |this, _, _, cx| {
                                         this.picker = None;
+                                        this.model.reveal_terminals();
                                         this.request(requests::focus_workspace(&workspace), Pending::Ignore);
                                         cx.notify();
                                     }),
@@ -982,6 +983,16 @@ impl HerdrApp {
                         )
                         .child(
                             row()
+                                .child(div().w(px(160.)).text_sm().child("Editor keys"))
+                                .child(choice("editor-vim", "Vim", settings.vim_mode).on_click(
+                                    cx.listener(|this, _, _, cx| this.set_vim_mode(true, cx)),
+                                ))
+                                .child(choice("editor-plain", "Standard", !settings.vim_mode).on_click(
+                                    cx.listener(|this, _, _, cx| this.set_vim_mode(false, cx)),
+                                )),
+                        )
+                        .child(
+                            row()
                                 .pt_2()
                                 .child(small("settings-integrations".into(), "Agent integrations…").on_click(
                                     cx.listener(|this, _, _, cx| {
@@ -1004,7 +1015,7 @@ impl HerdrApp {
                     .gap_2()
                     .text_sm()
                     .child("The left column switches between Spaces, each space with its agents under it, and Files, the files of the space you are in.")
-                    .child("Open a file to read or edit it beside its terminals; images and Markdown open in a preview tab.")
+                    .child("Open a file to read or edit it with vim's keys over the whole main area; images and Markdown open in a preview tab.")
                     .child("Ctrl+Shift+P finds every action, agent and space. F1 lists the keys. Right click a pane, a file or a space for its menu; ≡ in the status line opens the main menu.")
                     .child(muted("This card shows once.".into()))
                     .into_any_element(),

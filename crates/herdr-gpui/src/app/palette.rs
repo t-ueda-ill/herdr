@@ -161,7 +161,66 @@ impl HerdrApp {
                 .map(|workspace| workspace.label.clone())?;
             Some((workspace_id, label))
         });
+        if command.acts_on_terminals() {
+            self.model.reveal_terminals();
+        }
+        let snapshot = self.model.snapshot.clone();
+        let focus_tab = |this: &mut Self, tab: Option<String>| {
+            if let Some(tab) = tab {
+                this.request(requests::focus_tab(&tab), Pending::Ignore);
+            }
+        };
+        let focus_space = |this: &mut Self, space: Option<String>| {
+            if let Some(space) = space {
+                this.request(requests::focus_workspace(&space), Pending::Ignore);
+            }
+        };
+        let focus_pane = |this: &mut Self, pane: Option<String>| {
+            if let Some(pane) = pane {
+                this.request(requests::focus_pane(&pane), Pending::Ignore);
+            }
+        };
         match command {
+            C::PreviousTab | C::NextTab => {
+                let delta = if command == C::NextTab { 1 } else { -1 };
+                focus_tab(
+                    self,
+                    snapshot
+                        .as_ref()
+                        .and_then(|s| crate::model::tab_step(s, delta)),
+                )
+            }
+            C::SwitchTab(index) => focus_tab(
+                self,
+                snapshot
+                    .as_ref()
+                    .and_then(|s| crate::model::tab_at(s, index)),
+            ),
+            C::PreviousSpace | C::NextSpace => {
+                let delta = if command == C::NextSpace { 1 } else { -1 };
+                focus_space(
+                    self,
+                    snapshot
+                        .as_ref()
+                        .and_then(|s| crate::model::space_step(s, delta)),
+                )
+            }
+            C::SwitchSpace(index) => focus_space(
+                self,
+                snapshot
+                    .as_ref()
+                    .and_then(|s| crate::model::space_at(s, index)),
+            ),
+            C::CyclePane(forward) => {
+                let delta = if forward { 1 } else { -1 };
+                focus_pane(
+                    self,
+                    snapshot
+                        .as_ref()
+                        .and_then(|s| crate::model::pane_step(s, delta)),
+                )
+            }
+            C::LastPane => focus_pane(self, self.model.previous_pane.clone()),
             C::ToggleLayer => self.toggle_layer(&ToggleLayer, window, cx),
             C::Search => self.focus_search(&FocusSearch, window, cx),
             C::Refresh => self.refresh(&RefreshFiles, window, cx),
@@ -239,6 +298,7 @@ impl HerdrApp {
             C::ReloadConfig => self.reload_config(cx),
             C::Help => self.open_help(&OpenHelp, window, cx),
             C::Integrations => self.open_integrations(cx),
+            C::WhatsNew => self.open_release_notes(cx),
             C::FindInPane => {
                 if let Some(pane_id) = self.focused_pane() {
                     self.start_prompt(Prompt::FindInPane(pane_id), window, cx);
