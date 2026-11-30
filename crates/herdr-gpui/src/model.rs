@@ -1240,6 +1240,23 @@ impl Model {
         self.document(path).is_none()
     }
 
+    /// The first read of `path` was refused, a binary file for one: shows
+    /// `previous` again instead of a tab that would wait forever. A document
+    /// already open keeps its tab. A previous tab closed meanwhile, or a
+    /// document that never loaded, gives way to the terminals: `close_*`
+    /// cannot close a tab no list holds.
+    pub fn fail_open(&mut self, path: &str, previous: Option<MainTab>) {
+        if self.document(path).is_some() || self.main != Some(MainTab::Document(path.to_owned())) {
+            return;
+        }
+        self.main = previous.filter(|tab| match tab {
+            MainTab::Document(earlier) => self.document(earlier).is_some(),
+            MainTab::Preview(earlier) => self.previews.contains(earlier),
+            MainTab::Diff(earlier) => self.diffs.contains_key(earlier),
+            MainTab::Terminals | MainTab::Search => true,
+        });
+    }
+
     /// The documents to read again for changes made on disk: the unedited
     /// ones, with the revision each was read at.
     pub fn documents_to_poll(&self) -> Vec<(String, String, Option<String>)> {
@@ -1608,6 +1625,62 @@ mod tests {
             matches,
             ..Search::default()
         }
+    }
+
+    #[test]
+    fn a_refused_first_read_shows_the_previous_tab_again() {
+        let mut model = Model {
+            main: Some(MainTab::Terminals),
+            ..Model::default()
+        };
+        let previous = model.main.clone();
+
+        assert!(model.open_document("/repo/app.bin"));
+        model.fail_open("/repo/app.bin", previous);
+
+        assert_eq!(model.main, Some(MainTab::Terminals));
+        assert!(model.document("/repo/app.bin").is_none());
+    }
+
+    #[test]
+    fn two_refused_first_reads_end_on_the_terminals() {
+        let mut model = Model {
+            main: Some(MainTab::Terminals),
+            ..Model::default()
+        };
+        let before_a = model.main.clone();
+        model.open_document("/repo/a.bin");
+        let before_b = model.main.clone();
+        model.open_document("/repo/b.bin");
+
+        model.fail_open("/repo/a.bin", before_a);
+        model.fail_open("/repo/b.bin", before_b);
+
+        assert_eq!(model.main_tab(), MainTab::Terminals);
+    }
+
+    #[test]
+    fn a_preview_closed_while_the_read_ran_is_not_restored() {
+        let mut model = Model::default();
+        model.open_preview("/repo/README.md");
+        let previous = model.main.clone();
+        model.open_document("/repo/app.bin");
+        model.previews.clear();
+
+        model.fail_open("/repo/app.bin", previous);
+
+        assert_eq!(model.main_tab(), MainTab::Terminals);
+    }
+
+    #[test]
+    fn a_refused_reread_keeps_the_open_document() {
+        let mut model = Model::default();
+        model.open_document("/repo/a.txt");
+        model.apply_document("/repo/a.txt".into(), "a".into(), "r".into(), None);
+
+        model.fail_open("/repo/a.txt", None);
+
+        assert_eq!(model.main, Some(MainTab::Document("/repo/a.txt".into())));
     }
 
     #[test]

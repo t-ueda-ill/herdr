@@ -480,7 +480,7 @@ worktree コマンドはライフサイクルイベントも発行します。`w
 
 `pane.open_editor` は必須の絶対パス `path` でファイルを受け取り、ペインのシェル環境の `${EDITOR:-vi}` を対象ペインの上のズームしたオーバーレイペインで起動します。結果はエディタペインの `pane_info` です。エディタが終了するとオーバーレイが閉じ、元のフォーカスとズームに戻ります。存在しないファイルは、エディタが保存したときにだけ作られます。
 
-`pane.open_file` は同じ対象の決め方でファイルを開き、省略可能なパラメーターを 2 つ受け取ります。`line`（1 以上）を指定すると、受け付けることが分かっているプログラム（`vi`、`vim`、`nvim`、`nano`、`emacs`、`less`、`more` など。BusyBox のアプレットは除く）には `+line` を渡してその行から開きます。それ以外のプログラムではファイルの先頭から開きます。`mode` は `editor`（既定）か `pager` です。`pager` は `$PAGER`、なければ `less`、なければ `more`、なければ `cat` を実行します。`less` 以外のページャは終了後に `[press Enter]` で入力を待ち、GNU の `less` には `-+F` を付けます。`pager` では、存在しないファイルに `not_found` を返します。どちらのモードでも、ディレクトリには `invalid_params` を返します。結果はオーバーレイペインの `pane_info` です。Windows のサーバーはこのメソッドを提示しません。提示されていないとき、クライアントは `pane.open_editor` にフォールバックし、行指定なしでエディタを開きます。
+`pane.open_file` は同じ対象の決め方でファイルを開き、省略可能なパラメーターを 2 つ受け取ります。`line`（1 以上）を指定すると、受け付けることが分かっているプログラム（`vi`、`vim`、`nvim`、`nano`、`emacs`、`less`、`more` など。BusyBox のアプレットは除く）には `+line` を渡してその行から開きます。それ以外のプログラムではファイルの先頭から開きます。`mode` は `editor`（既定）か `pager` です。`pager` は `$PAGER`、なければ `less`、なければ `more`、なければ `cat` を実行します。`less` 以外のページャは終了後に `[press Enter]` で入力を待ち、GNU の `less` には `-+F` を付けます。`pager` では、存在しないファイルに `not_found` を、先頭 8000 バイトに NUL バイトを含むファイルに `binary_file` を返します。どちらのモードでも、ディレクトリには `invalid_params` を返します。結果はオーバーレイペインの `pane_info` です。Windows のサーバーはこのメソッドを提示しません。提示されていないとき、クライアントは `pane.open_editor` にフォールバックし、行指定なしでエディタを開きます。
 
 ```json
 { "id": "req_3", "method": "pane.open_file", "params": { "path": "/home/me/app/src/main.rs", "line": 42, "mode": "pager" } }
@@ -524,6 +524,7 @@ worktree コマンドはライフサイクルイベントも発行します。`w
 | --- | --- |
 | `invalid_params` | `path` が相対パス、`pane.open_editor` または `pane.open_file` にディレクトリが渡された、または `pane_id` が `workspace_id` に属さない |
 | `not_found` | `directory.list` または `directory.index` の `path` が存在しない、または `mode: "pager"` で開くファイルが存在しない |
+| `binary_file` | `mode: "pager"` で開くファイルの先頭 8000 バイトに NUL バイトがある |
 | `not_a_directory` | `directory.list` にファイルが渡された |
 | `permission_denied` | ディレクトリを読み取れない |
 | `directory_read_failed` | その他のファイルシステムのエラー |

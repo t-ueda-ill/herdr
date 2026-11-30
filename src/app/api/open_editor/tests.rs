@@ -266,6 +266,156 @@ async fn open_file_needs_an_existing_file_only_for_the_pager() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Runs a pager request through its worker and the event it sends back,
+/// as the server does.
+async fn open_in_pager(app: &mut App, path: &Path) -> String {
+    let (respond_to, response_rx) = std::sync::mpsc::channel();
+    let request = crate::api::schema::Request {
+        id: "open".into(),
+        method: crate::api::schema::Method::PaneOpenFile(open_params(
+            path,
+            None,
+            crate::api::schema::OpenFileMode::Pager,
+        )),
+    };
+    assert!(app.handle_deferred_host_pager_request(request, respond_to));
+    let event = tokio::time::timeout(std::time::Duration::from_secs(10), app.event_rx.recv())
+        .await
+        .expect("the probe should finish")
+        .expect("an event");
+    let AppEvent::HostPagerProbed(result) = event else {
+        panic!("unexpected event: {event:?}");
+    };
+    app.handle_host_pager_probed_with(*result, recording_opener);
+    response_rx.try_recv().expect("answered")
+}
+
+#[tokio::test]
+async fn the_pager_refuses_a_binary_file_but_the_editor_opens_it() {
+    use crate::api::schema::OpenFileMode;
+    let (mut app, _, _, _) = app_with_two_panes();
+    let (dir, _) = file_in_temp_dir("open-binary");
+    let binary = dir.join("image.bin");
+    std::fs::write(&binary, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
+
+    let pager = open_in_pager(&mut app, &binary).await;
+
+    assert_eq!(error_code(&pager), "binary_file");
+    assert!(app.overlay_panes.is_empty());
+    let editor = app.handle_pane_open_file_with(
+        "open".into(),
+        open_params(&binary, None, OpenFileMode::Editor),
+        recording_opener,
+    );
+    assert!(
+        serde_json::from_str::<SuccessResponse>(&editor).is_ok(),
+        "{editor}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn the_pager_shows_text_that_is_not_utf8() {
+    let (mut app, _, _, _) = app_with_two_panes();
+    let (dir, _) = file_in_temp_dir("open-sjis");
+    let sjis = dir.join("sjis.txt");
+    std::fs::write(&sjis, b"\x82\xa0\x82\xa2\n").unwrap();
+
+    let pager = open_in_pager(&mut app, &sjis).await;
+
+    assert!(
+        serde_json::from_str::<SuccessResponse>(&pager).is_ok(),
+        "{pager}"
+    );
+    assert_eq!(app.overlay_panes.len(), 1);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn the_pager_check_answers_for_a_fifo_instead_of_waiting_for_a_writer() {
+    let (mut app, _, _, _) = app_with_two_panes();
+    let (dir, _) = file_in_temp_dir("open-fifo");
+    let fifo = dir.join("pipe");
+    let c_path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+
+    let pager = open_in_pager(&mut app, &fifo).await;
+
+    assert!(
+        serde_json::from_str::<SuccessResponse>(&pager).is_ok(),
+        "{pager}"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn a_pager_request_naming_no_pane_keeps_the_pane_focused_when_it_was_sent() {
+    let (mut app, _, _, other_id) = app_with_two_panes();
+    let (dir, file) = file_in_temp_dir("open-pinned");
+    let (respond_to, response_rx) = std::sync::mpsc::channel();
+    let request = crate::api::schema::Request {
+        id: "open".into(),
+        method: crate::api::schema::Method::PaneOpenFile(open_params(
+            &file,
+            None,
+            crate::api::schema::OpenFileMode::Pager,
+        )),
+    };
+    assert!(app.handle_deferred_host_pager_request(request, respond_to));
+    let event = tokio::time::timeout(std::time::Duration::from_secs(10), app.event_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, other) = app.parse_pane_id(&other_id).unwrap();
+    app.state.workspaces[0].tabs[0].layout.focus_pane(other);
+    let AppEvent::HostPagerProbed(result) = event else {
+        panic!("unexpected event");
+    };
+
+    assert!(!app.handle_host_pager_probed_with(*result, recording_opener));
+
+    assert_eq!(
+        error_code(&response_rx.try_recv().unwrap()),
+        "stale_pane_target"
+    );
+    assert!(app.overlay_panes.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn the_pager_rechecks_focus_after_the_probe() {
+    let (mut app, _, _, other_id) = app_with_two_panes();
+    let (dir, file) = file_in_temp_dir("open-refocus");
+    let (respond_to, response_rx) = std::sync::mpsc::channel();
+    let mut params = open_params(&file, None, crate::api::schema::OpenFileMode::Pager);
+    params.pane_id = Some(
+        app.public_pane_id(0, app.state.workspaces[0].tabs[0].root_pane)
+            .unwrap(),
+    );
+    let request = crate::api::schema::Request {
+        id: "open".into(),
+        method: crate::api::schema::Method::PaneOpenFile(params),
+    };
+    assert!(app.handle_deferred_host_pager_request(request, respond_to));
+    let event = tokio::time::timeout(std::time::Duration::from_secs(10), app.event_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let (_, other) = app.parse_pane_id(&other_id).unwrap();
+    app.state.workspaces[0].tabs[0].layout.focus_pane(other);
+    let AppEvent::HostPagerProbed(result) = event else {
+        panic!("unexpected event");
+    };
+
+    assert!(!app.handle_host_pager_probed_with(*result, recording_opener));
+
+    assert_eq!(
+        error_code(&response_rx.try_recv().unwrap()),
+        "stale_pane_target"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn open_file_rejects_line_zero_as_invalid_params() {
     let decoded = serde_json::from_value::<crate::api::schema::PaneOpenFileParams>(

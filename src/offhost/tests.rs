@@ -1308,6 +1308,61 @@ fn probe_openable_refuses_directories_and_a_missing_file_only_for_the_pager() {
 }
 
 #[test]
+fn probe_openable_refuses_a_binary_file_only_for_the_pager() {
+    use crate::api::schema::OpenFileMode;
+    for shell in shells() {
+        let dir = TempDir::new("probe-binary");
+        let binary = dir.file("image.bin", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR");
+        let sjis = dir.file("sjis.txt", b"\x82\xa0\x82\xa2\n");
+        let mut late = vec![b'a'; 9000];
+        late.push(0);
+        let late = dir.file("late-nul.txt", &late);
+        let (binary, sjis, late) = (
+            binary.to_str().unwrap(),
+            sjis.to_str().unwrap(),
+            late.to_str().unwrap(),
+        );
+
+        assert_eq!(
+            ops::probe_openable(&shell, binary, OpenFileMode::Pager)
+                .unwrap_err()
+                .0,
+            "binary_file"
+        );
+        assert!(ops::probe_openable(&shell, binary, OpenFileMode::Editor).is_ok());
+        assert!(ops::probe_openable(&shell, sjis, OpenFileMode::Pager).is_ok());
+        assert!(ops::probe_openable(&shell, late, OpenFileMode::Pager).is_ok());
+    }
+}
+
+#[test]
+fn the_editor_probe_reads_no_content() {
+    use crate::api::schema::OpenFileMode;
+    let dir = TempDir::new("probe-editor-reads");
+    let file = dir.file("a.txt", b"text\n");
+    let tools = TempDir::new("probe-editor-dd");
+    let marker = tools.path().join("dd-ran");
+    let dd = tools.file(
+        "dd",
+        format!("#!/bin/sh\n: > '{}'\n", marker.display()).as_bytes(),
+    );
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&dd, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut shell = LocalShell::sh();
+    shell.tool_dir = Some(tools.path().to_owned());
+
+    assert!(ops::probe_openable(&shell, file.to_str().unwrap(), OpenFileMode::Editor).is_ok());
+
+    assert!(!marker.exists());
+}
+
+#[test]
+fn the_probe_reads_as_many_bytes_as_the_host_check() {
+    let block = format!("bs={}", crate::files::BINARY_SNIFF_BYTES);
+    assert!(ops::PROBE_OPEN_SCRIPT.contains(&block));
+}
+
+#[test]
 fn stat_counts_a_readable_unsearchable_directory_and_names_a_hidden_path_denied() {
     use std::os::unix::fs::PermissionsExt;
     // Root reads and searches everything, so the permissions prove nothing.

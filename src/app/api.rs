@@ -81,6 +81,7 @@ impl App {
                 true
             }
             AppEvent::PaneEditorProbed(result) => self.handle_pane_editor_probed(*result),
+            AppEvent::HostPagerProbed(result) => self.handle_host_pager_probed(*result),
             AppEvent::SshOpenFinished(result) => {
                 self.handle_ssh_open_finished(*result);
                 true
@@ -292,6 +293,11 @@ impl App {
 
         if let AppEvent::PaneEditorProbed(result) = ev {
             self.handle_pane_editor_probed(*result);
+            return Vec::new();
+        }
+
+        if let AppEvent::HostPagerProbed(result) = ev {
+            self.handle_host_pager_probed(*result);
             return Vec::new();
         }
 

@@ -108,6 +108,16 @@ pub struct PaneEditorProbeResult {
     pub(crate) respond_to: std::sync::mpsc::Sender<String>,
 }
 
+/// The binary check of a host file for `pane.open_file` in the pager, made
+/// off the app thread.
+#[derive(Debug)]
+pub struct HostPagerProbeResult {
+    pub(crate) id: String,
+    pub(crate) params: crate::api::schema::PaneOpenFileParams,
+    pub(crate) binary: bool,
+    pub(crate) respond_to: std::sync::mpsc::Sender<String>,
+}
+
 /// Running containers for a `container.list` request, listed off the app thread.
 #[derive(Debug)]
 pub struct ContainerListResult {
@@ -328,6 +338,8 @@ pub enum AppEvent {
     },
     /// Background path probe completed for an API `pane.directory.open_editor` request.
     PaneEditorProbed(Box<PaneEditorProbeResult>),
+    /// Background binary check completed for a host `pane.open_file` pager request.
+    HostPagerProbed(Box<HostPagerProbeResult>),
     /// Background copy of a client clipboard image into a container pane finished.
     ClipboardImageStaged(Box<ClipboardImageStagedResult>),
     /// Background ssh config lookup completed for an API `ssh.open` request.

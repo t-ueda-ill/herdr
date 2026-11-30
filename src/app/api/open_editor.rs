@@ -73,7 +73,115 @@ impl App {
         )
     }
 
-    /// `must_exist`: a pager has nothing to show for a missing file, while an
+    /// Starts `pane.open_file` in the pager on a worker, which refuses a
+    /// binary file before the overlay opens. Returns false for any other
+    /// request so the caller keeps dispatching it.
+    /// Why a worker: reading even 8000 bytes can stall on NFS or FUSE, and
+    /// the app thread serves every pane.
+    /// Why only the pager: an editor is asked for on purpose, and a hex mode
+    /// or `xxd` can make sense of the bytes there.
+    pub(crate) fn handle_deferred_host_pager_request(
+        &mut self,
+        request: crate::api::schema::Request,
+        respond_to: std::sync::mpsc::Sender<String>,
+    ) -> bool {
+        let crate::api::schema::Request { id, method } = request;
+        let crate::api::schema::Method::PaneOpenFile(params) = method else {
+            return false;
+        };
+        if params.mode != OpenFileMode::Pager {
+            let _ = respond_to.send(self.handle_pane_open_file(id, params));
+            return true;
+        }
+        let path = match requested_path(&params.path) {
+            Ok(path) => path,
+            Err((code, message)) => {
+                let _ = respond_to.send(encode_error(id, code, message));
+                return true;
+            }
+        };
+        // Why pinned now: a request naming no pane means the one focused
+        // when it was sent; resolved after the probe, it would be whichever
+        // pane took focus meanwhile.
+        let mut params = params;
+        let target = self
+            .directory_target(params.workspace_id.as_deref(), params.pane_id.as_deref())
+            .and_then(|target| match target {
+                (Some(ws_idx), Some(pane)) => self
+                    .public_pane_id(ws_idx, pane)
+                    .ok_or_else(|| ("pane_not_found", "no focused pane".to_owned())),
+                _ => Err(("pane_not_found", "no focused pane".to_owned())),
+            });
+        match target {
+            Ok(pane_id) => params.pane_id = Some(pane_id),
+            Err((code, message)) => {
+                let _ = respond_to.send(encode_error(id, code, message));
+                return true;
+            }
+        }
+        let Some(permit) = self.try_acquire_directory_slot(&id, &respond_to) else {
+            return true;
+        };
+        let event_tx = self.event_tx.clone();
+        let job = (id, params, respond_to, permit);
+        let spawned = crate::thread_spawn::spawn_named_with(
+            "herdr-host-pager-probe",
+            job,
+            move |(id, params, respond_to, _permit)| {
+                let binary = crate::files::read_prefix(&path, crate::files::BINARY_SNIFF_BYTES)
+                    .is_ok_and(|prefix| crate::files::looks_binary(&prefix));
+                let _ = event_tx.blocking_send(crate::events::AppEvent::HostPagerProbed(Box::new(
+                    crate::events::HostPagerProbeResult {
+                        id,
+                        params,
+                        binary,
+                        respond_to,
+                    },
+                )));
+            },
+        );
+        if let Err(((id, _, respond_to, _), err)) = spawned {
+            tracing::warn!(err = %err, "failed to spawn host pager probe thread");
+            let _ = respond_to.send(encode_error(
+                id,
+                "editor_failed",
+                format!("could not start the pager: {err}"),
+            ));
+        }
+        true
+    }
+
+    /// Opens the pager the probe cleared, looking the pane up again: it may
+    /// have lost focus or died meanwhile. Returns whether an overlay opened.
+    pub(crate) fn handle_host_pager_probed(
+        &mut self,
+        result: crate::events::HostPagerProbeResult,
+    ) -> bool {
+        self.handle_host_pager_probed_with(result, crate::platform::file_open_argv)
+    }
+
+    fn handle_host_pager_probed_with(
+        &mut self,
+        result: crate::events::HostPagerProbeResult,
+        open_argv: OpenArgv,
+    ) -> bool {
+        let crate::events::HostPagerProbeResult {
+            id,
+            params,
+            binary,
+            respond_to,
+        } = result;
+        let response = if binary {
+            encode_error(id, "binary_file", crate::files::BINARY_PAGER_MESSAGE)
+        } else {
+            self.handle_pane_open_file_with(id, params, open_argv)
+        };
+        let opened = serde_json::from_str::<crate::api::schema::SuccessResponse>(&response).is_ok();
+        let _ = respond_to.send(response);
+        opened
+    }
+
+    /// `pager`: a pager has nothing to show for a missing file, while an
     /// editor creates it on save.
     fn open_overlay_on_file(
         &mut self,
@@ -81,7 +189,7 @@ impl App {
         workspace_id: Option<&str>,
         pane_id: Option<&str>,
         path: &str,
-        must_exist: bool,
+        pager: bool,
         argv: impl FnOnce(&Path) -> std::io::Result<Vec<String>>,
     ) -> String {
         let path = match requested_path(path) {
@@ -95,7 +203,7 @@ impl App {
                 format!("path is a directory: {}", path.display()),
             );
         }
-        if must_exist && !path.exists() {
+        if pager && !path.exists() {
             return encode_error(id, "not_found", format!("not found: {}", path.display()));
         }
         let (ws_idx, pane_id) = match self.directory_target(workspace_id, pane_id) {

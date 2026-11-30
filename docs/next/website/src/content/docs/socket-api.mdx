@@ -559,7 +559,7 @@ The Git calls of one request share a 5-second deadline. When Git is missing, ref
 
 `pane.open_editor` takes a required absolute `path` to a file and runs `${EDITOR:-vi}` from the pane's shell environment in a zoomed overlay pane over the target. The result is `pane_info` for the editor pane. When the editor exits, the overlay closes and the previous focus and zoom return. A missing file is created only if the editor saves it.
 
-`pane.open_file` opens a file the same way, with the same target rules, and adds two optional parameters: `line` (1 or more) starts at that line by passing `+line` to programs known to accept it (such as `vi`, `vim`, `nvim`, `nano`, `emacs`, `less`, and `more`, but not their BusyBox applets); others open at the top, and `mode` is `editor` (the default) or `pager`. `pager` runs `$PAGER`, else `less`, else `more`, else `cat`; every pager but `less` is followed by a `[press Enter]` prompt, and GNU `less` gets `-+F`. It answers `not_found` for a missing file. A directory is `invalid_params` in both modes. The result is `pane_info` for the overlay pane. The method is not advertised by a Windows server; a client that does not see it falls back to `pane.open_editor`, without the line and with the editor.
+`pane.open_file` opens a file the same way, with the same target rules, and adds two optional parameters: `line` (1 or more) starts at that line by passing `+line` to programs known to accept it (such as `vi`, `vim`, `nvim`, `nano`, `emacs`, `less`, and `more`, but not their BusyBox applets); others open at the top, and `mode` is `editor` (the default) or `pager`. `pager` runs `$PAGER`, else `less`, else `more`, else `cat`; every pager but `less` is followed by a `[press Enter]` prompt, and GNU `less` gets `-+F`. It answers `not_found` for a missing file and `binary_file` for a file with a NUL byte in its first 8000 bytes. A directory is `invalid_params` in both modes. The result is `pane_info` for the overlay pane. The method is not advertised by a Windows server; a client that does not see it falls back to `pane.open_editor`, without the line and with the editor.
 
 ```json
 { "id": "req_3", "method": "pane.open_file", "params": { "path": "/home/me/app/src/main.rs", "line": 42, "mode": "pager" } }
@@ -603,6 +603,7 @@ Errors:
 | --- | --- |
 | `invalid_params` | `path` is relative, `pane.open_editor` or `pane.open_file` got a directory, or `pane_id` is not in `workspace_id` |
 | `not_found` | the `path` of `directory.list` or `directory.index` does not exist, or the file for `mode: "pager"` does not exist |
+| `binary_file` | the file for `mode: "pager"` has a NUL byte in its first 8000 bytes |
 | `not_a_directory` | `directory.list` got a file |
 | `permission_denied` | the directory cannot be read |
 | `directory_read_failed` | another filesystem error |
