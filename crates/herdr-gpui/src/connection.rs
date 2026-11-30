@@ -60,6 +60,46 @@ impl Target {
         !matches!(self, Self::Local { .. })
     }
 
+    /// The command that runs `herdr update --handoff` where the server runs.
+    /// Why `--handoff`: without a terminal, an update that must stop the
+    /// server ends in an error, while a handoff keeps the panes running.
+    pub fn update_command(&self) -> Command {
+        let line = "exec herdr update --handoff";
+        let mut command = match self {
+            Self::Local { program } => {
+                let mut command = Command::new(program);
+                command.arg("update").arg("--handoff");
+                command
+                    .env_remove("HERDR_SOCKET_PATH")
+                    .env_remove("HERDR_CLIENT_SOCKET_PATH")
+                    .env_remove("HERDR_ENV");
+                command
+            }
+            Self::Wsl { distribution } => {
+                let mut command = Command::new("wsl.exe");
+                if let Some(distribution) = distribution {
+                    command.arg("--distribution").arg(distribution);
+                }
+                command.arg("--exec").arg("sh").arg("-lc").arg(line);
+                command
+            }
+            Self::Ssh { destination } => {
+                let mut command = Command::new("ssh");
+                command
+                    .arg("-T")
+                    .arg("-o")
+                    .arg("BatchMode=yes")
+                    .arg("-o")
+                    .arg("ConnectTimeout=10")
+                    .arg(destination)
+                    .arg(line);
+                command
+            }
+        };
+        hide_console(&mut command);
+        command
+    }
+
     /// The command whose stdio is the bridge to `session`.
     pub fn bridge_command(&self, session: &str) -> Command {
         // Why the marker first: a login shell's profile may print a banner,
@@ -202,6 +242,10 @@ pub fn hello(surface_size: ClientSurfaceSize, cell_px: (u32, u32)) -> ClientMess
     }
 }
 
+/// Why the welcome was refused when the server is too old or too new for
+/// this window; the window offers to update the server when it sees it.
+pub const INCOMPATIBLE_SERVER: &str = "the server has no compatible endpoint core; update it";
+
 /// Checks the server's answer to the hello; returns the advertised methods.
 pub fn accept_welcome(message: ServerMessage) -> Result<Vec<String>, String> {
     let ServerMessage::EndpointControl { kind, data } = message else {
@@ -221,7 +265,7 @@ pub fn accept_welcome(message: ServerMessage) -> Result<Vec<String>, String> {
         || welcome.input_codec != INPUT_CODEC_V1
         || welcome.blob_codec != BLOB_CODEC_V1
     {
-        return Err("the server has no compatible endpoint core; update it".into());
+        return Err(INCOMPATIBLE_SERVER.into());
     }
     Ok(welcome.methods)
 }
@@ -466,14 +510,14 @@ fn message_name(message: &ServerMessage) -> String {
 /// Keeps `wsl.exe` and ssh from opening a console window of their own when
 /// the app has none.
 #[cfg(windows)]
-fn hide_console(command: &mut Command) {
+pub fn hide_console(command: &mut Command) {
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]
-fn hide_console(_command: &mut Command) {}
+pub fn hide_console(_command: &mut Command) {}
 
 fn framing(error: herdr::protocol::FramingError) -> io::Error {
     io::Error::other(error.to_string())
@@ -514,6 +558,72 @@ mod tests {
         ));
         assert!(Target::parse("wsl:-u", "herdr").is_err());
         assert!(Target::parse("-oProxyCommand=x", "herdr").is_err());
+    }
+
+    #[test]
+    fn the_server_update_runs_a_handoff_where_the_server_runs() {
+        let wsl = Target::Wsl {
+            distribution: Some("Ubuntu".into()),
+        }
+        .update_command();
+        assert_eq!(wsl.get_program(), "wsl.exe");
+        assert_eq!(
+            args(&wsl),
+            [
+                "--distribution",
+                "Ubuntu",
+                "--exec",
+                "sh",
+                "-lc",
+                "exec herdr update --handoff"
+            ]
+        );
+
+        let ssh = Target::Ssh {
+            destination: "dev".into(),
+        }
+        .update_command();
+        assert_eq!(ssh.get_program(), "ssh");
+        assert_eq!(
+            args(&ssh),
+            [
+                "-T",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "dev",
+                "exec herdr update --handoff"
+            ]
+        );
+
+        let local = Target::Local {
+            program: "/opt/herdr".into(),
+        }
+        .update_command();
+        assert_eq!(local.get_program(), "/opt/herdr");
+        assert_eq!(args(&local), ["update", "--handoff"]);
+    }
+
+    #[test]
+    fn an_incompatible_server_is_told_apart_from_other_refusals() {
+        let welcome = |generation: u32| ServerMessage::EndpointControl {
+            kind: ENDPOINT_WELCOME_KIND.into(),
+            data: serde_json::json!({
+                "generation": generation,
+                "server_version": "0.9.518",
+                "snapshot_codec": SNAPSHOT_CODEC_V1,
+                "surface_codec": SURFACE_CODEC_V1,
+                "input_codec": INPUT_CODEC_V1,
+                "blob_codec": BLOB_CODEC_V1,
+                "methods": [],
+            })
+            .to_string(),
+        };
+        assert_eq!(
+            accept_welcome(welcome(ENDPOINT_PROTOCOL_GENERATION + 1)),
+            Err(INCOMPATIBLE_SERVER.to_owned())
+        );
     }
 
     #[test]

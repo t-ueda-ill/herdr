@@ -158,6 +158,13 @@ impl HerdrApp {
                         if index == this.active {
                             this.model.status = format!("could not connect: {error}");
                         }
+                        if error.to_string() == crate::connection::INCOMPATIBLE_SERVER {
+                            let reason = format!(
+                                "The herdr on {} does not match this window. Update it to connect.",
+                                this.links[index].label
+                            );
+                            this.offer_server_update(index, reason, false);
+                        }
                         this.schedule_reconnect(index, window, cx);
                         cx.notify();
                     });

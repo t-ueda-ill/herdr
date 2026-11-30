@@ -993,6 +993,17 @@ impl HerdrApp {
                         )
                         .child(
                             row()
+                                .child(div().w(px(160.)).text_sm().child("Updates"))
+                                .child(choice("update-check", "Look for new versions", settings.update_check).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.settings.update_check = !this.settings.update_check;
+                                        this.save_settings();
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
+                        .child(
+                            row()
                                 .pt_2()
                                 .child(small("settings-integrations".into(), "Agent integrations…").on_click(
                                     cx.listener(|this, _, _, cx| {
