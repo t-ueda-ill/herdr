@@ -204,6 +204,11 @@ impl Vim {
         if matches!(self.mode, Mode::Normal) {
             // Why from the editor in normal mode: a click moves the caret.
             self.head = cursor;
+        } else {
+            // Why kept inside the text: the disk can replace it under a
+            // selection, leaving offsets past its end or inside a character.
+            self.head = floor_char(text, self.head);
+            self.anchor = floor_char(text, self.anchor);
         }
         let character = typed_char(key);
         let effects = match self.wait.take() {
@@ -537,7 +542,8 @@ impl Vim {
     }
 
     fn find(&mut self, text: &str, find: Find, character: char, repeated: bool) -> Vec<Effect> {
-        let count = self.count.take().unwrap_or(1);
+        let before = self.operator.map_or(1, |(_, count)| count);
+        let count = self.count.take().unwrap_or(1) * before;
         let start = line_start(text, self.head);
         let end = line_end(text, self.head);
         let line = &text[start..end];
@@ -1942,6 +1948,18 @@ mod tests {
             0,
             "a stale offset falls back to its character"
         );
+    }
+
+    #[test]
+    fn counts_before_an_operator_reach_finds_and_a_stale_selection_survives_a_reload() {
+        check("|a,b,c", "2df,", "|c");
+        check("|a,b,c", "d2f,", "|c");
+        let mut vim = Vim::default();
+        run_with(&mut vim, "|abcdef", "vlllll");
+        assert_eq!(vim.mode(), Mode::Visual);
+        // The disk replaced the text under the selection.
+        let (shown, _) = run_with(&mut vim, "|a", "h");
+        assert_eq!(shown, "|a");
     }
 
     #[test]

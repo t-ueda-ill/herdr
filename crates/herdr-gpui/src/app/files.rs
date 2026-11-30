@@ -48,6 +48,11 @@ impl HerdrApp {
                     let clamped = crate::vim::normal_clamp(editor.value().as_ref(), at);
                     editor.set_selected_range(clamped..clamped, cx);
                 });
+                // Why back to normal mode: a selection or a half-typed
+                // command was made against the text the disk replaced.
+                if self.vim_path.as_deref() == Some(path) {
+                    self.vim.reset();
+                }
             }
             return;
         }
