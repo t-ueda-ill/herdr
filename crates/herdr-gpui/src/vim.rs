@@ -293,8 +293,9 @@ impl Vim {
     /// The motion `name` names, moved or applied to the pending operator.
     fn motion_for(&mut self, text: &str, name: char) -> Option<Vec<Effect>> {
         let head = self.head;
-        let explicit = self.count;
-        let count = explicit.unwrap_or(1);
+        let before = self.operator.map_or(1, |(_, count)| count);
+        let explicit = self.count.map(|count| count * before);
+        let count = explicit.unwrap_or(before);
         let column = self.column(text);
         let (target, span, keep_column) = match name {
             'h' => (
@@ -370,7 +371,14 @@ impl Vim {
                 };
                 self.want_column = Some(usize::MAX);
                 self.count = None;
-                return Some(self.move_to(text, target, Span::Inclusive, true));
+                // Why exclusive under an operator: the target is the line
+                // break itself, which `d$` keeps.
+                let span = if self.operator.is_some() {
+                    Span::Exclusive
+                } else {
+                    Span::Inclusive
+                };
+                return Some(self.move_to(text, target, span, true));
             }
             'G' => {
                 let line = explicit.map_or(line_count(text), |line| line.max(1)) - 1;
@@ -630,7 +638,7 @@ impl Vim {
             let linewise = linewise || matches!(name, 'X' | 'D' | 'S' | 'C' | 'Y');
             let range = if linewise {
                 line_start(text, range.start)
-                    ..line_end(text, range.end.saturating_sub(1).max(range.start))
+                    ..line_end(text, prev_char(text, range.end).max(range.start))
             } else {
                 range
             };
@@ -742,9 +750,8 @@ impl Vim {
                 }
                 Some(_) => return self.cancel(),
                 None => {
-                    // Why kept apart: `2d3w` deletes six words.
-                    self.operator = Some((operator, 1));
-                    self.count = (count != 1).then_some(count);
+                    // Why kept apart: `2d3w` deletes six words, not 23.
+                    self.operator = Some((operator, count));
                     return Vec::new();
                 }
             }
@@ -845,12 +852,17 @@ impl Vim {
                     return Vec::new();
                 }
                 let changed: String = text[head..stop].chars().map(toggle_case).collect();
+                // Why from the edited text: a case change can change a
+                // character's length (`İ` lowers to two characters).
+                let mut after = text.to_owned();
+                after.replace_range(head..stop, &changed);
+                let caret = normal_clamp(&after, head + changed.len()).max(head);
                 vec![
                     Effect::Edit {
                         range: head..stop,
                         text: changed,
                     },
-                    Effect::Cursor(normal_clamp(text, stop).max(head)),
+                    Effect::Cursor(caret),
                 ]
             }
             'J' => self.join(text, count, true),
@@ -1072,8 +1084,15 @@ impl Vim {
             }
             Operator::Indent | Operator::Outdent => {
                 self.mode = Mode::Normal;
-                let start = line_start(text, range.start);
-                let end = line_end(text, range.end.saturating_sub(1).max(range.start));
+                // Why past a leading break: the last line is taken with the
+                // break before it, which belongs to the line above.
+                let first = if linewise && text[range.clone()].starts_with('\n') {
+                    range.start + 1
+                } else {
+                    range.start
+                };
+                let start = line_start(text, first);
+                let end = line_end(text, prev_char(text, range.end).max(range.start));
                 let block = &text[start..end];
                 let changed = block
                     .split('\n')
@@ -1229,20 +1248,30 @@ fn char_at(text: &str, at: usize) -> Option<char> {
     text.get(at..).and_then(|rest| rest.chars().next())
 }
 
+/// `at` moved back onto a character boundary. Why: an offset can come from
+/// an older text, such as the caret kept across a reload from disk.
+pub fn floor_char(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
+}
+
 pub fn line_start(text: &str, at: usize) -> usize {
-    text[..at.min(text.len())]
+    text[..floor_char(text, at)]
         .rfind('\n')
         .map_or(0, |index| index + 1)
 }
 
 pub fn line_end(text: &str, at: usize) -> usize {
-    let at = at.min(text.len());
+    let at = floor_char(text, at);
     text[at..].find('\n').map_or(text.len(), |index| at + index)
 }
 
 /// Normal mode keeps the caret on a character, never past a line's last.
 pub fn normal_clamp(text: &str, at: usize) -> usize {
-    let at = at.min(text.len());
+    let at = floor_char(text, at);
     let start = line_start(text, at);
     let end = line_end(text, at);
     if at >= end && end > start {
@@ -1896,6 +1925,23 @@ mod tests {
         assert_eq!(vim.status(), "-- NORMAL --");
         check("|a\nb\nc", ":3<cr>", "a\nb\n|c");
         check("|a", ":nope<cr>", "|a");
+    }
+
+    #[test]
+    fn review_cases_keep_offsets_on_characters_and_counts_multiplied() {
+        check("|日", "Vd", "|");
+        check("|日", ">>", "    |日");
+        check("a\n|b", ">>", "a\n    |b");
+        check("|one\ntwo", "d$", "|\ntwo");
+        assert_eq!(run("|one\ntwo", "c$x"), ("x|\ntwo".into(), Mode::Insert));
+        check("|a b c d e f g h", "2d3w", "|g h");
+        check("|a\nb\nc\nd\ne\nf\ng", "2d3d", "|g");
+        check("|İx", "~", "i\u{307}|x");
+        assert_eq!(
+            normal_clamp("日本", 1),
+            0,
+            "a stale offset falls back to its character"
+        );
     }
 
     #[test]

@@ -700,6 +700,7 @@ impl HerdrApp {
                     if let Some(document) = self.model.document_mut(path) {
                         document.conflict = true;
                     }
+                    self.model.save_failed(path);
                     self.model.status = format!("not saved: {error}");
                 } else {
                     self.model.status = error;
@@ -738,12 +739,16 @@ impl HerdrApp {
                         document.apply_saved(text, revision);
                     }
                     self.model.status = format!("saved {}", self.shown_path(&path));
+                    if self.model.saved_closes(&path) {
+                        self.editors.remove(&path);
+                    }
                     self.request_git_status();
                 }
                 Err(error) => {
                     if let Some(document) = self.model.document_mut(&path) {
                         document.conflict = true;
                     }
+                    self.model.save_failed(&path);
                     self.model.status = format!("not saved: {error}");
                 }
             },

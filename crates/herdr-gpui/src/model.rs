@@ -1271,6 +1271,8 @@ pub fn pane_step(snapshot: &ClientShellSnapshot, delta: isize) -> Option<String>
 pub struct Model {
     /// The pane focused before the current one, for going back to it.
     pub previous_pane: Option<String>,
+    /// The document a `:wq` closes once its save succeeds.
+    close_after_save: Option<String>,
     /// A pane clicked whose focus the server has not reported yet.
     requested_focus: Option<String>,
     pub snapshot: Option<ClientShellSnapshot>,
@@ -1464,6 +1466,31 @@ impl Model {
     ) -> bool {
         let dirty = self.document(path).is_some_and(Document::dirty);
         if dirty && !guard.press(&format!("document:{path}"), now, within) {
+            return false;
+        }
+        self.close_document(path);
+        true
+    }
+
+    /// `:wq`: close `path` once the save under way succeeds.
+    pub fn close_after_save(&mut self, path: &str) {
+        self.close_after_save = Some(path.to_owned());
+    }
+
+    pub fn save_failed(&mut self, path: &str) {
+        if self.close_after_save.as_deref() == Some(path) {
+            self.close_after_save = None;
+        }
+    }
+
+    /// After `path` saved: closes it when a `:wq` waited for that save and
+    /// nothing was typed since. Returns whether it closed.
+    pub fn saved_closes(&mut self, path: &str) -> bool {
+        if self.close_after_save.as_deref() != Some(path) {
+            return false;
+        }
+        self.close_after_save = None;
+        if self.document(path).is_none_or(Document::dirty) {
             return false;
         }
         self.close_document(path);
@@ -1901,6 +1928,32 @@ mod tests {
         snapshot.focused_pane_id = Some("pa2".into());
         model.apply_snapshot(snapshot);
         assert_eq!(model.previous_pane.as_deref(), Some("pa"));
+    }
+
+    #[test]
+    fn write_and_quit_closes_only_after_its_save_succeeds_with_nothing_newer() {
+        let mut model = Model::default();
+        model
+            .documents
+            .push(Document::new("/a".into(), "one".into(), "r1".into()));
+        model.main = Some(MainTab::Document("/a".into()));
+        model.close_after_save("/a");
+        assert!(!model.saved_closes("/b"), "another file's save");
+        model.document_mut("/a").unwrap().text = "two".into();
+        assert!(
+            !model.saved_closes("/a"),
+            "edits newer than the save keep the document open"
+        );
+        model.close_after_save("/a");
+        model
+            .document_mut("/a")
+            .unwrap()
+            .apply_saved("two".into(), "r2".into());
+        assert!(model.saved_closes("/a"));
+        assert!(model.document("/a").is_none());
+        model.close_after_save("/a");
+        model.save_failed("/a");
+        assert!(!model.saved_closes("/a"), "a failed save forgets the close");
     }
 
     #[test]

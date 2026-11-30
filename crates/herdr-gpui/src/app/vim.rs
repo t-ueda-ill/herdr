@@ -58,6 +58,12 @@ impl HerdrApp {
         };
         cx.stop_propagation();
         let mut edited = false;
+        // Why `:wq` waits: the save is a request, and closing a document
+        // before its answer would discard the text if the save failed.
+        let write_quit = effects.contains(&Effect::Save) && effects.contains(&Effect::Close);
+        if write_quit {
+            self.model.close_after_save(&path);
+        }
         for effect in effects {
             match effect {
                 Effect::Edit { range, text } => {
@@ -78,6 +84,7 @@ impl HerdrApp {
                 Effect::Undo => window.dispatch_action(Box::new(gpui_component::input::Undo), cx),
                 Effect::Redo => window.dispatch_action(Box::new(gpui_component::input::Redo), cx),
                 Effect::Save => self.save(&SaveFile, window, cx),
+                Effect::Close if write_quit => {}
                 Effect::Close => self.close_tab(&CloseTab, window, cx),
                 Effect::Status(status) => self.model.status = status,
             }
