@@ -52,6 +52,9 @@ impl HerdrApp {
                 // command was made against the text the disk replaced.
                 if self.vim_path.as_deref() == Some(path) {
                     self.vim.reset();
+                    // Why at once: read-only follows mode changes made by
+                    // keys, and an input method could type in meanwhile.
+                    self.sync_vim_readonly(cx);
                 }
             }
             return;
