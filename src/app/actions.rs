@@ -1812,6 +1812,7 @@ impl AppState {
             AppEvent::WorktreeReadFinished(_) => Vec::new(),
             AppEvent::ContainerOpenFinished(_) => Vec::new(),
             AppEvent::PaneEditorProbed(_) => Vec::new(),
+            AppEvent::HostPagerProbed(_) => Vec::new(),
             AppEvent::ContainerListFinished(_) => Vec::new(),
             AppEvent::OffHostReconnectResolved { .. } => Vec::new(),
             // Client-owned result; the headless server pastes it before the

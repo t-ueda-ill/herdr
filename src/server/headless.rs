@@ -3505,6 +3505,17 @@ impl HeadlessServer {
                 .handle_deferred_pane_directory_api_request(msg.request, msg.respond_to);
             return changed;
         }
+        // The pager's binary check reads the file on a worker; the overlay
+        // opens when its event arrives.
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::PaneOpenFile(params)
+                if params.mode == api::schema::OpenFileMode::Pager
+        ) {
+            self.app
+                .handle_deferred_host_pager_request(msg.request, msg.respond_to);
+            return changed;
+        }
         // Read-only: a worker may read the result file and answers `respond_to` itself.
         if matches!(&msg.request.method, api::schema::Method::TaskResult(_)) {
             self.app

@@ -600,7 +600,7 @@ impl HeadlessServer {
             // The overlay appears now, not when the request arrived, so the
             // reconcile and geometry claim a synchronous `pane.open_editor`
             // gets at request time must happen here.
-            AppEvent::PaneEditorProbed(_) => {
+            AppEvent::PaneEditorProbed(_) | AppEvent::HostPagerProbed(_) => {
                 let spawned = self.app.handle_internal_event_with_render_impact(ev);
                 if spawned {
                     self.reconcile_client_shell_locations();
