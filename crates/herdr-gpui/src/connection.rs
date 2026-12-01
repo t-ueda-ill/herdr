@@ -19,7 +19,7 @@ use herdr::protocol::{
 };
 
 /// Where the server runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     /// This machine, through the `herdr` program at `program`.
     Local { program: String },
@@ -58,6 +58,71 @@ impl Target {
     /// before the protocol starts.
     pub fn needs_ready_marker(&self) -> bool {
         !matches!(self, Self::Local { .. })
+    }
+
+    /// The command that runs `herdr update --handoff` where the server runs.
+    /// Why `--handoff`: without a terminal, an update that must stop the
+    /// server ends in an error, while a handoff keeps the panes running.
+    pub fn update_command(&self) -> Command {
+        self.herdr_command(&["update", "--handoff"], false)
+    }
+
+    /// The command that prints the status of `session`'s server as JSON.
+    /// Why not a connection: the bridge starts a server when none listens,
+    /// and an attached client takes part in the session.
+    pub fn status_command(&self, session: &str) -> Command {
+        self.herdr_command(
+            &["--session", session, "status", "server", "--json"],
+            self.needs_ready_marker(),
+        )
+    }
+
+    /// `herdr` with `args`, run where the server runs, without a terminal.
+    /// With `marked`, the ready marker comes first; why: a login shell's
+    /// banner would otherwise sit in front of output that is parsed.
+    fn herdr_command(&self, args: &[&str], marked: bool) -> Command {
+        let line = || {
+            let words: Vec<String> = args.iter().map(|arg| shell_word(arg)).collect();
+            let marker = if marked {
+                format!(r"printf '\n%s\n' '{READY_MARKER}'; ")
+            } else {
+                String::new()
+            };
+            format!("{marker}exec herdr {}", words.join(" "))
+        };
+        let mut command = match self {
+            Self::Local { program } => {
+                let mut command = Command::new(program);
+                command.args(args);
+                command
+                    .env_remove("HERDR_SOCKET_PATH")
+                    .env_remove("HERDR_CLIENT_SOCKET_PATH")
+                    .env_remove("HERDR_ENV");
+                command
+            }
+            Self::Wsl { distribution } => {
+                let mut command = Command::new("wsl.exe");
+                if let Some(distribution) = distribution {
+                    command.arg("--distribution").arg(distribution);
+                }
+                command.arg("--exec").arg("sh").arg("-lc").arg(line());
+                command
+            }
+            Self::Ssh { destination } => {
+                let mut command = Command::new("ssh");
+                command
+                    .arg("-T")
+                    .arg("-o")
+                    .arg("BatchMode=yes")
+                    .arg("-o")
+                    .arg("ConnectTimeout=10")
+                    .arg(destination)
+                    .arg(line());
+                command
+            }
+        };
+        hide_console(&mut command);
+        command
     }
 
     /// The command whose stdio is the bridge to `session`.
@@ -129,6 +194,11 @@ pub const READY_MARKER: &str = "herdr-remote-output-ready:1";
 /// when it said anything, since that names the cause.
 pub fn explain_failure(error: io::Error, last_stderr: &str) -> io::Error {
     let last = last_stderr.trim();
+    // Why matched on words: the bridge refuses a server from before the
+    // stable endpoint with this sentence and no code (`src/remote/host.rs`).
+    if last.contains("needs one final update") {
+        return io::Error::other(INCOMPATIBLE_SERVER);
+    }
     if last.is_empty() {
         error
     } else {
@@ -163,7 +233,7 @@ pub fn skip_to_ready_marker(reader: &mut impl std::io::BufRead) -> io::Result<()
 }
 
 /// Quotes `value` for a POSIX shell command line.
-fn shell_word(value: &str) -> String {
+pub fn shell_word(value: &str) -> String {
     if value
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
@@ -202,8 +272,19 @@ pub fn hello(surface_size: ClientSurfaceSize, cell_px: (u32, u32)) -> ClientMess
     }
 }
 
-/// Checks the server's answer to the hello; returns the advertised methods.
-pub fn accept_welcome(message: ServerMessage) -> Result<Vec<String>, String> {
+/// Why the welcome was refused when the server is too old or too new for
+/// this window; the window offers to update the server when it sees it.
+pub const INCOMPATIBLE_SERVER: &str = "the server has no compatible endpoint core; update it";
+
+/// What an accepted welcome tells the window about the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Welcome {
+    pub methods: Vec<String>,
+    pub server_version: String,
+}
+
+/// Checks the server's answer to the hello.
+pub fn accept_welcome(message: ServerMessage) -> Result<Welcome, String> {
     let ServerMessage::EndpointControl { kind, data } = message else {
         return Err("the server does not speak the stable endpoint protocol".into());
     };
@@ -213,7 +294,12 @@ pub fn accept_welcome(message: ServerMessage) -> Result<Vec<String>, String> {
     let welcome: EndpointServerWelcome = serde_json::from_str(&data)
         .map_err(|error| format!("invalid endpoint welcome: {error}"))?;
     if let Some(error) = welcome.error {
-        return Err(error.message);
+        // The codes `src/server/client_transport.rs` uses when the versions
+        // do not match; other refusals keep the server's own message.
+        return Err(match error.code.as_str() {
+            "unsupported_generation" | "no_common_core" => INCOMPATIBLE_SERVER.into(),
+            _ => error.message,
+        });
     }
     if welcome.generation != ENDPOINT_PROTOCOL_GENERATION
         || welcome.snapshot_codec != SNAPSHOT_CODEC_V1
@@ -221,9 +307,132 @@ pub fn accept_welcome(message: ServerMessage) -> Result<Vec<String>, String> {
         || welcome.input_codec != INPUT_CODEC_V1
         || welcome.blob_codec != BLOB_CODEC_V1
     {
-        return Err("the server has no compatible endpoint core; update it".into());
+        return Err(INCOMPATIBLE_SERVER.into());
     }
-    Ok(welcome.methods)
+    Ok(Welcome {
+        methods: welcome.methods,
+        server_version: welcome.server_version,
+    })
+}
+
+/// The running server as `herdr status server --json` describes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningServer {
+    pub version: String,
+    /// Whether the server runs an older herdr than the one installed beside
+    /// it; None when the installed herdr does not say.
+    pub outdated: Option<bool>,
+}
+
+/// The running server in `herdr status server --json` output, or why there
+/// is none. With `after_marker`, whatever comes before the ready marker is
+/// dropped first.
+pub fn running_server(output: &[u8], after_marker: bool) -> Result<RunningServer, String> {
+    #[derive(serde::Deserialize)]
+    struct Status {
+        running: bool,
+        version: Option<String>,
+        restart_needed: Option<bool>,
+        server_binary_stale: Option<bool>,
+    }
+    let mut json = output;
+    if after_marker {
+        skip_to_ready_marker(&mut json).map_err(|error| error.to_string())?;
+    }
+    let status: Status = serde_json::from_slice(json)
+        .map_err(|error| format!("unreadable herdr status: {error}"))?;
+    let outdated = match (status.server_binary_stale, status.restart_needed) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    };
+    match (status.running, status.version) {
+        (true, Some(version)) => Ok(RunningServer { version, outdated }),
+        (true, None) => Err("the server did not report its version".into()),
+        (false, _) => Err("the server is not running".into()),
+    }
+}
+
+/// Asks `session`'s server on `target` how it runs, starting nothing.
+pub fn running_server_on(target: &Target, session: &str) -> Result<RunningServer, String> {
+    let output = output_within(&mut target.status_command(session), STATUS_LIMIT)
+        .map_err(|error| format!("could not run herdr status: {error}"))?;
+    running_server(&output.stdout, target.needs_ready_marker())
+        .map_err(|error| status_failure(error, output.status.success(), &output.stderr))
+}
+
+/// How long a status may take. Why bounded: the links of a machine wait
+/// for its update to be checked, and a shell that never ends would keep
+/// them waiting. Why this long: ssh alone may take ConnectTimeout's 10s.
+const STATUS_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Runs `command` like `Command::output`, but stops it after `limit`.
+pub fn output_within(
+    command: &mut Command,
+    limit: std::time::Duration,
+) -> io::Result<std::process::Output> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Why threads: a pipe that fills up would stop the command before it ends.
+    let stdout = read_all(child.stdout.take());
+    let stderr = read_all(child.stderr.take());
+    let deadline = std::time::Instant::now() + limit;
+    let timed_out = || {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("no answer in {}s", limit.as_secs_f32()),
+        )
+    };
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(timed_out());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    // Why the deadline holds here too: a process the command left behind can
+    // keep the pipes open after it ends. Its reader stays until that closes.
+    let collect = |reader: std::sync::mpsc::Receiver<Vec<u8>>| {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        reader.recv_timeout(left).map_err(|_| timed_out())
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: collect(stdout)?,
+        stderr: collect(stderr)?,
+    })
+}
+
+fn read_all(
+    pipe: Option<impl std::io::Read + Send + 'static>,
+) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        let _ = sender.send(bytes);
+    });
+    receiver
+}
+
+/// Why the status could not be read. Why stderr when the command failed:
+/// ssh or the shell then prints nothing on stdout, and the reading error
+/// would blame the output instead of the cause.
+pub fn status_failure(error: String, succeeded: bool, stderr: &[u8]) -> String {
+    let said = String::from_utf8_lossy(stderr);
+    match said.lines().map(str::trim).rfind(|line| !line.is_empty()) {
+        Some(line) if !succeeded => format!("could not run herdr status: {line}"),
+        _ => error,
+    }
 }
 
 /// What the reader thread passes to the window.
@@ -231,6 +440,7 @@ pub fn accept_welcome(message: ServerMessage) -> Result<Vec<String>, String> {
 pub enum Event {
     Connected {
         methods: Vec<String>,
+        server_version: String,
     },
     Snapshot(Box<ClientShellSnapshot>),
     Surface(Box<PaneSurfaceFrame>),
@@ -409,9 +619,18 @@ impl Connection {
         let welcome = read_message::<_, ServerMessage>(&mut reader, MAX_FRAME_SIZE)
             .map_err(framing)
             .map_err(explain)?;
-        let methods = accept_welcome(welcome).map_err(io::Error::other)?;
-        log::info!("endpoint welcome accepted with {} methods", methods.len());
-        emit(Event::Connected { methods });
+        let Welcome {
+            methods,
+            server_version,
+        } = accept_welcome(welcome).map_err(io::Error::other)?;
+        log::info!(
+            "endpoint welcome from herdr {server_version} accepted with {} methods",
+            methods.len()
+        );
+        emit(Event::Connected {
+            methods,
+            server_version,
+        });
         thread::Builder::new()
             .name("herdr-gpui-reader".into())
             .spawn(move || {
@@ -514,6 +733,252 @@ mod tests {
         ));
         assert!(Target::parse("wsl:-u", "herdr").is_err());
         assert!(Target::parse("-oProxyCommand=x", "herdr").is_err());
+    }
+
+    #[test]
+    fn the_server_update_runs_a_handoff_where_the_server_runs() {
+        let wsl = Target::Wsl {
+            distribution: Some("Ubuntu".into()),
+        }
+        .update_command();
+        assert_eq!(wsl.get_program(), "wsl.exe");
+        assert_eq!(
+            args(&wsl),
+            [
+                "--distribution",
+                "Ubuntu",
+                "--exec",
+                "sh",
+                "-lc",
+                "exec herdr update --handoff"
+            ]
+        );
+
+        let ssh = Target::Ssh {
+            destination: "dev".into(),
+        }
+        .update_command();
+        assert_eq!(ssh.get_program(), "ssh");
+        assert_eq!(
+            args(&ssh),
+            [
+                "-T",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=10",
+                "dev",
+                "exec herdr update --handoff"
+            ]
+        );
+
+        let local = Target::Local {
+            program: "/opt/herdr".into(),
+        }
+        .update_command();
+        assert_eq!(local.get_program(), "/opt/herdr");
+        assert_eq!(args(&local), ["update", "--handoff"]);
+    }
+
+    #[test]
+    fn the_server_status_is_read_without_starting_a_server() {
+        let wsl = Target::Wsl { distribution: None }.status_command("a b");
+        assert_eq!(
+            args(&wsl),
+            [
+                "--exec",
+                "sh",
+                "-lc",
+                "printf '\\n%s\\n' 'herdr-remote-output-ready:1'; exec herdr --session 'a b' status server --json"
+            ]
+        );
+        let ssh = Target::Ssh {
+            destination: "dev".into(),
+        }
+        .status_command("work");
+        assert_eq!(
+            args(&ssh).last().map(String::as_str),
+            Some(
+                "printf '\\n%s\\n' 'herdr-remote-output-ready:1'; exec herdr --session work status server --json"
+            )
+        );
+        let local = Target::Local {
+            program: "/opt/herdr".into(),
+        }
+        .status_command("work");
+        assert_eq!(
+            args(&local),
+            ["--session", "work", "status", "server", "--json"]
+        );
+    }
+
+    #[test]
+    fn the_server_status_names_the_running_version_or_says_none_runs() {
+        assert_eq!(
+            running_server(
+                br#"{"status":"running","running":true,"version":"0.9.518"}"#,
+                false
+            )
+            .map(|server| server.version),
+            Ok("0.9.518".to_owned())
+        );
+        let stopped = running_server(
+            br#"{"status":"not_running","running":false,"version":null}"#,
+            false,
+        )
+        .unwrap_err();
+        assert!(stopped.contains("not running"), "{stopped}");
+        assert!(running_server(b"herdr: unknown command", false).is_err());
+    }
+
+    #[test]
+    fn the_server_status_tells_whether_the_server_is_older_than_the_installed_herdr() {
+        let outdated = |json: &str| running_server(json.as_bytes(), false).map(|s| s.outdated);
+        assert_eq!(
+            outdated(
+                r#"{"running":true,"version":"0.9.518","restart_needed":false,"server_binary_stale":false}"#
+            ),
+            Ok(Some(false))
+        );
+        assert_eq!(
+            outdated(
+                r#"{"running":true,"version":"0.9.517","restart_needed":false,"server_binary_stale":true}"#
+            ),
+            Ok(Some(true))
+        );
+        assert_eq!(
+            outdated(
+                r#"{"running":true,"version":"0.9.517","restart_needed":true,"server_binary_stale":false}"#
+            ),
+            Ok(Some(true)),
+            "a server on another endpoint generation needs the switch too"
+        );
+        assert_eq!(
+            outdated(r#"{"running":true,"version":"0.9.517"}"#),
+            Ok(None),
+            "an older herdr that does not say"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_does_not_answer_in_time_is_stopped() {
+        let started = std::time::Instant::now();
+        let error = output_within(
+            Command::new("sh").args(["-c", "sleep 5"]),
+            std::time::Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        let started = std::time::Instant::now();
+        let error = output_within(
+            Command::new("sh").args(["-c", "sleep 5 & echo out"]),
+            std::time::Duration::from_millis(300),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::TimedOut,
+            "a process left behind keeps the output open"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        let output = output_within(
+            Command::new("sh").args(["-c", "echo out; echo err >&2"]),
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"out\n");
+        assert_eq!(output.stderr, b"err\n");
+    }
+
+    #[test]
+    fn a_status_command_that_failed_says_why_in_its_own_words() {
+        assert_eq!(
+            status_failure(
+                "unreadable herdr status".into(),
+                false,
+                b"\nssh: Could not resolve hostname dev: Name or service not known\n"
+            ),
+            "could not run herdr status: ssh: Could not resolve hostname dev: Name or service not known"
+        );
+        assert_eq!(
+            status_failure("the server is not running".into(), true, b"warning\n"),
+            "the server is not running",
+            "a status that ran reports what it read"
+        );
+        assert_eq!(
+            status_failure("unreadable herdr status".into(), false, b""),
+            "unreadable herdr status"
+        );
+    }
+
+    #[test]
+    fn a_login_banner_before_the_server_status_is_dropped() {
+        let json = r#"{"running":true,"version":"0.9.518"}"#;
+        let output = format!("Welcome to dev\n{{\n\n{READY_MARKER}\n{json}\n");
+        assert_eq!(
+            running_server(output.as_bytes(), true).map(|server| server.version),
+            Ok("0.9.518".to_owned())
+        );
+        assert!(
+            running_server(json.as_bytes(), true).is_err(),
+            "no marker means the status command never ran"
+        );
+    }
+
+    #[test]
+    fn an_incompatible_server_is_told_apart_from_other_refusals() {
+        let welcome = |generation: u32| ServerMessage::EndpointControl {
+            kind: ENDPOINT_WELCOME_KIND.into(),
+            data: serde_json::json!({
+                "generation": generation,
+                "server_version": "0.9.518",
+                "snapshot_codec": SNAPSHOT_CODEC_V1,
+                "surface_codec": SURFACE_CODEC_V1,
+                "input_codec": INPUT_CODEC_V1,
+                "blob_codec": BLOB_CODEC_V1,
+                "methods": [],
+            })
+            .to_string(),
+        };
+        assert_eq!(
+            accept_welcome(welcome(ENDPOINT_PROTOCOL_GENERATION + 1)),
+            Err(INCOMPATIBLE_SERVER.to_owned())
+        );
+
+        let refusal = |code: &str| ServerMessage::EndpointControl {
+            kind: ENDPOINT_WELCOME_KIND.into(),
+            data: serde_json::to_string(&EndpointServerWelcome::incompatible(
+                code,
+                "endpoint generation 2 is unsupported",
+            ))
+            .unwrap(),
+        };
+        for code in ["unsupported_generation", "no_common_core"] {
+            assert_eq!(
+                accept_welcome(refusal(code)),
+                Err(INCOMPATIBLE_SERVER.to_owned()),
+                "a server refusing with {code} is incompatible"
+            );
+        }
+        assert_eq!(
+            accept_welcome(refusal("invalid_hello")),
+            Err("endpoint generation 2 is unsupported".to_owned()),
+            "other refusals keep the server's message"
+        );
+    }
+
+    #[test]
+    fn a_bridge_refusing_an_outdated_server_is_reported_as_incompatible() {
+        let refused = explain_failure(
+            io::Error::other("bridge closed"),
+            "error: remote herdr server needs one final update before this bridge can attach; rerun `herdr --remote` from an interactive terminal to approve it\n",
+        );
+        assert_eq!(refused.to_string(), INCOMPATIBLE_SERVER);
+        let other = explain_failure(io::Error::other("bridge closed"), "permission denied\n");
+        assert_eq!(other.to_string(), "permission denied");
     }
 
     #[test]
@@ -632,11 +1097,14 @@ mod tests {
             kind: ENDPOINT_WELCOME_KIND.into(),
             data: serde_json::to_string(&welcome).unwrap(),
         };
+        let compatible = EndpointServerWelcome::compatible(vec!["file.read".into()]);
+        let server_version = compatible.server_version.clone();
         assert_eq!(
-            accept_welcome(welcome(EndpointServerWelcome::compatible(vec![
-                "file.read".into()
-            ]))),
-            Ok(vec!["file.read".into()])
+            accept_welcome(welcome(compatible)),
+            Ok(Welcome {
+                methods: vec!["file.read".into()],
+                server_version,
+            })
         );
         assert_eq!(
             accept_welcome(welcome(EndpointServerWelcome::incompatible(

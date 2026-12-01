@@ -22,6 +22,10 @@ pub(super) struct Link {
     pub(super) status: LinkStatus,
     pub(super) connection: Option<Connection>,
     pub(super) methods: Vec<String>,
+    /// The herdr version the server reported when it last accepted us.
+    pub(super) server_version: Option<String>,
+    /// Whether the server turned the window away as too old or too new.
+    pub(super) incompatible: bool,
     pub(super) pending: HashMap<String, Pending>,
     pub(super) queue: requests::RequestQueue,
     pub(super) next_request: u64,
@@ -47,6 +51,8 @@ impl Link {
             status: LinkStatus::Connecting,
             connection: None,
             methods: Vec::new(),
+            server_version: None,
+            incompatible: false,
             pending: HashMap::new(),
             queue: requests::RequestQueue::default(),
             next_request: 0,
@@ -115,6 +121,16 @@ impl HerdrApp {
         if self.links[index].opening {
             return;
         }
+        // Why: see `holds_connections`. The update, or the end of the hold,
+        // reconnects every link on the machine.
+        if self
+            .server_updates
+            .holds_connections(&self.links[index].target, std::time::Instant::now())
+        {
+            self.links[index].status = LinkStatus::Down("waiting for the herdr update".into());
+            cx.notify();
+            return;
+        }
         self.links[index].opening = true;
         self.links[index].status = LinkStatus::Connecting;
         let (sender, receiver) = smol::channel::unbounded::<Event>();
@@ -157,6 +173,16 @@ impl HerdrApp {
                             LinkStatus::Down(format!("{error}; retrying in {}s", delay.as_secs()));
                         if index == this.active {
                             this.model.status = format!("could not connect: {error}");
+                        }
+                        let incompatible =
+                            error.to_string() == crate::connection::INCOMPATIBLE_SERVER;
+                        this.links[index].incompatible = incompatible;
+                        if incompatible {
+                            let reason = format!(
+                                "The herdr on {} does not match this window. Update it to connect.",
+                                this.links[index].label
+                            );
+                            this.offer_server_update(index, reason, false);
                         }
                         this.schedule_reconnect(index, window, cx);
                         cx.notify();
@@ -305,8 +331,13 @@ impl HerdrApp {
         );
         let shown = index == self.active;
         match event {
-            Event::Connected { methods } => {
+            Event::Connected {
+                methods,
+                server_version,
+            } => {
                 self.links[index].methods = methods;
+                self.links[index].server_version = Some(server_version);
+                self.links[index].incompatible = false;
             }
             Event::Snapshot(snapshot) => {
                 let first = self.links[index].snapshot.is_none();
@@ -407,6 +438,13 @@ impl HerdrApp {
                 }
             }
             Event::Closed(reason) => {
+                // Why here: the requests cleared below never get an answer,
+                // so the download would stay running for good, refusing the
+                // next one and holding a restart for an update back.
+                if self.download.drop_link(index) {
+                    self.saving = None;
+                    self.model.status = format!("download stopped: {reason}");
+                }
                 let link = &mut self.links[index];
                 link.queue.clear();
                 link.pending.clear();
@@ -427,9 +465,61 @@ impl HerdrApp {
     }
 }
 
+/// Which link carries the one download into this computer. Why from its
+/// begin request: until the server answers, `saving` is empty, and a second
+/// download on another link would take the place of the first.
+#[derive(Debug, Default)]
+pub(super) struct DownloadSlot(Option<usize>);
+
+impl DownloadSlot {
+    /// Takes the slot for `link`; false while another download holds it.
+    pub(super) fn claim(&mut self, link: usize) -> bool {
+        if self.0.is_some() {
+            return false;
+        }
+        self.0 = Some(link);
+        true
+    }
+
+    pub(super) fn release(&mut self) {
+        self.0 = None;
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Frees the slot if `link` held it; true when it did.
+    pub(super) fn drop_link(&mut self, link: usize) -> bool {
+        if self.0 == Some(link) {
+            self.0 = None;
+            return true;
+        }
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::retry_delay;
+    use super::{retry_delay, DownloadSlot};
+
+    #[test]
+    fn a_closed_link_ends_only_the_download_it_carried() {
+        let mut slot = DownloadSlot::default();
+        assert!(!slot.busy());
+        assert!(slot.claim(0));
+        assert!(
+            !slot.claim(1),
+            "one download at a time, from its request on"
+        );
+        assert!(!slot.drop_link(1), "another link's download goes on");
+        assert!(slot.busy());
+        assert!(slot.drop_link(0));
+        assert!(!slot.busy());
+        assert!(slot.claim(1));
+        slot.release();
+        assert!(!slot.busy());
+    }
 
     #[test]
     fn retries_wait_longer_after_each_failure_up_to_half_a_minute() {

@@ -132,12 +132,19 @@ pub fn remove_old(current: &Path) {
 }
 
 /// Why an update must not restart the window now, if it must not: the
-/// restart would drop unsaved documents or cut a file transfer short.
-pub fn restart_blocker(unsaved_documents: bool, transferring: bool) -> Option<&'static str> {
+/// restart would drop unsaved documents, cut a file transfer short, or cut
+/// a server's `herdr update` off from the window that reads its output.
+pub fn restart_blocker(
+    unsaved_documents: bool,
+    transferring: bool,
+    updating_server: bool,
+) -> Option<&'static str> {
     if unsaved_documents {
         Some("save or close the changed documents first")
     } else if transferring {
         Some("wait for the upload or download to finish first")
+    } else if updating_server {
+        Some("wait for the herdr update of the server to finish first")
     } else {
         None
     }
@@ -421,16 +428,22 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_waits_for_unsaved_documents_and_transfers() {
-        assert_eq!(restart_blocker(false, false), None);
-        assert!(restart_blocker(true, false)
+    fn a_restart_waits_for_unsaved_documents_transfers_and_server_updates() {
+        assert_eq!(restart_blocker(false, false, false), None);
+        assert!(restart_blocker(true, false, true)
             .unwrap()
             .contains("save or close"));
         assert!(
-            restart_blocker(false, true)
+            restart_blocker(false, true, false)
                 .unwrap()
                 .contains("upload or download"),
             "an upload or a download into this computer would be cut"
+        );
+        assert!(
+            restart_blocker(false, false, true)
+                .unwrap()
+                .contains("herdr update"),
+            "the update's output would be cut while it installs"
         );
     }
 

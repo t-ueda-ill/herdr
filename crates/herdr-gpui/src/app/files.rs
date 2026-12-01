@@ -979,7 +979,7 @@ impl HerdrApp {
     /// Saves a file or folder of the space in this machine's downloads
     /// folder, through the space's pane.
     pub(super) fn start_save(&mut self, path: String) {
-        if self.saving.is_some() {
+        if self.saving.is_some() || self.download.busy() {
             self.model.status = "a download is still running".into();
             return;
         }
@@ -996,6 +996,7 @@ impl HerdrApp {
             });
         match pane.filter(|_| self.supports("pane.download.begin")) {
             Some(pane_id) => {
+                self.download.claim(self.active);
                 self.model.status = format!("downloading {}…", self.shown_path(&path));
                 self.request(
                     Method::PaneDownloadBegin(herdr::api::schema::PaneDownloadBeginParams {
@@ -1050,6 +1051,7 @@ impl HerdrApp {
                 }
             }
             Ok(true) => {
+                self.download.release();
                 if let Some((_, _, saver)) = self.saving.take() {
                     self.model.status = match saver.saved.first() {
                         Some(path) => format!("downloaded to {}", path.display()),
@@ -1058,6 +1060,7 @@ impl HerdrApp {
                 }
             }
             Err(error) => {
+                self.download.release();
                 if let Some((id, _, _)) = self.saving.take() {
                     self.request(
                         Method::PaneDownloadCancel(herdr::api::schema::PaneDownloadCancelParams {
