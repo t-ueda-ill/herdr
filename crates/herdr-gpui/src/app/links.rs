@@ -438,6 +438,13 @@ impl HerdrApp {
                 }
             }
             Event::Closed(reason) => {
+                // Why here: the requests cleared below never get an answer,
+                // so the download would stay running for good, refusing the
+                // next one and holding a restart for an update back.
+                if carries_save(&self.links[index].pending) {
+                    self.saving = None;
+                    self.model.status = format!("download stopped: {reason}");
+                }
                 let link = &mut self.links[index];
                 link.queue.clear();
                 link.pending.clear();
@@ -458,9 +465,26 @@ impl HerdrApp {
     }
 }
 
+/// Whether `pending` holds a step of a download into this computer.
+pub(super) fn carries_save(pending: &HashMap<String, Pending>) -> bool {
+    pending
+        .values()
+        .any(|pending| matches!(pending, Pending::SaveStream))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::retry_delay;
+    use super::{carries_save, retry_delay};
+    use crate::app::Pending;
+
+    #[test]
+    fn a_closed_link_ends_the_download_it_carried() {
+        let mut pending = std::collections::HashMap::new();
+        pending.insert("gpui-1".to_owned(), Pending::List);
+        assert!(!carries_save(&pending));
+        pending.insert("gpui-2".to_owned(), Pending::SaveStream);
+        assert!(carries_save(&pending));
+    }
 
     #[test]
     fn retries_wait_longer_after_each_failure_up_to_half_a_minute() {
