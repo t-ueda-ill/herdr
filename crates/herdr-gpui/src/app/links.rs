@@ -161,7 +161,6 @@ impl HerdrApp {
                         if index == this.active {
                             this.model.status = format!("could not connect: {error}");
                         }
-                        this.server_update_reconnected(index, Err(&error.to_string()));
                         if error.to_string() == crate::connection::INCOMPATIBLE_SERVER {
                             let reason = format!(
                                 "The herdr on {} does not match this window. Update it to connect.",
@@ -321,7 +320,6 @@ impl HerdrApp {
                 server_version,
             } => {
                 self.links[index].methods = methods;
-                self.server_update_reconnected(index, Ok(&server_version));
                 self.links[index].server_version = Some(server_version);
             }
             Event::Snapshot(snapshot) => {

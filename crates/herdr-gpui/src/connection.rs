@@ -285,6 +285,31 @@ pub fn accept_welcome(message: ServerMessage) -> Result<Welcome, String> {
     })
 }
 
+/// Opens a connection only to read the herdr version the server reports,
+/// then closes it; the window's own connection is left alone.
+pub fn server_version(
+    target: &Target,
+    session: &str,
+    surface_size: ClientSurfaceSize,
+    cell_px: (u32, u32),
+) -> Result<String, String> {
+    let reported = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let slot = reported.clone();
+    let connection = Connection::open(target, session, surface_size, cell_px, move |event| {
+        if let Event::Connected { server_version, .. } = event {
+            if let Ok(mut slot) = slot.lock() {
+                *slot = Some(server_version);
+            }
+        }
+        // Why stop after the welcome: nothing reads the rest.
+        false
+    })
+    .map_err(|error| error.to_string())?;
+    drop(connection);
+    let version = reported.lock().ok().and_then(|mut slot| slot.take());
+    version.ok_or_else(|| "the server did not report its version".into())
+}
+
 /// What the reader thread passes to the window.
 #[derive(Debug)]
 pub enum Event {

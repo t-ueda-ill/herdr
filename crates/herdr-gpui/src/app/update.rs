@@ -114,9 +114,15 @@ impl HerdrApp {
 
     /// Why the window must not restart now, if it must not.
     fn restart_blocker(&self) -> Option<&'static str> {
+        let downloading = self.saving.is_some()
+            || self.links.iter().any(|link| {
+                link.pending
+                    .values()
+                    .any(|pending| matches!(pending, Pending::SaveStream))
+            });
         self_update::restart_blocker(
             self.model.documents.iter().any(|document| document.dirty()),
-            self.upload_busy(),
+            self.upload_busy() || downloading,
         )
     }
 
@@ -212,7 +218,7 @@ impl HerdrApp {
     }
 
     /// Runs `herdr update --handoff` where `machine`'s server runs, then
-    /// reconnects to it.
+    /// checks with a fresh connection that the server changed.
     pub(super) fn run_server_update(
         &mut self,
         machine: usize,
@@ -220,10 +226,27 @@ impl HerdrApp {
         cx: &mut Context<Self>,
     ) {
         self.set_server_update_run(machine, ServerUpdateRun::Running);
-        let mut command = self.links[machine].target.update_command();
+        let link = &self.links[machine];
+        // Why taken now: a reconnect during the update would report the
+        // new server's version.
+        let before = link.server_version.clone();
+        let target = link.target.clone();
+        let session = link.session.clone();
+        let mut command = target.update_command();
+        let size = {
+            let (cols, rows) = self.terminal.read(cx).grid().unwrap_or((100, 30));
+            herdr::protocol::ClientSurfaceSize { cols, rows }
+        };
+        let cell_px = self.terminal.read(cx).cell_px();
         let running = cx.background_spawn(async move {
             match command.output() {
-                Ok(output) if output.status.success() => Ok(()),
+                Ok(output) if output.status.success() => {
+                    let after = crate::connection::server_version(&target, &session, size, cell_px);
+                    server_update_outcome(
+                        before.as_deref(),
+                        after.as_deref().map_err(String::as_str),
+                    )
+                }
                 Ok(output) => Err(update_failure(&output.stdout, &output.stderr)),
                 Err(error) => Err(format!("could not run herdr update: {error}")),
             }
@@ -232,37 +255,12 @@ impl HerdrApp {
         cx.spawn_in(window, async move |this, cx| {
             let result = running.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok(()) => {
-                        let before = this.links[machine].server_version.clone();
-                        this.set_server_update_run(machine, ServerUpdateRun::Verifying { before });
-                        this.reconnect_now(machine, window, cx);
-                    }
-                    Err(error) => {
-                        this.set_server_update_run(machine, ServerUpdateRun::Done(Err(error)))
-                    }
-                }
+                this.set_server_update_run(machine, ServerUpdateRun::Done(result));
+                this.reconnect_now(machine, window, cx);
                 cx.notify();
             });
         })
         .detach();
-    }
-
-    /// Finishes a server update waiting on `machine`'s reconnect, now that
-    /// it reported `after`.
-    pub(super) fn server_update_reconnected(&mut self, machine: usize, after: Result<&str, &str>) {
-        let Some(Overlay::ServerUpdate(update)) = self.overlay.as_mut() else {
-            return;
-        };
-        let ServerUpdateRun::Verifying { before } = &update.run else {
-            return;
-        };
-        if update.machine != machine {
-            return;
-        }
-        if let Some(outcome) = server_update_outcome(before.as_deref(), after) {
-            update.run = ServerUpdateRun::Done(outcome);
-        }
     }
 
     fn set_server_update_run(&mut self, machine: usize, run: ServerUpdateRun) {

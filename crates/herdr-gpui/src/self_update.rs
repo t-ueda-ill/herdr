@@ -115,12 +115,12 @@ pub fn remove_old(current: &Path) {
 }
 
 /// Why an update must not restart the window now, if it must not: the
-/// restart would drop unsaved documents or cut an upload.
-pub fn restart_blocker(unsaved_documents: bool, uploading: bool) -> Option<&'static str> {
+/// restart would drop unsaved documents or cut a file transfer short.
+pub fn restart_blocker(unsaved_documents: bool, transferring: bool) -> Option<&'static str> {
     if unsaved_documents {
         Some("save or close the changed documents first")
-    } else if uploading {
-        Some("wait for the upload to finish first")
+    } else if transferring {
+        Some("wait for the upload or download to finish first")
     } else {
         None
     }
@@ -386,12 +386,17 @@ mod tests {
     }
 
     #[test]
-    fn a_restart_waits_for_unsaved_documents_and_uploads() {
+    fn a_restart_waits_for_unsaved_documents_and_transfers() {
         assert_eq!(restart_blocker(false, false), None);
         assert!(restart_blocker(true, false)
             .unwrap()
             .contains("save or close"));
-        assert!(restart_blocker(false, true).unwrap().contains("upload"));
+        assert!(
+            restart_blocker(false, true)
+                .unwrap()
+                .contains("upload or download"),
+            "an upload or a download into this computer would be cut"
+        );
     }
 
     #[test]

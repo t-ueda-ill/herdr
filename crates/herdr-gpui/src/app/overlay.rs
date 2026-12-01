@@ -38,33 +38,30 @@ pub(super) struct ServerUpdate {
 pub(super) enum ServerUpdateRun {
     NotStarted,
     Running,
-    /// `herdr update` finished; the reconnect tells whether the running
-    /// server changed from `before`.
-    Verifying {
-        before: Option<String>,
-    },
     Done(Result<(), String>),
 }
 
-/// How a server update ended, judged from the reconnect after it: `after`
-/// is the version the server now reports, or why the connection failed.
-/// Why not the exit status: `herdr update` succeeds without touching the
-/// running server when the installed herdr is already current.
+/// How a server update ended, judged from a fresh connection after it:
+/// `after` is the version the server then reports, or why the connection
+/// failed. Why not the exit status: `herdr update` succeeds without touching
+/// the running server when the installed herdr is already current.
 pub(super) fn server_update_outcome(
     before: Option<&str>,
     after: Result<&str, &str>,
-) -> Option<Result<(), String>> {
+) -> Result<(), String> {
     const SWITCH: &str =
         "Run herdr server live-handoff on that machine to switch to the installed herdr.";
     match after {
-        Ok(after) if before == Some(after) => Some(Err(format!(
-            "The server still runs herdr {after}. {SWITCH}"
-        ))),
-        Ok(_) => Some(Ok(())),
-        Err(error) if error == crate::connection::INCOMPATIBLE_SERVER => Some(Err(format!(
+        Ok(after) if before == Some(after) => {
+            Err(format!("The server still runs herdr {after}. {SWITCH}"))
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error == crate::connection::INCOMPATIBLE_SERVER => Err(format!(
             "The server still does not match this window. {SWITCH}"
-        ))),
-        Err(_) => None,
+        )),
+        Err(error) => Err(format!(
+            "herdr was updated, but the server could not be reached: {error}"
+        )),
     }
 }
 
@@ -420,9 +417,6 @@ impl HerdrApp {
                 match &update.run {
                     ServerUpdateRun::NotStarted => muted(update.reason.clone()),
                     ServerUpdateRun::Running => muted("Running herdr update --handoff…".into()),
-                    ServerUpdateRun::Verifying { .. } => {
-                        muted("Installed. Reconnecting to the server…".into())
-                    }
                     ServerUpdateRun::Done(Ok(())) => {
                         muted("Updated. The window reconnects to the new server.".into())
                     }
@@ -684,34 +678,34 @@ mod tests {
     }
 
     #[test]
-    fn a_server_update_counts_only_when_the_reconnect_sees_a_new_server() {
+    fn a_server_update_counts_only_when_a_fresh_connection_sees_a_new_server() {
         assert_eq!(
             server_update_outcome(Some("0.9.517"), Ok("0.9.518")),
-            Some(Ok(()))
+            Ok(())
         );
         assert_eq!(
             server_update_outcome(None, Ok("0.9.518")),
-            Some(Ok(())),
+            Ok(()),
             "a server that did not match before now accepts the window"
         );
-        let Some(Err(still)) = server_update_outcome(Some("0.9.517"), Ok("0.9.517")) else {
+        let Err(still) = server_update_outcome(Some("0.9.517"), Ok("0.9.517")) else {
             panic!("the same server is not an update");
         };
         assert!(
             still.contains("0.9.517") && still.contains("herdr server live-handoff"),
             "{still}"
         );
-        let Some(Err(mismatch)) =
+        let Err(mismatch) =
             server_update_outcome(None, Err(crate::connection::INCOMPATIBLE_SERVER))
         else {
             panic!("a server that still does not match is a failure");
         };
         assert!(mismatch.contains("herdr server live-handoff"), "{mismatch}");
-        assert_eq!(
-            server_update_outcome(Some("0.9.517"), Err("connection refused")),
-            None,
-            "a reconnect still under way decides nothing"
-        );
+        let Err(unreachable) = server_update_outcome(Some("0.9.517"), Err("connection refused"))
+        else {
+            panic!("a server that cannot be reached after the update is a failure");
+        };
+        assert!(unreachable.contains("connection refused"), "{unreachable}");
     }
 
     #[test]
