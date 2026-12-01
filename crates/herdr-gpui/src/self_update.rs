@@ -24,6 +24,11 @@ pub enum UpdateState {
     Available(ClientRelease),
     /// The release is being fetched and checked.
     Downloading(Version),
+    /// The restart has to wait for the user; the release stays offered.
+    Blocked {
+        release: ClientRelease,
+        reason: String,
+    },
     /// The update stopped; the running program is unchanged.
     Failed { version: Version, message: String },
 }
@@ -46,8 +51,20 @@ impl UpdateState {
     /// The release a press on the card would install.
     pub fn release(&self) -> Option<&ClientRelease> {
         match self {
-            Self::Available(release) => Some(release),
+            Self::Available(release) | Self::Blocked { release, .. } => Some(release),
             _ => None,
+        }
+    }
+
+    /// The state when the restart must wait for `reason`; the release
+    /// stays so the user can try again.
+    pub fn blocked(&self, reason: &str) -> Self {
+        match self.release() {
+            Some(release) => Self::Blocked {
+                release: release.clone(),
+                reason: reason.into(),
+            },
+            None => self.clone(),
         }
     }
 }
@@ -255,6 +272,24 @@ mod tests {
             "a later release than the one put off is offered"
         );
         assert_eq!(idle.found(None, None), UpdateState::Idle);
+    }
+
+    #[test]
+    fn a_blocked_restart_keeps_the_release_to_try_again() {
+        let blocked = UpdateState::Available(release("0.9.518")).blocked("save first");
+        assert_eq!(
+            blocked,
+            UpdateState::Blocked {
+                release: release("0.9.518"),
+                reason: "save first".into()
+            }
+        );
+        assert_eq!(blocked.release(), Some(&release("0.9.518")));
+        assert_eq!(
+            UpdateState::Idle.blocked("save first"),
+            UpdateState::Idle,
+            "nothing to keep"
+        );
     }
 
     #[test]

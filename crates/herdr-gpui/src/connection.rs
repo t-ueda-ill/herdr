@@ -60,46 +60,6 @@ impl Target {
         !matches!(self, Self::Local { .. })
     }
 
-    /// The command that runs `herdr update --handoff` where the server runs.
-    /// Why `--handoff`: without a terminal, an update that must stop the
-    /// server ends in an error, while a handoff keeps the panes running.
-    pub fn update_command(&self) -> Command {
-        let line = "exec herdr update --handoff";
-        let mut command = match self {
-            Self::Local { program } => {
-                let mut command = Command::new(program);
-                command.arg("update").arg("--handoff");
-                command
-                    .env_remove("HERDR_SOCKET_PATH")
-                    .env_remove("HERDR_CLIENT_SOCKET_PATH")
-                    .env_remove("HERDR_ENV");
-                command
-            }
-            Self::Wsl { distribution } => {
-                let mut command = Command::new("wsl.exe");
-                if let Some(distribution) = distribution {
-                    command.arg("--distribution").arg(distribution);
-                }
-                command.arg("--exec").arg("sh").arg("-lc").arg(line);
-                command
-            }
-            Self::Ssh { destination } => {
-                let mut command = Command::new("ssh");
-                command
-                    .arg("-T")
-                    .arg("-o")
-                    .arg("BatchMode=yes")
-                    .arg("-o")
-                    .arg("ConnectTimeout=10")
-                    .arg(destination)
-                    .arg(line);
-                command
-            }
-        };
-        hide_console(&mut command);
-        command
-    }
-
     /// The command whose stdio is the bridge to `session`.
     pub fn bridge_command(&self, session: &str) -> Command {
         // Why the marker first: a login shell's profile may print a banner,
@@ -242,19 +202,8 @@ pub fn hello(surface_size: ClientSurfaceSize, cell_px: (u32, u32)) -> ClientMess
     }
 }
 
-/// Why the welcome was refused when the server is too old or too new for
-/// this window; the window offers to update the server when it sees it.
-pub const INCOMPATIBLE_SERVER: &str = "the server has no compatible endpoint core; update it";
-
-/// What an accepted welcome tells the window about the server.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Welcome {
-    pub methods: Vec<String>,
-    pub server_version: String,
-}
-
-/// Checks the server's answer to the hello.
-pub fn accept_welcome(message: ServerMessage) -> Result<Welcome, String> {
+/// Checks the server's answer to the hello; returns the advertised methods.
+pub fn accept_welcome(message: ServerMessage) -> Result<Vec<String>, String> {
     let ServerMessage::EndpointControl { kind, data } = message else {
         return Err("the server does not speak the stable endpoint protocol".into());
     };
@@ -264,12 +213,7 @@ pub fn accept_welcome(message: ServerMessage) -> Result<Welcome, String> {
     let welcome: EndpointServerWelcome = serde_json::from_str(&data)
         .map_err(|error| format!("invalid endpoint welcome: {error}"))?;
     if let Some(error) = welcome.error {
-        // The codes `src/server/client_transport.rs` uses when the versions
-        // do not match; other refusals keep the server's own message.
-        return Err(match error.code.as_str() {
-            "unsupported_generation" | "no_common_core" => INCOMPATIBLE_SERVER.into(),
-            _ => error.message,
-        });
+        return Err(error.message);
     }
     if welcome.generation != ENDPOINT_PROTOCOL_GENERATION
         || welcome.snapshot_codec != SNAPSHOT_CODEC_V1
@@ -277,37 +221,9 @@ pub fn accept_welcome(message: ServerMessage) -> Result<Welcome, String> {
         || welcome.input_codec != INPUT_CODEC_V1
         || welcome.blob_codec != BLOB_CODEC_V1
     {
-        return Err(INCOMPATIBLE_SERVER.into());
+        return Err("the server has no compatible endpoint core; update it".into());
     }
-    Ok(Welcome {
-        methods: welcome.methods,
-        server_version: welcome.server_version,
-    })
-}
-
-/// Opens a connection only to read the herdr version the server reports,
-/// then closes it; the window's own connection is left alone.
-pub fn server_version(
-    target: &Target,
-    session: &str,
-    surface_size: ClientSurfaceSize,
-    cell_px: (u32, u32),
-) -> Result<String, String> {
-    let reported = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let slot = reported.clone();
-    let connection = Connection::open(target, session, surface_size, cell_px, move |event| {
-        if let Event::Connected { server_version, .. } = event {
-            if let Ok(mut slot) = slot.lock() {
-                *slot = Some(server_version);
-            }
-        }
-        // Why stop after the welcome: nothing reads the rest.
-        false
-    })
-    .map_err(|error| error.to_string())?;
-    drop(connection);
-    let version = reported.lock().ok().and_then(|mut slot| slot.take());
-    version.ok_or_else(|| "the server did not report its version".into())
+    Ok(welcome.methods)
 }
 
 /// What the reader thread passes to the window.
@@ -315,7 +231,6 @@ pub fn server_version(
 pub enum Event {
     Connected {
         methods: Vec<String>,
-        server_version: String,
     },
     Snapshot(Box<ClientShellSnapshot>),
     Surface(Box<PaneSurfaceFrame>),
@@ -494,18 +409,9 @@ impl Connection {
         let welcome = read_message::<_, ServerMessage>(&mut reader, MAX_FRAME_SIZE)
             .map_err(framing)
             .map_err(explain)?;
-        let Welcome {
-            methods,
-            server_version,
-        } = accept_welcome(welcome).map_err(io::Error::other)?;
-        log::info!(
-            "endpoint welcome from herdr {server_version} accepted with {} methods",
-            methods.len()
-        );
-        emit(Event::Connected {
-            methods,
-            server_version,
-        });
+        let methods = accept_welcome(welcome).map_err(io::Error::other)?;
+        log::info!("endpoint welcome accepted with {} methods", methods.len());
+        emit(Event::Connected { methods });
         thread::Builder::new()
             .name("herdr-gpui-reader".into())
             .spawn(move || {
@@ -608,93 +514,6 @@ mod tests {
         ));
         assert!(Target::parse("wsl:-u", "herdr").is_err());
         assert!(Target::parse("-oProxyCommand=x", "herdr").is_err());
-    }
-
-    #[test]
-    fn the_server_update_runs_a_handoff_where_the_server_runs() {
-        let wsl = Target::Wsl {
-            distribution: Some("Ubuntu".into()),
-        }
-        .update_command();
-        assert_eq!(wsl.get_program(), "wsl.exe");
-        assert_eq!(
-            args(&wsl),
-            [
-                "--distribution",
-                "Ubuntu",
-                "--exec",
-                "sh",
-                "-lc",
-                "exec herdr update --handoff"
-            ]
-        );
-
-        let ssh = Target::Ssh {
-            destination: "dev".into(),
-        }
-        .update_command();
-        assert_eq!(ssh.get_program(), "ssh");
-        assert_eq!(
-            args(&ssh),
-            [
-                "-T",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=10",
-                "dev",
-                "exec herdr update --handoff"
-            ]
-        );
-
-        let local = Target::Local {
-            program: "/opt/herdr".into(),
-        }
-        .update_command();
-        assert_eq!(local.get_program(), "/opt/herdr");
-        assert_eq!(args(&local), ["update", "--handoff"]);
-    }
-
-    #[test]
-    fn an_incompatible_server_is_told_apart_from_other_refusals() {
-        let welcome = |generation: u32| ServerMessage::EndpointControl {
-            kind: ENDPOINT_WELCOME_KIND.into(),
-            data: serde_json::json!({
-                "generation": generation,
-                "server_version": "0.9.518",
-                "snapshot_codec": SNAPSHOT_CODEC_V1,
-                "surface_codec": SURFACE_CODEC_V1,
-                "input_codec": INPUT_CODEC_V1,
-                "blob_codec": BLOB_CODEC_V1,
-                "methods": [],
-            })
-            .to_string(),
-        };
-        assert_eq!(
-            accept_welcome(welcome(ENDPOINT_PROTOCOL_GENERATION + 1)),
-            Err(INCOMPATIBLE_SERVER.to_owned())
-        );
-
-        let refusal = |code: &str| ServerMessage::EndpointControl {
-            kind: ENDPOINT_WELCOME_KIND.into(),
-            data: serde_json::to_string(&EndpointServerWelcome::incompatible(
-                code,
-                "endpoint generation 2 is unsupported",
-            ))
-            .unwrap(),
-        };
-        for code in ["unsupported_generation", "no_common_core"] {
-            assert_eq!(
-                accept_welcome(refusal(code)),
-                Err(INCOMPATIBLE_SERVER.to_owned()),
-                "a server refusing with {code} is incompatible"
-            );
-        }
-        assert_eq!(
-            accept_welcome(refusal("invalid_hello")),
-            Err("endpoint generation 2 is unsupported".to_owned()),
-            "other refusals keep the server's message"
-        );
     }
 
     #[test]
@@ -813,14 +632,11 @@ mod tests {
             kind: ENDPOINT_WELCOME_KIND.into(),
             data: serde_json::to_string(&welcome).unwrap(),
         };
-        let compatible = EndpointServerWelcome::compatible(vec!["file.read".into()]);
-        let server_version = compatible.server_version.clone();
         assert_eq!(
-            accept_welcome(welcome(compatible)),
-            Ok(Welcome {
-                methods: vec!["file.read".into()],
-                server_version,
-            })
+            accept_welcome(welcome(EndpointServerWelcome::compatible(vec![
+                "file.read".into()
+            ]))),
+            Ok(vec!["file.read".into()])
         );
         assert_eq!(
             accept_welcome(welcome(EndpointServerWelcome::incompatible(

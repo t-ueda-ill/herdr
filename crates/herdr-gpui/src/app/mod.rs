@@ -465,8 +465,6 @@ pub struct HerdrApp {
     vim_path: Option<String>,
     /// Where an update of this window stands.
     update: crate::self_update::UpdateState,
-    /// Machines whose server update was put off this session.
-    declined_server_updates: std::collections::HashSet<usize>,
 }
 
 impl HerdrApp {
@@ -587,7 +585,6 @@ impl HerdrApp {
             vim: Default::default(),
             vim_path: None,
             update: Default::default(),
-            declined_server_updates: Default::default(),
         };
         app.model.layer = startup.layer;
         app.startup = Some(startup);
