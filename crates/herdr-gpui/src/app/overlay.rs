@@ -88,11 +88,26 @@ impl ServerUpdateJobs {
                 .is_some_and(|started| now.saturating_duration_since(*started) < SERVER_UPDATE_HOLD)
     }
 
+    /// Records how `target`'s update ended at `now`. Why a success past the
+    /// hold is not one: the links had reconnected by then, and a bridge may
+    /// have started the very server the check then saw.
     pub(super) fn finish(
         &mut self,
         target: &crate::connection::Target,
         result: Result<(), String>,
+        now: std::time::Instant,
     ) {
+        let outlasted = self
+            .2
+            .get(target)
+            .is_some_and(|started| now.saturating_duration_since(*started) >= SERVER_UPDATE_HOLD);
+        let result = match result {
+            Ok(()) if outlasted => Err(format!(
+                "The update took over {} minutes, and this window reconnected meanwhile, so it cannot tell whether the handoff worked. Run herdr status server on that machine to check.",
+                SERVER_UPDATE_HOLD.as_secs() / 60
+            )),
+            result => result,
+        };
         self.0.insert(target.clone(), ServerUpdateRun::Done(result));
     }
 
@@ -907,7 +922,7 @@ mod tests {
             "reopening shows the run"
         );
         assert!(jobs.any_running());
-        jobs.finish(&dev, Err("failed".into()));
+        jobs.finish(&dev, Err("failed".into()), std::time::Instant::now());
         assert_eq!(jobs.run(&dev), ServerUpdateRun::Done(Err("failed".into())));
         assert_eq!(jobs.run(&other), ServerUpdateRun::Running);
         jobs.reopen(&dev);
@@ -916,7 +931,7 @@ mod tests {
             ServerUpdateRun::NotStarted,
             "a finished run is offered afresh"
         );
-        jobs.finish(&other, Ok(()));
+        jobs.finish(&other, Ok(()), std::time::Instant::now());
         assert!(!jobs.any_running());
     }
 
@@ -943,8 +958,30 @@ mod tests {
             ServerUpdateRun::Running,
             "the update itself goes on"
         );
-        jobs.finish(&dev, Ok(()));
+        jobs.finish(&dev, Ok(()), now);
         assert!(!jobs.holds_connections(&dev, now));
+    }
+
+    #[test]
+    fn an_update_that_outlasts_the_hold_cannot_count_as_a_success() {
+        let dev = crate::connection::Target::Ssh {
+            destination: "dev".into(),
+        };
+        let now = std::time::Instant::now();
+        let mut jobs = ServerUpdateJobs::default();
+        jobs.start(&dev, now);
+        jobs.finish(&dev, Ok(()), now + SERVER_UPDATE_HOLD);
+        let ServerUpdateRun::Done(Err(why)) = jobs.run(&dev) else {
+            panic!("a reconnect may have started the server it then saw");
+        };
+        assert!(why.contains("herdr status server"), "{why}");
+        jobs.start(&dev, now);
+        jobs.finish(&dev, Err("failed".into()), now + SERVER_UPDATE_HOLD);
+        assert_eq!(
+            jobs.run(&dev),
+            ServerUpdateRun::Done(Err("failed".into())),
+            "a failure stays as it was"
+        );
     }
 
     #[test]

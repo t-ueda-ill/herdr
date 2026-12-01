@@ -287,7 +287,8 @@ impl HerdrApp {
         cx.spawn_in(window, async move |this, cx| {
             let result = running.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.server_updates.finish(&job, result);
+                this.server_updates
+                    .finish(&job, result, std::time::Instant::now());
                 this.reconnect_machine(&job, window, cx);
                 cx.notify();
             });
