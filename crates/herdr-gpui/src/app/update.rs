@@ -1,7 +1,8 @@
-//! Updating this window: the periodic look at the release manifest, the
-//! swap and the restart.
+//! Updating this window and the machines it shows: the periodic look at
+//! the release manifest, the swap and restart, and `herdr update` run
+//! where a server lives.
 
-use super::overlay::Overlay;
+use super::overlay::{server_update_outcome, update_failure, Overlay, ServerUpdate};
 use super::*;
 use crate::self_update::{self, UpdateState};
 use herdr::update_manifest::{ClientRelease, Version};
@@ -198,5 +199,65 @@ impl HerdrApp {
         }
         cx.quit();
         Ok(())
+    }
+
+    /// Opens the card offering to update `machine`'s herdr, unless another
+    /// card is open. Why `asked`: a failed connection offers it by itself
+    /// on every retry, so once put off only the user's click brings it back.
+    pub(super) fn offer_server_update(&mut self, machine: usize, reason: String, asked: bool) {
+        if self.overlay.is_some() || (!asked && self.declined_server_updates.contains(&machine)) {
+            return;
+        }
+        self.server_updates.reopen(machine);
+        self.overlay = Some(Overlay::ServerUpdate(ServerUpdate { machine, reason }));
+    }
+
+    /// Runs `herdr update --handoff` where `machine`'s server runs, then
+    /// checks with a fresh connection that the server changed.
+    pub(super) fn run_server_update(
+        &mut self,
+        machine: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.server_updates.start(machine) {
+            return;
+        }
+        let link = &self.links[machine];
+        // Why taken now: a reconnect during the update would report the
+        // new server's version.
+        let before = link.server_version.clone();
+        let target = link.target.clone();
+        let session = link.session.clone();
+        let mut command = target.update_command();
+        let size = {
+            let (cols, rows) = self.terminal.read(cx).grid().unwrap_or((100, 30));
+            herdr::protocol::ClientSurfaceSize { cols, rows }
+        };
+        let cell_px = self.terminal.read(cx).cell_px();
+        let running = cx.background_spawn(async move {
+            match command.output() {
+                Ok(output) if output.status.success() => {
+                    let after = crate::connection::server_version(&target, &session, size, cell_px);
+                    server_update_outcome(
+                        before.as_deref(),
+                        after.as_deref().map_err(String::as_str),
+                        &session,
+                    )
+                }
+                Ok(output) => Err(update_failure(&output.stdout, &output.stderr)),
+                Err(error) => Err(format!("could not run herdr update: {error}")),
+            }
+        });
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = running.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.server_updates.finish(machine, result);
+                this.reconnect_now(machine, window, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
