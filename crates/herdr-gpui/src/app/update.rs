@@ -2,7 +2,9 @@
 //! the release manifest, the swap and restart, and `herdr update` run
 //! where a server lives.
 
-use super::overlay::{server_update_outcome, update_failure, Overlay, ServerUpdate};
+use super::overlay::{
+    server_update_outcome, server_update_outcomes, update_failure, Overlay, ServerUpdate,
+};
 use super::*;
 use crate::self_update::{self, UpdateState};
 use herdr::update_manifest::{ClientRelease, Version};
@@ -222,31 +224,47 @@ impl HerdrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let link = &self.links[machine];
-        let target = link.target.clone();
+        let target = self.links[machine].target.clone();
         if !self.server_updates.start(&target) {
             return;
         }
-        // Why the link's version as a fallback: a server that turned the
-        // window away still answers the status, but one that is down does not.
-        let known = link.server_version.clone();
-        let session = link.session.clone();
+        // Why each session the window has on the machine: the update hands
+        // off all of them. Why the link's version as a fallback: a server
+        // that is down before the update does not answer the status.
+        let mut sessions: Vec<(String, Option<String>)> = Vec::new();
+        for link in self.links.iter().filter(|link| link.target == target) {
+            if !sessions.iter().any(|(session, _)| *session == link.session) {
+                sessions.push((link.session.clone(), link.server_version.clone()));
+            }
+        }
         let mut command = target.update_command();
         let job = target.clone();
         let running = cx.background_spawn(async move {
-            let before = crate::connection::running_server_on(&target, &session)
-                .map(|server| server.version)
-                .ok()
-                .or(known);
+            let before: Vec<Option<String>> = sessions
+                .iter()
+                .map(|(session, known)| {
+                    crate::connection::running_server_on(&target, session)
+                        .map(|server| server.version)
+                        .ok()
+                        .or_else(|| known.clone())
+                })
+                .collect();
             match command.output() {
-                Ok(output) if output.status.success() => {
-                    let after = crate::connection::running_server_on(&target, &session);
-                    server_update_outcome(
-                        before.as_deref(),
-                        after.as_ref().map_err(String::as_str),
-                        &session,
-                    )
-                }
+                Ok(output) if output.status.success() => server_update_outcomes(
+                    sessions
+                        .into_iter()
+                        .zip(before)
+                        .map(|((session, _), before)| {
+                            let after = crate::connection::running_server_on(&target, &session);
+                            let outcome = server_update_outcome(
+                                before.as_deref(),
+                                after.as_ref().map_err(String::as_str),
+                                &session,
+                            );
+                            (session, outcome)
+                        })
+                        .collect(),
+                ),
                 Ok(output) => Err(update_failure(&output.stdout, &output.stderr)),
                 Err(error) => Err(format!("could not run herdr update: {error}")),
             }
@@ -256,7 +274,11 @@ impl HerdrApp {
             let result = running.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.server_updates.finish(&job, result);
-                this.reconnect_now(machine, window, cx);
+                for index in 0..this.links.len() {
+                    if this.links[index].target == job {
+                        this.reconnect_now(index, window, cx);
+                    }
+                }
                 cx.notify();
             });
         })

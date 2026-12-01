@@ -134,6 +134,31 @@ pub(super) fn server_update_outcome(
     }
 }
 
+/// The machine's update from each session's outcome. Why every session:
+/// `herdr update --handoff` hands off each server on the machine, and one
+/// can fail while another succeeds.
+pub(super) fn server_update_outcomes(
+    outcomes: Vec<(String, Result<(), String>)>,
+) -> Result<(), String> {
+    let several = outcomes.len() > 1;
+    let failures: Vec<String> = outcomes
+        .into_iter()
+        .filter_map(|(session, outcome)| {
+            let error = outcome.err()?;
+            Some(if several {
+                format!("{session}: {error}")
+            } else {
+                error
+            })
+        })
+        .collect();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
 /// Why a finished `herdr update` failed: its last line on stderr, or on
 /// stdout when stderr says nothing.
 pub(super) fn update_failure(stdout: &[u8], stderr: &[u8]) -> String {
@@ -803,6 +828,27 @@ mod tests {
             panic!("a server that is gone after the update is a failure");
         };
         assert!(unreachable.contains("not running"), "{unreachable}");
+    }
+
+    #[test]
+    fn a_machine_update_succeeds_only_when_every_session_on_it_does() {
+        assert_eq!(
+            server_update_outcomes(vec![("a".into(), Ok(())), ("b".into(), Ok(()))]),
+            Ok(())
+        );
+        assert_eq!(
+            server_update_outcomes(vec![("a".into(), Err("old".into()))]),
+            Err("old".into()),
+            "one session needs no name"
+        );
+        let Err(partial) = server_update_outcomes(vec![
+            ("a".into(), Ok(())),
+            ("b".into(), Err("still old".into())),
+        ]) else {
+            panic!("a session left behind fails the machine's update");
+        };
+        assert!(partial.contains("b: still old"), "{partial}");
+        assert!(!partial.contains("a:"), "{partial}");
     }
 
     #[test]

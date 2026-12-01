@@ -121,6 +121,14 @@ impl HerdrApp {
         if self.links[index].opening {
             return;
         }
+        // Why not while the machine updates: the bridge starts a server when
+        // none listens, which would hide a failed handoff. The update
+        // reconnects every link on the machine when it ends.
+        if self.server_updates.run(&self.links[index].target) == overlay::ServerUpdateRun::Running {
+            self.links[index].status = LinkStatus::Down("waiting for the herdr update".into());
+            cx.notify();
+            return;
+        }
         self.links[index].opening = true;
         self.links[index].status = LinkStatus::Connecting;
         let (sender, receiver) = smol::channel::unbounded::<Event>();
