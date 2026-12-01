@@ -125,6 +125,7 @@ fn update_command() -> Command {
     Command::new("update")
         .about("Download and install the latest version")
         .arg(flag("handoff").help("Try live handoff after installing"))
+        .arg(json_flag())
 }
 
 fn status_command() -> Command {

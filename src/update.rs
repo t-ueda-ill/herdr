@@ -838,6 +838,31 @@ impl RunningServerUpdatePlan {
             "server"
         }
     }
+
+    /// The command that hands this server's panes to `updated_exe`. Why the
+    /// updated binary by name: without `--import-exe` the old server starts
+    /// its own path, which the install may have replaced or removed.
+    fn live_handoff_command(&self, updated_exe: &Path, release: &ReleaseInfo) -> String {
+        use crate::ssh_host::launch::shell_quote;
+        let herdr = match (&self.target.name, &self.target.attach_command) {
+            (Some(name), _) => format!("herdr --session {}", shell_quote(name)),
+            (None, Some(_)) => "herdr".to_string(),
+            (None, None) => format!(
+                "{}={} herdr",
+                crate::api::SOCKET_PATH_ENV_VAR,
+                shell_quote(&self.socket_path().display().to_string())
+            ),
+        };
+        let mut command = format!(
+            "{herdr} server live-handoff --import-exe {} --expected-version {}",
+            shell_quote(&updated_exe.display().to_string()),
+            shell_quote(release.label())
+        );
+        if let Some(protocol) = release.target_protocol {
+            command.push_str(&format!(" --expected-protocol {protocol}"));
+        }
+        command
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -877,6 +902,72 @@ struct RunningSessionUpdateOutcome {
     attach_command: Option<String>,
     server_version: Option<String>,
     outcome: RunningServerUpdateOutcome,
+    /// Why the handoff failed, when it did.
+    error: Option<String>,
+    /// What finishes the update of this session by hand.
+    recovery_command: Option<String>,
+}
+
+#[cfg(not(windows))]
+impl RunningSessionUpdateOutcome {
+    fn report(&self) -> crate::update_report::SessionUpdate {
+        crate::update_report::SessionUpdate {
+            session: self.session_label.clone(),
+            previous_version: self.server_version.clone(),
+            outcome: self.outcome.into(),
+            error: self.error.clone(),
+            recovery_command: self.recovery_command.clone(),
+        }
+    }
+}
+
+#[cfg(not(windows))]
+impl From<RunningServerUpdateOutcome> for crate::update_report::SessionOutcome {
+    fn from(outcome: RunningServerUpdateOutcome) -> Self {
+        use RunningServerUpdateOutcome as Running;
+        match outcome {
+            Running::CompatibleServerKept => Self::CompatibleServerKept,
+            Running::RestartDeferred => Self::RestartDeferred,
+            Running::Stopped => Self::Stopped,
+            Running::LiveHandoffComplete => Self::LiveHandoffComplete,
+            Running::FailedHandoffOldServerKept => Self::FailedHandoffOldServerKept,
+            Running::FailedHandoffOldServerStopped => Self::FailedHandoffOldServerStopped,
+            Running::FailedHandoffNoServer => Self::FailedHandoffNoServer,
+            Running::FailedHandoffUnknown => Self::FailedHandoffUnknown,
+        }
+    }
+}
+
+/// The record of how `plan`'s session ended, with what finishes it by hand.
+#[cfg(not(windows))]
+fn session_update_outcome(
+    plan: &RunningServerUpdatePlan,
+    outcome: RunningServerUpdateOutcome,
+    error: Option<String>,
+    updated_exe: &Path,
+    release: &ReleaseInfo,
+) -> RunningSessionUpdateOutcome {
+    use RunningServerUpdateOutcome as Running;
+    let recovery_command = match outcome {
+        Running::FailedHandoffOldServerKept | Running::FailedHandoffUnknown => {
+            Some(plan.live_handoff_command(updated_exe, release))
+        }
+        Running::FailedHandoffNoServer
+        | Running::FailedHandoffOldServerStopped
+        | Running::Stopped => plan.attach_command(),
+        Running::RestartDeferred => Some(plan.stop_command()),
+        Running::CompatibleServerKept | Running::LiveHandoffComplete => None,
+    };
+    RunningSessionUpdateOutcome {
+        session_label: plan.label().to_string(),
+        target_noun: plan.target_noun(),
+        stop_command: plan.stop_command(),
+        attach_command: plan.attach_command(),
+        server_version: plan.server.version.clone(),
+        outcome,
+        error,
+        recovery_command,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1047,15 +1138,20 @@ fn target_client_protocol_server_is_running() -> Result<bool, String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct SelfUpdateOptions {
     pub(crate) live_handoff: bool,
+    /// Print an [`crate::update_report::UpdateReport`] on stdout at the end.
+    pub(crate) json: bool,
 }
+
+pub(crate) const UPDATE_USAGE: &str = "usage: herdr update [--handoff] [--json]";
 
 pub(crate) fn parse_self_update_args(args: &[String]) -> Result<SelfUpdateOptions, String> {
     let mut options = SelfUpdateOptions::default();
     for arg in args {
         match arg.as_str() {
             "--handoff" => options.live_handoff = true,
+            "--json" => options.json = true,
             "--help" | "-h" => {
-                return Err("usage: herdr update [--handoff]".to_string());
+                return Err(UPDATE_USAGE.to_string());
             }
             _ => return Err(format!("unknown update option: {arg}")),
         }
@@ -1679,6 +1775,7 @@ fn apply_running_session_update_decisions(
     let mut outcomes = Vec::new();
 
     for decision in decisions {
+        let mut error = None;
         let outcome = match decision.action {
             RunningServerUpdateAction::None if decision.plan.requires_server_restart => {
                 RunningServerUpdateOutcome::RestartDeferred
@@ -1692,21 +1789,21 @@ fn apply_running_session_update_decisions(
                 match live_handoff_running_server_for_update(&decision.plan, release, updated_exe) {
                     Ok(()) => RunningServerUpdateOutcome::LiveHandoffComplete,
                     Err(err) => {
-                        recover_failed_live_handoff_for_update(&decision.plan, release, &err)?
+                        let outcome =
+                            recover_failed_live_handoff_for_update(&decision.plan, release, &err)?;
+                        error = Some(err);
+                        outcome
                     }
                 }
             }
         };
-
-        let stop_command = decision.plan.stop_command();
-        outcomes.push(RunningSessionUpdateOutcome {
-            session_label: decision.plan.label().to_string(),
-            target_noun: decision.plan.target_noun(),
-            stop_command,
-            attach_command: decision.plan.attach_command(),
-            server_version: decision.plan.server.version.clone(),
+        outcomes.push(session_update_outcome(
+            &decision.plan,
             outcome,
-        });
+            error,
+            updated_exe,
+            release,
+        ));
     }
 
     Ok(outcomes)
@@ -2047,7 +2144,7 @@ fn homebrew_cellar_keg_root(path: &Path) -> Option<PathBuf> {
 // ---------------------------------------------------------------------------
 
 /// Manual self-update command (`herdr update`).
-pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
+pub fn self_update(options: SelfUpdateOptions) -> Result<crate::update_report::UpdateRun, String> {
     let channel = UpdateChannel::configured();
 
     if is_homebrew_managed_install() {
@@ -2089,13 +2186,15 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
 
     eprintln!("checking {} channel for updates...", channel.as_str());
 
-    let current = Version::current();
-
     let release = match check_latest()? {
         Some(r) => r,
         None => {
             eprintln!("already up to date ({})", crate::build_info::version());
-            return Ok(current);
+            return Ok(crate::update_report::UpdateRun {
+                version: crate::build_info::version().to_string(),
+                up_to_date: true,
+                sessions: Vec::new(),
+            });
         }
     };
 
@@ -2106,8 +2205,9 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
         tracing::warn!("failed to save pending release notes: {e}");
     }
 
+    // Why empty on Windows: it installs without handing off any session.
     #[cfg(windows)]
-    {
+    let sessions = {
         let _ = options;
 
         eprintln!(
@@ -2129,10 +2229,11 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
             release.label()
         );
         print_saved_machine_update_notice();
-    }
+        Vec::new()
+    };
 
     #[cfg(not(windows))]
-    {
+    let sessions = {
         let running_server_plans = plan_running_server_updates(&release)?;
         let server_update_decisions =
             confirm_running_server_update_action(running_server_plans, &release, options)?;
@@ -2146,7 +2247,11 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
         {
             eprintln!("Herdr was not updated.");
             eprintln!("Stop running Herdr sessions when ready, then run `herdr update` again.");
-            return Ok(current);
+            return Ok(crate::update_report::UpdateRun {
+                version: crate::build_info::version().to_string(),
+                up_to_date: true,
+                sessions: Vec::new(),
+            });
         }
         install_downloaded_update(downloaded_update)?;
         eprintln!("installed {}", release.label());
@@ -2164,9 +2269,17 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
 
         print_running_session_update_outcomes(&server_update_outcomes, &release);
         print_saved_machine_update_notice();
-    }
+        server_update_outcomes
+            .iter()
+            .map(RunningSessionUpdateOutcome::report)
+            .collect()
+    };
 
-    Ok(release.version)
+    Ok(crate::update_report::UpdateRun {
+        version: release.label().to_string(),
+        up_to_date: false,
+        sessions,
+    })
 }
 
 fn print_saved_machine_update_notice() {
@@ -2275,8 +2388,11 @@ fn kept_server_notice_lines(kept: &[KeptServer<'_>], release_label: &str) -> Vec
 }
 
 fn print_outdated_integration_notice_with_updated_binary(updated_exe: &Path) {
+    // Why its stdout goes to stderr: `herdr update --json` keeps stdout for
+    // the report alone.
     let status = Command::new(updated_exe)
         .args(["integration", "status", "--outdated-only"])
+        .stdout(std::process::Stdio::from(std::io::stderr()))
         .status();
 
     if !status.is_ok_and(|status| status.success()) {
@@ -2917,13 +3033,21 @@ mod tests {
     fn self_update_args_gate_live_handoff() {
         assert_eq!(
             parse_self_update_args(&[]).unwrap(),
-            SelfUpdateOptions {
-                live_handoff: false
-            }
+            SelfUpdateOptions::default()
         );
         assert_eq!(
             parse_self_update_args(&["--handoff".to_string()]).unwrap(),
-            SelfUpdateOptions { live_handoff: true }
+            SelfUpdateOptions {
+                live_handoff: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            parse_self_update_args(&["--handoff".to_string(), "--json".to_string()]).unwrap(),
+            SelfUpdateOptions {
+                live_handoff: true,
+                json: true,
+            }
         );
         assert_eq!(
             parse_self_update_args(&["--unknown".to_string()]).unwrap_err(),
@@ -3015,6 +3139,102 @@ mod tests {
         assert!(update_requires_server_restart(&compatible, &future_release));
     }
 
+    #[cfg(not(windows))]
+    fn work_plan() -> RunningServerUpdatePlan {
+        RunningServerUpdatePlan {
+            target: RunningUpdateTarget {
+                name: Some("work".to_string()),
+                label: "work".to_string(),
+                stop_command: "herdr session stop work".to_string(),
+                attach_command: Some("herdr session attach work".to_string()),
+                socket_path: crate::session::api_socket_path_for(Some("work")),
+                client_socket_path: crate::session::client_socket_path_for(Some("work")),
+                must_be_running: true,
+            },
+            requires_server_restart: true,
+            server: crate::api::RuntimeStatus {
+                version: Some("0.6.2".to_string()),
+                protocol: Some(76),
+                capabilities: None,
+            },
+        }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_session_left_on_the_old_server_reports_the_handoff_that_finishes_it() {
+        let release = fake_release("9.8.7", Some(77));
+        let exe = Path::new("/opt/my herdr/herdr");
+        let kept = session_update_outcome(
+            &work_plan(),
+            RunningServerUpdateOutcome::FailedHandoffOldServerKept,
+            Some("timed out".to_string()),
+            exe,
+            &release,
+        );
+        let report = kept.report();
+        assert_eq!(
+            report.outcome,
+            crate::update_report::SessionOutcome::FailedHandoffOldServerKept
+        );
+        assert_eq!(report.session, "work");
+        assert_eq!(report.previous_version.as_deref(), Some("0.6.2"));
+        assert_eq!(report.error.as_deref(), Some("timed out"));
+        assert_eq!(
+            report.recovery_command.as_deref(),
+            Some(
+                "herdr --session 'work' server live-handoff --import-exe '/opt/my herdr/herdr' --expected-version '9.8.7' --expected-protocol 77"
+            ),
+            "the updated binary, since the old server's own path may be gone"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_session_without_a_server_reports_how_to_start_it_and_a_handed_off_one_nothing() {
+        let release = fake_release("9.8.7", None);
+        let exe = Path::new("/usr/local/bin/herdr");
+        let none = session_update_outcome(
+            &work_plan(),
+            RunningServerUpdateOutcome::FailedHandoffNoServer,
+            Some("no server".to_string()),
+            exe,
+            &release,
+        )
+        .report();
+        assert_eq!(
+            none.recovery_command.as_deref(),
+            Some("herdr session attach work")
+        );
+        let done = session_update_outcome(
+            &work_plan(),
+            RunningServerUpdateOutcome::LiveHandoffComplete,
+            None,
+            exe,
+            &release,
+        )
+        .report();
+        assert_eq!(done.recovery_command, None);
+        assert_eq!(done.error, None);
+        let mut default = work_plan();
+        default.target.name = None;
+        default.target.attach_command = Some("herdr".to_string());
+        let unknown = session_update_outcome(
+            &default,
+            RunningServerUpdateOutcome::FailedHandoffUnknown,
+            None,
+            exe,
+            &release,
+        )
+        .report();
+        assert_eq!(
+            unknown.recovery_command.as_deref(),
+            Some(
+                "herdr server live-handoff --import-exe '/usr/local/bin/herdr' --expected-version '9.8.7'"
+            )
+        );
+    }
+
     #[test]
     fn plain_update_defers_stop_prompt_until_after_install() {
         assert!(
@@ -3052,9 +3272,7 @@ mod tests {
         let decisions = confirm_running_server_update_action(
             vec![plan],
             &release,
-            SelfUpdateOptions {
-                live_handoff: false,
-            },
+            SelfUpdateOptions::default(),
         )
         .unwrap();
 
@@ -3262,9 +3480,7 @@ mod tests {
         let decisions = confirm_running_server_update_action(
             vec![plan],
             &release,
-            SelfUpdateOptions {
-                live_handoff: false,
-            },
+            SelfUpdateOptions::default(),
         )
         .unwrap();
         let complete = prompt_to_complete_plain_update(&decisions, &release).unwrap();
@@ -3310,9 +3526,7 @@ mod tests {
         let decisions = confirm_running_server_update_action(
             vec![plan],
             &release,
-            SelfUpdateOptions {
-                live_handoff: false,
-            },
+            SelfUpdateOptions::default(),
         )
         .unwrap();
 
