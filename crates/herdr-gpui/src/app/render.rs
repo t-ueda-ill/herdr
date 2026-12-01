@@ -763,7 +763,21 @@ impl HerdrApp {
     /// The note that the shown machine's herdr has a newer release; a
     /// click offers to update it.
     fn server_update_badge(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let version = self.link().snapshot.as_ref()?.update_available.clone()?;
+        let link = self.link();
+        let release = link
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.update_available.clone());
+        let note = overlay::server_update_note(release.as_deref(), link.incompatible)?;
+        let reason = match &release {
+            Some(version) if !link.incompatible => format!(
+                "herdr {version} is released. The update hands the running panes to the new server."
+            ),
+            _ => format!(
+                "The herdr on {} does not match this window. Update it to connect.",
+                link.label
+            ),
+        };
         let machine = self.active;
         Some(
             div()
@@ -773,12 +787,9 @@ impl HerdrApp {
                 .cursor_pointer()
                 .text_color(rgb(color::working()))
                 .hover(|this| this.bg(rgb(color::hover())))
-                .child(format!("herdr {version} available"))
+                .child(note)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let reason = format!(
-                        "herdr {version} is released. The update hands the running panes to the new server."
-                    );
-                    this.offer_server_update(machine, reason, true);
+                    this.offer_server_update(machine, reason.clone(), true);
                     cx.notify();
                 })),
         )

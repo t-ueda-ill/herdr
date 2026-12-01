@@ -24,6 +24,8 @@ pub(super) struct Link {
     pub(super) methods: Vec<String>,
     /// The herdr version the server reported when it last accepted us.
     pub(super) server_version: Option<String>,
+    /// Whether the server turned the window away as too old or too new.
+    pub(super) incompatible: bool,
     pub(super) pending: HashMap<String, Pending>,
     pub(super) queue: requests::RequestQueue,
     pub(super) next_request: u64,
@@ -50,6 +52,7 @@ impl Link {
             connection: None,
             methods: Vec::new(),
             server_version: None,
+            incompatible: false,
             pending: HashMap::new(),
             queue: requests::RequestQueue::default(),
             next_request: 0,
@@ -161,7 +164,10 @@ impl HerdrApp {
                         if index == this.active {
                             this.model.status = format!("could not connect: {error}");
                         }
-                        if error.to_string() == crate::connection::INCOMPATIBLE_SERVER {
+                        let incompatible =
+                            error.to_string() == crate::connection::INCOMPATIBLE_SERVER;
+                        this.links[index].incompatible = incompatible;
+                        if incompatible {
                             let reason = format!(
                                 "The herdr on {} does not match this window. Update it to connect.",
                                 this.links[index].label
@@ -321,6 +327,7 @@ impl HerdrApp {
             } => {
                 self.links[index].methods = methods;
                 self.links[index].server_version = Some(server_version);
+                self.links[index].incompatible = false;
             }
             Event::Snapshot(snapshot) => {
                 let first = self.links[index].snapshot.is_none();

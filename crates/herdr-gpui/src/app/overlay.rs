@@ -33,38 +33,55 @@ pub(super) struct ServerUpdate {
 }
 
 /// Each machine's server update, kept apart from the card so that closing
-/// the card does not lose a run still going.
+/// the card does not lose a run still going. Why by target: the update is
+/// for the whole machine, whichever session a link shows.
 #[derive(Debug, Default)]
-pub(super) struct ServerUpdateJobs(HashMap<usize, ServerUpdateRun>);
+pub(super) struct ServerUpdateJobs(HashMap<crate::connection::Target, ServerUpdateRun>);
 
 impl ServerUpdateJobs {
-    pub(super) fn run(&self, machine: usize) -> ServerUpdateRun {
+    pub(super) fn run(&self, target: &crate::connection::Target) -> ServerUpdateRun {
         self.0
-            .get(&machine)
+            .get(target)
             .cloned()
             .unwrap_or(ServerUpdateRun::NotStarted)
     }
 
-    /// Marks `machine`'s update running; false while one already runs.
-    pub(super) fn start(&mut self, machine: usize) -> bool {
-        if self.run(machine) == ServerUpdateRun::Running {
+    /// Marks `target`'s update running; false while one already runs.
+    pub(super) fn start(&mut self, target: &crate::connection::Target) -> bool {
+        if self.run(target) == ServerUpdateRun::Running {
             return false;
         }
-        self.0.insert(machine, ServerUpdateRun::Running);
+        self.0.insert(target.clone(), ServerUpdateRun::Running);
         true
     }
 
-    pub(super) fn finish(&mut self, machine: usize, result: Result<(), String>) {
-        self.0.insert(machine, ServerUpdateRun::Done(result));
+    pub(super) fn finish(
+        &mut self,
+        target: &crate::connection::Target,
+        result: Result<(), String>,
+    ) {
+        self.0.insert(target.clone(), ServerUpdateRun::Done(result));
     }
 
     /// Forgets a finished run when the card opens again, so the update is
     /// offered afresh; a run still going stays.
-    pub(super) fn reopen(&mut self, machine: usize) {
-        if self.run(machine) != ServerUpdateRun::Running {
-            self.0.remove(&machine);
+    pub(super) fn reopen(&mut self, target: &crate::connection::Target) {
+        if self.run(target) != ServerUpdateRun::Running {
+            self.0.remove(target);
         }
     }
+}
+
+/// The note beside the machine's name: a newer release, or a server that
+/// turned the window away and so sent no snapshot to read it from.
+pub(super) fn server_update_note(
+    update_available: Option<&str>,
+    incompatible: bool,
+) -> Option<String> {
+    if incompatible {
+        return Some("herdr update needed".into());
+    }
+    update_available.map(|version| format!("herdr {version} available"))
 }
 
 /// How the update of a machine's herdr went.
@@ -455,7 +472,7 @@ impl HerdrApp {
             },
             Overlay::ServerUpdate(update) => (
                 format!("Update herdr on {}", self.links[update.machine].label),
-                match &self.server_updates.run(update.machine) {
+                match &self.server_updates.run(&self.links[update.machine].target) {
                     ServerUpdateRun::NotStarted => muted(update.reason.clone()),
                     ServerUpdateRun::Running => muted("Running herdr update --handoff…".into()),
                     ServerUpdateRun::Done(Ok(())) => {
@@ -627,7 +644,8 @@ impl HerdrApp {
                     .into_any_element(),
             ],
             Overlay::ServerUpdate(update)
-                if self.server_updates.run(update.machine) == ServerUpdateRun::NotStarted =>
+                if self.server_updates.run(&self.links[update.machine].target)
+                    == ServerUpdateRun::NotStarted =>
             {
                 let machine = update.machine;
                 vec![
@@ -757,26 +775,49 @@ mod tests {
     }
 
     #[test]
-    fn a_running_server_update_outlives_its_card_and_cannot_start_twice() {
+    fn a_running_server_update_outlives_its_card_and_runs_once_per_machine() {
+        let dev = crate::connection::Target::Ssh {
+            destination: "dev".into(),
+        };
+        let other = crate::connection::Target::Ssh {
+            destination: "other".into(),
+        };
         let mut jobs = ServerUpdateJobs::default();
-        assert_eq!(jobs.run(0), ServerUpdateRun::NotStarted);
-        assert!(jobs.start(0));
-        assert!(!jobs.start(0), "a second run waits for the first");
-        assert!(jobs.start(1), "another machine runs on its own");
-        jobs.reopen(0);
+        assert_eq!(jobs.run(&dev), ServerUpdateRun::NotStarted);
+        assert!(jobs.start(&dev));
+        assert!(
+            !jobs.start(&dev.clone()),
+            "another session on the same machine waits for the run"
+        );
+        assert!(jobs.start(&other), "another machine runs on its own");
+        jobs.reopen(&dev);
         assert_eq!(
-            jobs.run(0),
+            jobs.run(&dev),
             ServerUpdateRun::Running,
             "reopening shows the run"
         );
-        jobs.finish(0, Err("failed".into()));
-        assert_eq!(jobs.run(0), ServerUpdateRun::Done(Err("failed".into())));
-        assert_eq!(jobs.run(1), ServerUpdateRun::Running);
-        jobs.reopen(0);
+        jobs.finish(&dev, Err("failed".into()));
+        assert_eq!(jobs.run(&dev), ServerUpdateRun::Done(Err("failed".into())));
+        assert_eq!(jobs.run(&other), ServerUpdateRun::Running);
+        jobs.reopen(&dev);
         assert_eq!(
-            jobs.run(0),
+            jobs.run(&dev),
             ServerUpdateRun::NotStarted,
             "a finished run is offered afresh"
+        );
+    }
+
+    #[test]
+    fn the_server_note_shows_a_newer_release_or_a_server_that_turned_the_window_away() {
+        assert_eq!(server_update_note(None, false), None);
+        assert_eq!(
+            server_update_note(Some("0.9.518"), false).as_deref(),
+            Some("herdr 0.9.518 available")
+        );
+        assert_eq!(
+            server_update_note(None, true).as_deref(),
+            Some("herdr update needed"),
+            "a server that refused the window has no snapshot to read"
         );
     }
 

@@ -208,37 +208,33 @@ impl HerdrApp {
         if self.overlay.is_some() || (!asked && self.declined_server_updates.contains(&machine)) {
             return;
         }
-        self.server_updates.reopen(machine);
+        self.server_updates.reopen(&self.links[machine].target);
         self.overlay = Some(Overlay::ServerUpdate(ServerUpdate { machine, reason }));
     }
 
     /// Runs `herdr update --handoff` where `machine`'s server runs, then
-    /// checks with a fresh connection that the server changed.
+    /// asks the server's status whether it changed.
     pub(super) fn run_server_update(
         &mut self,
         machine: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.server_updates.start(machine) {
+        let link = &self.links[machine];
+        let target = link.target.clone();
+        if !self.server_updates.start(&target) {
             return;
         }
-        let link = &self.links[machine];
         // Why taken now: a reconnect during the update would report the
         // new server's version.
         let before = link.server_version.clone();
-        let target = link.target.clone();
         let session = link.session.clone();
         let mut command = target.update_command();
-        let size = {
-            let (cols, rows) = self.terminal.read(cx).grid().unwrap_or((100, 30));
-            herdr::protocol::ClientSurfaceSize { cols, rows }
-        };
-        let cell_px = self.terminal.read(cx).cell_px();
+        let job = target.clone();
         let running = cx.background_spawn(async move {
             match command.output() {
                 Ok(output) if output.status.success() => {
-                    let after = crate::connection::server_version(&target, &session, size, cell_px);
+                    let after = crate::connection::server_version(&target, &session);
                     server_update_outcome(
                         before.as_deref(),
                         after.as_deref().map_err(String::as_str),
@@ -253,7 +249,7 @@ impl HerdrApp {
         cx.spawn_in(window, async move |this, cx| {
             let result = running.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.server_updates.finish(machine, result);
+                this.server_updates.finish(&job, result);
                 this.reconnect_now(machine, window, cx);
                 cx.notify();
             });

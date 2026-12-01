@@ -19,7 +19,7 @@ use herdr::protocol::{
 };
 
 /// Where the server runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     /// This machine, through the `herdr` program at `program`.
     Local { program: String },
@@ -64,11 +64,26 @@ impl Target {
     /// Why `--handoff`: without a terminal, an update that must stop the
     /// server ends in an error, while a handoff keeps the panes running.
     pub fn update_command(&self) -> Command {
-        let line = "exec herdr update --handoff";
+        self.herdr_command(&["update", "--handoff"])
+    }
+
+    /// The command that prints the status of `session`'s server as JSON.
+    /// Why not a connection: the bridge starts a server when none listens,
+    /// and an attached client takes part in the session.
+    pub fn status_command(&self, session: &str) -> Command {
+        self.herdr_command(&["--session", session, "status", "server", "--json"])
+    }
+
+    /// `herdr` with `args`, run where the server runs, without a terminal.
+    fn herdr_command(&self, args: &[&str]) -> Command {
+        let line = || {
+            let words: Vec<String> = args.iter().map(|arg| shell_word(arg)).collect();
+            format!("exec herdr {}", words.join(" "))
+        };
         let mut command = match self {
             Self::Local { program } => {
                 let mut command = Command::new(program);
-                command.arg("update").arg("--handoff");
+                command.args(args);
                 command
                     .env_remove("HERDR_SOCKET_PATH")
                     .env_remove("HERDR_CLIENT_SOCKET_PATH")
@@ -80,7 +95,7 @@ impl Target {
                 if let Some(distribution) = distribution {
                     command.arg("--distribution").arg(distribution);
                 }
-                command.arg("--exec").arg("sh").arg("-lc").arg(line);
+                command.arg("--exec").arg("sh").arg("-lc").arg(line());
                 command
             }
             Self::Ssh { destination } => {
@@ -92,7 +107,7 @@ impl Target {
                     .arg("-o")
                     .arg("ConnectTimeout=10")
                     .arg(destination)
-                    .arg(line);
+                    .arg(line());
                 command
             }
         };
@@ -290,29 +305,30 @@ pub fn accept_welcome(message: ServerMessage) -> Result<Welcome, String> {
     })
 }
 
-/// Opens a connection only to read the herdr version the server reports,
-/// then closes it; the window's own connection is left alone.
-pub fn server_version(
-    target: &Target,
-    session: &str,
-    surface_size: ClientSurfaceSize,
-    cell_px: (u32, u32),
-) -> Result<String, String> {
-    let reported = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let slot = reported.clone();
-    let connection = Connection::open(target, session, surface_size, cell_px, move |event| {
-        if let Event::Connected { server_version, .. } = event {
-            if let Ok(mut slot) = slot.lock() {
-                *slot = Some(server_version);
-            }
-        }
-        // Why stop after the welcome: nothing reads the rest.
-        false
-    })
-    .map_err(|error| error.to_string())?;
-    drop(connection);
-    let version = reported.lock().ok().and_then(|mut slot| slot.take());
-    version.ok_or_else(|| "the server did not report its version".into())
+/// The version of the running server in `herdr status server --json`
+/// output, or why there is none.
+pub fn running_server_version(json: &[u8]) -> Result<String, String> {
+    #[derive(serde::Deserialize)]
+    struct Status {
+        running: bool,
+        version: Option<String>,
+    }
+    let status: Status = serde_json::from_slice(json)
+        .map_err(|error| format!("unreadable herdr status: {error}"))?;
+    match (status.running, status.version) {
+        (true, Some(version)) => Ok(version),
+        (true, None) => Err("the server did not report its version".into()),
+        (false, _) => Err("the server is not running".into()),
+    }
+}
+
+/// Asks `session`'s server on `target` for its version, starting nothing.
+pub fn server_version(target: &Target, session: &str) -> Result<String, String> {
+    let output = target
+        .status_command(session)
+        .output()
+        .map_err(|error| format!("could not run herdr status: {error}"))?;
+    running_server_version(&output.stdout)
 }
 
 /// What the reader thread passes to the window.
@@ -658,6 +674,49 @@ mod tests {
         .update_command();
         assert_eq!(local.get_program(), "/opt/herdr");
         assert_eq!(args(&local), ["update", "--handoff"]);
+    }
+
+    #[test]
+    fn the_server_status_is_read_without_starting_a_server() {
+        let wsl = Target::Wsl { distribution: None }.status_command("a b");
+        assert_eq!(
+            args(&wsl),
+            [
+                "--exec",
+                "sh",
+                "-lc",
+                "exec herdr --session 'a b' status server --json"
+            ]
+        );
+        let ssh = Target::Ssh {
+            destination: "dev".into(),
+        }
+        .status_command("work");
+        assert_eq!(
+            args(&ssh).last().map(String::as_str),
+            Some("exec herdr --session work status server --json")
+        );
+        let local = Target::Local {
+            program: "/opt/herdr".into(),
+        }
+        .status_command("work");
+        assert_eq!(
+            args(&local),
+            ["--session", "work", "status", "server", "--json"]
+        );
+    }
+
+    #[test]
+    fn the_server_status_names_the_running_version_or_says_none_runs() {
+        assert_eq!(
+            running_server_version(br#"{"status":"running","running":true,"version":"0.9.518"}"#),
+            Ok("0.9.518".to_owned())
+        );
+        let stopped =
+            running_server_version(br#"{"status":"not_running","running":false,"version":null}"#)
+                .unwrap_err();
+        assert!(stopped.contains("not running"), "{stopped}");
+        assert!(running_server_version(b"herdr: unknown command").is_err());
     }
 
     #[test]
