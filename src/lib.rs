@@ -91,6 +91,7 @@ mod transfer;
 mod ui;
 mod update;
 pub mod update_manifest;
+pub mod update_report;
 mod upload;
 mod url_open;
 mod workspace;
@@ -720,14 +721,26 @@ pub fn run() -> io::Result<()> {
             }
             Err(err) => {
                 eprintln!("{err}");
-                eprintln!("usage: herdr update [--handoff]");
+                eprintln!("{}", update::UPDATE_USAGE);
                 std::process::exit(2);
             }
         };
-        match update::self_update(options) {
+        let result = update::self_update(options);
+        if options.json {
+            let report = update_report::report(
+                result.clone(),
+                update::update_install_command(),
+                cfg!(not(windows)),
+            );
+            match serde_json::to_string(&report) {
+                Ok(json) => println!("{json}"),
+                Err(error) => eprintln!("could not write the update report: {error}"),
+            }
+        }
+        match result {
             Ok(_) => return Ok(()),
             Err(e) => {
-                if e.starts_with("self-update is disabled") {
+                if e.starts_with(update_report::MANAGED_PREFIX) {
                     eprintln!("{e}");
                 } else {
                     eprintln!("update failed: {e}");
