@@ -36,7 +36,10 @@ pub(super) struct ServerUpdate {
 /// the card does not lose a run still going. Why by target: the update is
 /// for the whole machine, whichever session a link shows.
 #[derive(Debug, Default)]
-pub(super) struct ServerUpdateJobs(HashMap<crate::connection::Target, ServerUpdateRun>);
+pub(super) struct ServerUpdateJobs(
+    HashMap<crate::connection::Target, ServerUpdateRun>,
+    std::collections::HashSet<crate::connection::Target>,
+);
 
 impl ServerUpdateJobs {
     pub(super) fn run(&self, target: &crate::connection::Target) -> ServerUpdateRun {
@@ -61,6 +64,16 @@ impl ServerUpdateJobs {
         result: Result<(), String>,
     ) {
         self.0.insert(target.clone(), ServerUpdateRun::Done(result));
+    }
+
+    /// Stops `target`'s update from opening by itself again. Why by target:
+    /// the other sessions on that machine would offer the same update.
+    pub(super) fn decline(&mut self, target: &crate::connection::Target) {
+        self.1.insert(target.clone());
+    }
+
+    pub(super) fn declined(&self, target: &crate::connection::Target) -> bool {
+        self.1.contains(target)
     }
 
     /// Forgets a finished run when the card opens again, so the update is
@@ -92,29 +105,31 @@ pub(super) enum ServerUpdateRun {
     Done(Result<(), String>),
 }
 
-/// How a server update ended, judged from a fresh connection after it:
-/// `after` is the version the server then reports, or why the connection
-/// failed. Why not the exit status: `herdr update` succeeds without touching
-/// the running server when the installed herdr is already current.
+/// How a server update ended, judged from the server's status after it:
+/// `before` is the version the server ran before, if known. Why not the
+/// exit status: `herdr update` succeeds without touching the running server
+/// when the installed herdr is already current.
 pub(super) fn server_update_outcome(
     before: Option<&str>,
-    after: Result<&str, &str>,
+    after: Result<&crate::connection::RunningServer, &str>,
     session: &str,
 ) -> Result<(), String> {
     let switch = format!(
         "Run herdr --session {} server live-handoff on that machine to switch to the installed herdr.",
         crate::connection::shell_word(session)
     );
-    match after {
-        Ok(after) if before == Some(after) => {
-            Err(format!("The server still runs herdr {after}. {switch}"))
-        }
-        Ok(_) => Ok(()),
-        Err(error) if error == crate::connection::INCOMPATIBLE_SERVER => Err(format!(
-            "The server still does not match this window. {switch}"
+    let after = after.map_err(|error| {
+        format!("herdr was updated, but the server could not be checked: {error}")
+    })?;
+    let changed = before.map(|before| before != after.version);
+    match (after.outdated, changed) {
+        (Some(true), _) | (_, Some(false)) => Err(format!(
+            "The server still runs herdr {}. {switch}",
+            after.version
         )),
-        Err(error) => Err(format!(
-            "herdr was updated, but the server could not be reached: {error}"
+        (Some(false), _) | (None, Some(true)) => Ok(()),
+        (None, None) => Err(format!(
+            "herdr was updated, but the server did not say whether it runs the installed herdr. {switch}"
         )),
     }
 }
@@ -274,7 +289,8 @@ impl HerdrApp {
             // Why after a run too: a server the update did not change would
             // otherwise offer it again on every retry.
             Some(Overlay::ServerUpdate(update)) => {
-                self.declined_server_updates.insert(update.machine);
+                self.server_updates
+                    .decline(&self.links[update.machine].target);
             }
             _ => {}
         }
@@ -739,39 +755,54 @@ mod tests {
     }
 
     #[test]
-    fn a_server_update_counts_only_when_a_fresh_connection_sees_a_new_server() {
+    fn a_server_update_counts_only_when_the_server_runs_the_installed_herdr() {
+        let server = |version: &str, outdated: Option<bool>| crate::connection::RunningServer {
+            version: version.into(),
+            outdated,
+        };
+        let current = server("0.9.518", Some(false));
         assert_eq!(
-            server_update_outcome(Some("0.9.517"), Ok("0.9.518"), "work"),
+            server_update_outcome(Some("0.9.517"), Ok(&current), "work"),
             Ok(())
         );
         assert_eq!(
-            server_update_outcome(None, Ok("0.9.518"), "work"),
+            server_update_outcome(None, Ok(&current), "work"),
             Ok(()),
-            "a server that did not match before now accepts the window"
+            "the status itself says the server is current"
         );
-        let Err(still) = server_update_outcome(Some("0.9.517"), Ok("0.9.517"), "work") else {
+        assert_eq!(
+            server_update_outcome(Some("0.9.517"), Ok(&server("0.9.518", None)), "work"),
+            Ok(()),
+            "an older herdr that does not say, but changed its version"
+        );
+        let Err(stale) = server_update_outcome(None, Ok(&server("0.9.517", Some(true))), "a b")
+        else {
+            panic!("a server older than the installed herdr is not updated");
+        };
+        assert!(stale.contains("0.9.517"), "{stale}");
+        assert!(
+            stale.contains("herdr --session 'a b' server live-handoff"),
+            "the suggested command names the window's session: {stale}"
+        );
+        let Err(same) =
+            server_update_outcome(Some("0.9.517"), Ok(&server("0.9.517", None)), "work")
+        else {
             panic!("the same server is not an update");
         };
-        assert!(still.contains("0.9.517"), "{still}");
         assert!(
-            still.contains("herdr --session work server live-handoff"),
-            "the suggested command names the window's session: {still}"
+            same.contains("herdr --session work server live-handoff"),
+            "{same}"
         );
-        let Err(mismatch) =
-            server_update_outcome(None, Err(crate::connection::INCOMPATIBLE_SERVER), "a b")
-        else {
-            panic!("a server that still does not match is a failure");
+        let Err(unknown) = server_update_outcome(None, Ok(&server("0.9.518", None)), "work") else {
+            panic!("without a version before or a word from the status, success is not known");
         };
-        assert!(
-            mismatch.contains("herdr --session 'a b' server live-handoff"),
-            "{mismatch}"
-        );
+        assert!(unknown.contains("live-handoff"), "{unknown}");
         let Err(unreachable) =
-            server_update_outcome(Some("0.9.517"), Err("connection refused"), "work")
+            server_update_outcome(Some("0.9.517"), Err("the server is not running"), "work")
         else {
-            panic!("a server that cannot be reached after the update is a failure");
+            panic!("a server that is gone after the update is a failure");
         };
-        assert!(unreachable.contains("connection refused"), "{unreachable}");
+        assert!(unreachable.contains("not running"), "{unreachable}");
     }
 
     #[test]
@@ -805,6 +836,20 @@ mod tests {
             ServerUpdateRun::NotStarted,
             "a finished run is offered afresh"
         );
+    }
+
+    #[test]
+    fn putting_off_a_server_update_covers_every_session_on_the_machine() {
+        let dev = crate::connection::Target::Ssh {
+            destination: "dev".into(),
+        };
+        let mut jobs = ServerUpdateJobs::default();
+        assert!(!jobs.declined(&dev));
+        jobs.decline(&dev);
+        assert!(jobs.declined(&dev.clone()));
+        assert!(!jobs.declined(&crate::connection::Target::Ssh {
+            destination: "other".into(),
+        }));
     }
 
     #[test]

@@ -64,21 +64,31 @@ impl Target {
     /// Why `--handoff`: without a terminal, an update that must stop the
     /// server ends in an error, while a handoff keeps the panes running.
     pub fn update_command(&self) -> Command {
-        self.herdr_command(&["update", "--handoff"])
+        self.herdr_command(&["update", "--handoff"], false)
     }
 
     /// The command that prints the status of `session`'s server as JSON.
     /// Why not a connection: the bridge starts a server when none listens,
     /// and an attached client takes part in the session.
     pub fn status_command(&self, session: &str) -> Command {
-        self.herdr_command(&["--session", session, "status", "server", "--json"])
+        self.herdr_command(
+            &["--session", session, "status", "server", "--json"],
+            self.needs_ready_marker(),
+        )
     }
 
     /// `herdr` with `args`, run where the server runs, without a terminal.
-    fn herdr_command(&self, args: &[&str]) -> Command {
+    /// With `marked`, the ready marker comes first; why: a login shell's
+    /// banner would otherwise sit in front of output that is parsed.
+    fn herdr_command(&self, args: &[&str], marked: bool) -> Command {
         let line = || {
             let words: Vec<String> = args.iter().map(|arg| shell_word(arg)).collect();
-            format!("exec herdr {}", words.join(" "))
+            let marker = if marked {
+                format!(r"printf '\n%s\n' '{READY_MARKER}'; ")
+            } else {
+                String::new()
+            };
+            format!("{marker}exec herdr {}", words.join(" "))
         };
         let mut command = match self {
             Self::Local { program } => {
@@ -305,30 +315,51 @@ pub fn accept_welcome(message: ServerMessage) -> Result<Welcome, String> {
     })
 }
 
-/// The version of the running server in `herdr status server --json`
-/// output, or why there is none.
-pub fn running_server_version(json: &[u8]) -> Result<String, String> {
+/// The running server as `herdr status server --json` describes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningServer {
+    pub version: String,
+    /// Whether the server runs an older herdr than the one installed beside
+    /// it; None when the installed herdr does not say.
+    pub outdated: Option<bool>,
+}
+
+/// The running server in `herdr status server --json` output, or why there
+/// is none. With `after_marker`, whatever comes before the ready marker is
+/// dropped first.
+pub fn running_server(output: &[u8], after_marker: bool) -> Result<RunningServer, String> {
     #[derive(serde::Deserialize)]
     struct Status {
         running: bool,
         version: Option<String>,
+        restart_needed: Option<bool>,
+        server_binary_stale: Option<bool>,
+    }
+    let mut json = output;
+    if after_marker {
+        skip_to_ready_marker(&mut json).map_err(|error| error.to_string())?;
     }
     let status: Status = serde_json::from_slice(json)
         .map_err(|error| format!("unreadable herdr status: {error}"))?;
+    let outdated = match (status.server_binary_stale, status.restart_needed) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    };
     match (status.running, status.version) {
-        (true, Some(version)) => Ok(version),
+        (true, Some(version)) => Ok(RunningServer { version, outdated }),
         (true, None) => Err("the server did not report its version".into()),
         (false, _) => Err("the server is not running".into()),
     }
 }
 
-/// Asks `session`'s server on `target` for its version, starting nothing.
-pub fn server_version(target: &Target, session: &str) -> Result<String, String> {
+/// Asks `session`'s server on `target` how it runs, starting nothing.
+pub fn running_server_on(target: &Target, session: &str) -> Result<RunningServer, String> {
     let output = target
         .status_command(session)
         .output()
         .map_err(|error| format!("could not run herdr status: {error}"))?;
-    running_server_version(&output.stdout)
+    running_server(&output.stdout, target.needs_ready_marker())
 }
 
 /// What the reader thread passes to the window.
@@ -685,7 +716,7 @@ mod tests {
                 "--exec",
                 "sh",
                 "-lc",
-                "exec herdr --session 'a b' status server --json"
+                "printf '\\n%s\\n' 'herdr-remote-output-ready:1'; exec herdr --session 'a b' status server --json"
             ]
         );
         let ssh = Target::Ssh {
@@ -694,7 +725,9 @@ mod tests {
         .status_command("work");
         assert_eq!(
             args(&ssh).last().map(String::as_str),
-            Some("exec herdr --session work status server --json")
+            Some(
+                "printf '\\n%s\\n' 'herdr-remote-output-ready:1'; exec herdr --session work status server --json"
+            )
         );
         let local = Target::Local {
             program: "/opt/herdr".into(),
@@ -709,14 +742,63 @@ mod tests {
     #[test]
     fn the_server_status_names_the_running_version_or_says_none_runs() {
         assert_eq!(
-            running_server_version(br#"{"status":"running","running":true,"version":"0.9.518"}"#),
+            running_server(
+                br#"{"status":"running","running":true,"version":"0.9.518"}"#,
+                false
+            )
+            .map(|server| server.version),
             Ok("0.9.518".to_owned())
         );
-        let stopped =
-            running_server_version(br#"{"status":"not_running","running":false,"version":null}"#)
-                .unwrap_err();
+        let stopped = running_server(
+            br#"{"status":"not_running","running":false,"version":null}"#,
+            false,
+        )
+        .unwrap_err();
         assert!(stopped.contains("not running"), "{stopped}");
-        assert!(running_server_version(b"herdr: unknown command").is_err());
+        assert!(running_server(b"herdr: unknown command", false).is_err());
+    }
+
+    #[test]
+    fn the_server_status_tells_whether_the_server_is_older_than_the_installed_herdr() {
+        let outdated = |json: &str| running_server(json.as_bytes(), false).map(|s| s.outdated);
+        assert_eq!(
+            outdated(
+                r#"{"running":true,"version":"0.9.518","restart_needed":false,"server_binary_stale":false}"#
+            ),
+            Ok(Some(false))
+        );
+        assert_eq!(
+            outdated(
+                r#"{"running":true,"version":"0.9.517","restart_needed":false,"server_binary_stale":true}"#
+            ),
+            Ok(Some(true))
+        );
+        assert_eq!(
+            outdated(
+                r#"{"running":true,"version":"0.9.517","restart_needed":true,"server_binary_stale":false}"#
+            ),
+            Ok(Some(true)),
+            "a server on another endpoint generation needs the switch too"
+        );
+        assert_eq!(
+            outdated(r#"{"running":true,"version":"0.9.517"}"#),
+            Ok(None),
+            "an older herdr that does not say"
+        );
+    }
+
+    #[test]
+    fn a_login_banner_before_the_server_status_is_dropped() {
+        let json = r#"{"running":true,"version":"0.9.518"}"#;
+        let output = format!("Welcome to dev\n{{\n\n{READY_MARKER}\n{json}\n");
+        assert_eq!(
+            running_server(output.as_bytes(), true).map(|server| server.version),
+            Ok("0.9.518".to_owned())
+        );
+        assert!(
+            running_server(json.as_bytes(), true).is_err(),
+            "no marker means the status command never ran"
+        );
     }
 
     #[test]

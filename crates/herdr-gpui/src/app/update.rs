@@ -205,7 +205,9 @@ impl HerdrApp {
     /// card is open. Why `asked`: a failed connection offers it by itself
     /// on every retry, so once put off only the user's click brings it back.
     pub(super) fn offer_server_update(&mut self, machine: usize, reason: String, asked: bool) {
-        if self.overlay.is_some() || (!asked && self.declined_server_updates.contains(&machine)) {
+        if self.overlay.is_some()
+            || (!asked && self.server_updates.declined(&self.links[machine].target))
+        {
             return;
         }
         self.server_updates.reopen(&self.links[machine].target);
@@ -213,7 +215,7 @@ impl HerdrApp {
     }
 
     /// Runs `herdr update --handoff` where `machine`'s server runs, then
-    /// asks the server's status whether it changed.
+    /// asks the server's status whether it now runs the installed herdr.
     pub(super) fn run_server_update(
         &mut self,
         machine: usize,
@@ -225,19 +227,23 @@ impl HerdrApp {
         if !self.server_updates.start(&target) {
             return;
         }
-        // Why taken now: a reconnect during the update would report the
-        // new server's version.
-        let before = link.server_version.clone();
+        // Why the link's version as a fallback: a server that turned the
+        // window away still answers the status, but one that is down does not.
+        let known = link.server_version.clone();
         let session = link.session.clone();
         let mut command = target.update_command();
         let job = target.clone();
         let running = cx.background_spawn(async move {
+            let before = crate::connection::running_server_on(&target, &session)
+                .map(|server| server.version)
+                .ok()
+                .or(known);
             match command.output() {
                 Ok(output) if output.status.success() => {
-                    let after = crate::connection::server_version(&target, &session);
+                    let after = crate::connection::running_server_on(&target, &session);
                     server_update_outcome(
                         before.as_deref(),
-                        after.as_deref().map_err(String::as_str),
+                        after.as_ref().map_err(String::as_str),
                         &session,
                     )
                 }
