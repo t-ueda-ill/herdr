@@ -38,6 +38,7 @@ mod panes;
 mod pickers;
 mod render;
 mod replace;
+mod server_update;
 mod update;
 mod upload;
 mod vim;
