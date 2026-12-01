@@ -23,6 +23,20 @@ pub(super) enum KnownServer {
     Unknown,
 }
 
+/// What a link knows of its server: the version from its welcome while
+/// `connected`, whether the server turned it away, or nothing.
+pub(super) fn known_server(
+    version: Option<&str>,
+    connected: bool,
+    incompatible: bool,
+) -> KnownServer {
+    match version {
+        _ if incompatible => KnownServer::Incompatible,
+        Some(version) if connected => KnownServer::Runs(version.to_owned()),
+        _ => KnownServer::Unknown,
+    }
+}
+
 /// What the update's output says. `after_marker`: whether the ready marker
 /// comes before the report. `known` holds each session this window shows on
 /// the machine, with the version its server reported on connecting.
@@ -89,9 +103,12 @@ pub(super) fn report_outcome(
                 .iter()
                 .filter_map(|(session, server)| match server {
                     KnownServer::Runs(running) if Some(running.as_str()) == report.version.as_deref() => None,
-                    KnownServer::Runs(_) | KnownServer::Incompatible => Some(format!(
-                        "{session}: run herdr --session {} server live-handoff on that machine to switch to herdr {version}.",
+                    KnownServer::Runs(_) | KnownServer::Incompatible if report.live_handoff => Some(format!(
+                        "{session}: run herdr --session {} server live-handoff --import-exe \"$(command -v herdr)\" on that machine to switch to herdr {version}.",
                         crate::connection::shell_word(session)
+                    )),
+                    KnownServer::Runs(_) | KnownServer::Incompatible => Some(format!(
+                        "{session}: Restart its server on that machine to use herdr {version}."
                     )),
                     KnownServer::Unknown => Some(format!(
                         "{session}: run herdr --session {} status server on that machine to check whether it runs herdr {version}.",
@@ -105,6 +122,9 @@ pub(super) fn report_outcome(
                 Err(stale.join("\n"))
             }
         }
+        UpdateStatus::Deferred => Err(format!(
+            "herdr {version} was not installed, since a running session had to stop first."
+        )),
         UpdateStatus::Managed => Err(format!(
             "This herdr was installed by a package manager. Run {} on that machine, then reconnect.",
             report.install_command.as_deref().unwrap_or("its package manager's update")
@@ -273,8 +293,10 @@ mod tests {
             panic!("a server still runs an older herdr");
         };
         assert!(
-            why.contains("herdr --session 'a b' server live-handoff"),
-            "{why}"
+            why.contains(
+                "herdr --session 'a b' server live-handoff --import-exe \"$(command -v herdr)\""
+            ),
+            "{why}: the old server's own path may be gone after the install"
         );
         assert!(!why.contains("--session work"), "{why}");
         let Err(why) = report_outcome(&current, &[("work".into(), KnownServer::Incompatible)])
@@ -286,6 +308,39 @@ mod tests {
             panic!("a server that never answered may run an older herdr");
         };
         assert!(why.contains("status server"), "{why}");
+        let mut no_handoff = current.clone();
+        no_handoff.live_handoff = false;
+        let Err(why) = report_outcome(
+            &no_handoff,
+            &[("work".into(), KnownServer::Runs("0.9.517".into()))],
+        ) else {
+            panic!("a server still runs an older herdr");
+        };
+        assert!(!why.contains("live-handoff"), "{why}");
+        assert!(why.contains("Restart"), "{why}");
+    }
+
+    #[test]
+    fn only_a_live_connection_vouches_for_the_server_version() {
+        assert_eq!(
+            known_server(Some("0.9.517"), true, false),
+            KnownServer::Runs("0.9.517".into())
+        );
+        assert_eq!(
+            known_server(Some("0.9.517"), false, false),
+            KnownServer::Unknown,
+            "a link that went down keeps the version of a server that may be gone"
+        );
+        assert_eq!(known_server(None, false, true), KnownServer::Incompatible);
+        assert_eq!(known_server(None, false, false), KnownServer::Unknown);
+    }
+
+    #[test]
+    fn an_update_put_off_for_a_running_session_says_nothing_was_installed() {
+        let Err(why) = report_outcome(&report(UpdateStatus::Deferred, Vec::new()), &[]) else {
+            panic!("the new herdr was not installed");
+        };
+        assert!(why.contains("not installed"), "{why}");
     }
 
     #[test]

@@ -3,7 +3,9 @@
 //! where a server lives.
 
 use super::overlay::{Overlay, ServerUpdate};
-use super::server_update::{read_update, unreported_outcome, KnownServer, UpdateAnswer};
+use super::server_update::{
+    known_server, read_update, unreported_outcome, KnownServer, UpdateAnswer,
+};
 use super::*;
 use crate::self_update::{self, UpdateState};
 use herdr::update_manifest::{ClientRelease, Version};
@@ -241,12 +243,14 @@ impl HerdrApp {
         let mut known: Vec<(String, KnownServer)> = Vec::new();
         for link in self.links.iter().filter(|link| link.target == target) {
             if !known.iter().any(|(session, _)| *session == link.session) {
-                let server = match (&link.server_version, link.incompatible) {
-                    (_, true) => KnownServer::Incompatible,
-                    (Some(version), false) => KnownServer::Runs(version.clone()),
-                    (None, false) => KnownServer::Unknown,
-                };
-                known.push((link.session.clone(), server));
+                known.push((
+                    link.session.clone(),
+                    known_server(
+                        link.server_version.as_deref(),
+                        link.connection.is_some(),
+                        link.incompatible,
+                    ),
+                ));
             }
         }
         let job = target.clone();
