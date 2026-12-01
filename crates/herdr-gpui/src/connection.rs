@@ -246,8 +246,15 @@ pub fn hello(surface_size: ClientSurfaceSize, cell_px: (u32, u32)) -> ClientMess
 /// this window; the window offers to update the server when it sees it.
 pub const INCOMPATIBLE_SERVER: &str = "the server has no compatible endpoint core; update it";
 
-/// Checks the server's answer to the hello; returns the advertised methods.
-pub fn accept_welcome(message: ServerMessage) -> Result<Vec<String>, String> {
+/// What an accepted welcome tells the window about the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Welcome {
+    pub methods: Vec<String>,
+    pub server_version: String,
+}
+
+/// Checks the server's answer to the hello.
+pub fn accept_welcome(message: ServerMessage) -> Result<Welcome, String> {
     let ServerMessage::EndpointControl { kind, data } = message else {
         return Err("the server does not speak the stable endpoint protocol".into());
     };
@@ -257,7 +264,12 @@ pub fn accept_welcome(message: ServerMessage) -> Result<Vec<String>, String> {
     let welcome: EndpointServerWelcome = serde_json::from_str(&data)
         .map_err(|error| format!("invalid endpoint welcome: {error}"))?;
     if let Some(error) = welcome.error {
-        return Err(error.message);
+        // The codes `src/server/client_transport.rs` uses when the versions
+        // do not match; other refusals keep the server's own message.
+        return Err(match error.code.as_str() {
+            "unsupported_generation" | "no_common_core" => INCOMPATIBLE_SERVER.into(),
+            _ => error.message,
+        });
     }
     if welcome.generation != ENDPOINT_PROTOCOL_GENERATION
         || welcome.snapshot_codec != SNAPSHOT_CODEC_V1
@@ -267,7 +279,10 @@ pub fn accept_welcome(message: ServerMessage) -> Result<Vec<String>, String> {
     {
         return Err(INCOMPATIBLE_SERVER.into());
     }
-    Ok(welcome.methods)
+    Ok(Welcome {
+        methods: welcome.methods,
+        server_version: welcome.server_version,
+    })
 }
 
 /// What the reader thread passes to the window.
@@ -275,6 +290,7 @@ pub fn accept_welcome(message: ServerMessage) -> Result<Vec<String>, String> {
 pub enum Event {
     Connected {
         methods: Vec<String>,
+        server_version: String,
     },
     Snapshot(Box<ClientShellSnapshot>),
     Surface(Box<PaneSurfaceFrame>),
@@ -453,9 +469,18 @@ impl Connection {
         let welcome = read_message::<_, ServerMessage>(&mut reader, MAX_FRAME_SIZE)
             .map_err(framing)
             .map_err(explain)?;
-        let methods = accept_welcome(welcome).map_err(io::Error::other)?;
-        log::info!("endpoint welcome accepted with {} methods", methods.len());
-        emit(Event::Connected { methods });
+        let Welcome {
+            methods,
+            server_version,
+        } = accept_welcome(welcome).map_err(io::Error::other)?;
+        log::info!(
+            "endpoint welcome from herdr {server_version} accepted with {} methods",
+            methods.len()
+        );
+        emit(Event::Connected {
+            methods,
+            server_version,
+        });
         thread::Builder::new()
             .name("herdr-gpui-reader".into())
             .spawn(move || {
@@ -624,6 +649,27 @@ mod tests {
             accept_welcome(welcome(ENDPOINT_PROTOCOL_GENERATION + 1)),
             Err(INCOMPATIBLE_SERVER.to_owned())
         );
+
+        let refusal = |code: &str| ServerMessage::EndpointControl {
+            kind: ENDPOINT_WELCOME_KIND.into(),
+            data: serde_json::to_string(&EndpointServerWelcome::incompatible(
+                code,
+                "endpoint generation 2 is unsupported",
+            ))
+            .unwrap(),
+        };
+        for code in ["unsupported_generation", "no_common_core"] {
+            assert_eq!(
+                accept_welcome(refusal(code)),
+                Err(INCOMPATIBLE_SERVER.to_owned()),
+                "a server refusing with {code} is incompatible"
+            );
+        }
+        assert_eq!(
+            accept_welcome(refusal("invalid_hello")),
+            Err("endpoint generation 2 is unsupported".to_owned()),
+            "other refusals keep the server's message"
+        );
     }
 
     #[test]
@@ -742,11 +788,14 @@ mod tests {
             kind: ENDPOINT_WELCOME_KIND.into(),
             data: serde_json::to_string(&welcome).unwrap(),
         };
+        let compatible = EndpointServerWelcome::compatible(vec!["file.read".into()]);
+        let server_version = compatible.server_version.clone();
         assert_eq!(
-            accept_welcome(welcome(EndpointServerWelcome::compatible(vec![
-                "file.read".into()
-            ]))),
-            Ok(vec!["file.read".into()])
+            accept_welcome(welcome(compatible)),
+            Ok(Welcome {
+                methods: vec!["file.read".into()],
+                server_version,
+            })
         );
         assert_eq!(
             accept_welcome(welcome(EndpointServerWelcome::incompatible(

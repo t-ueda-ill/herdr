@@ -38,7 +38,34 @@ pub(super) struct ServerUpdate {
 pub(super) enum ServerUpdateRun {
     NotStarted,
     Running,
+    /// `herdr update` finished; the reconnect tells whether the running
+    /// server changed from `before`.
+    Verifying {
+        before: Option<String>,
+    },
     Done(Result<(), String>),
+}
+
+/// How a server update ended, judged from the reconnect after it: `after`
+/// is the version the server now reports, or why the connection failed.
+/// Why not the exit status: `herdr update` succeeds without touching the
+/// running server when the installed herdr is already current.
+pub(super) fn server_update_outcome(
+    before: Option<&str>,
+    after: Result<&str, &str>,
+) -> Option<Result<(), String>> {
+    const SWITCH: &str =
+        "Run herdr server live-handoff on that machine to switch to the installed herdr.";
+    match after {
+        Ok(after) if before == Some(after) => Some(Err(format!(
+            "The server still runs herdr {after}. {SWITCH}"
+        ))),
+        Ok(_) => Some(Ok(())),
+        Err(error) if error == crate::connection::INCOMPATIBLE_SERVER => Some(Err(format!(
+            "The server still does not match this window. {SWITCH}"
+        ))),
+        Err(_) => None,
+    }
 }
 
 /// Why a finished `herdr update` failed: its last line on stderr, or on
@@ -54,6 +81,12 @@ pub(super) fn update_failure(stdout: &[u8], stderr: &[u8]) -> String {
     last(stderr)
         .or_else(|| last(stdout))
         .unwrap_or_else(|| "herdr update failed".into())
+}
+
+/// The card to open once another closes: an update found while that card
+/// was open, which would otherwise wait for the next check.
+pub(super) fn waiting_update_card(update: &UpdateState, checks_on: bool) -> Option<Overlay> {
+    (checks_on && update.release().is_some()).then_some(Overlay::ClientUpdate)
 }
 
 /// What dismissing a notice tells the server.
@@ -187,7 +220,9 @@ impl HerdrApp {
         let overlay = self.overlay.take();
         match &overlay {
             Some(Overlay::ClientUpdate) => self.put_off_update(),
-            Some(Overlay::ServerUpdate(update)) if update.run == ServerUpdateRun::NotStarted => {
+            // Why after a run too: a server the update did not change would
+            // otherwise offer it again on every retry.
+            Some(Overlay::ServerUpdate(update)) => {
                 self.declined_server_updates.insert(update.machine);
             }
             _ => {}
@@ -217,6 +252,9 @@ impl HerdrApp {
                 Dismiss::Announcement { .. } => {}
             }
             self.closed_notices.push(dismiss);
+        }
+        if self.overlay.is_none() {
+            self.overlay = waiting_update_card(&self.update, self.settings.update_check);
         }
         cx.notify();
     }
@@ -382,6 +420,9 @@ impl HerdrApp {
                 match &update.run {
                     ServerUpdateRun::NotStarted => muted(update.reason.clone()),
                     ServerUpdateRun::Running => muted("Running herdr update --handoff…".into()),
+                    ServerUpdateRun::Verifying { .. } => {
+                        muted("Installed. Reconnecting to the server…".into())
+                    }
                     ServerUpdateRun::Done(Ok(())) => {
                         muted("Updated. The window reconnects to the new server.".into())
                     }
@@ -616,6 +657,61 @@ mod tests {
         );
         assert_eq!(update_failure(b"no binary for x\n", b""), "no binary for x");
         assert_eq!(update_failure(b"", b""), "herdr update failed");
+    }
+
+    #[test]
+    fn an_update_found_behind_another_card_opens_when_that_card_closes() {
+        let release = herdr::update_manifest::ClientRelease {
+            version: herdr::update_manifest::Version::parse("0.9.518").unwrap(),
+            protocol: None,
+            url: "https://example.invalid/g.zip".into(),
+            sha256: "f".repeat(64),
+            notes: String::new(),
+        };
+        let waiting = UpdateState::Available(release);
+        assert!(matches!(
+            waiting_update_card(&waiting, true),
+            Some(Overlay::ClientUpdate)
+        ));
+        assert!(
+            waiting_update_card(&waiting, false).is_none(),
+            "checks turned off"
+        );
+        assert!(
+            waiting_update_card(&UpdateState::Idle, true).is_none(),
+            "put off or none"
+        );
+    }
+
+    #[test]
+    fn a_server_update_counts_only_when_the_reconnect_sees_a_new_server() {
+        assert_eq!(
+            server_update_outcome(Some("0.9.517"), Ok("0.9.518")),
+            Some(Ok(()))
+        );
+        assert_eq!(
+            server_update_outcome(None, Ok("0.9.518")),
+            Some(Ok(())),
+            "a server that did not match before now accepts the window"
+        );
+        let Some(Err(still)) = server_update_outcome(Some("0.9.517"), Ok("0.9.517")) else {
+            panic!("the same server is not an update");
+        };
+        assert!(
+            still.contains("0.9.517") && still.contains("herdr server live-handoff"),
+            "{still}"
+        );
+        let Some(Err(mismatch)) =
+            server_update_outcome(None, Err(crate::connection::INCOMPATIBLE_SERVER))
+        else {
+            panic!("a server that still does not match is a failure");
+        };
+        assert!(mismatch.contains("herdr server live-handoff"), "{mismatch}");
+        assert_eq!(
+            server_update_outcome(Some("0.9.517"), Err("connection refused")),
+            None,
+            "a reconnect still under way decides nothing"
+        );
     }
 
     #[test]

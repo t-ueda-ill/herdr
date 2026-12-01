@@ -2,7 +2,9 @@
 //! the release manifest, the swap and restart, and `herdr update` run
 //! where a server lives.
 
-use super::overlay::{update_failure, Overlay, ServerUpdate, ServerUpdateRun};
+use super::overlay::{
+    server_update_outcome, update_failure, Overlay, ServerUpdate, ServerUpdateRun,
+};
 use super::*;
 use crate::self_update::{self, UpdateState};
 use herdr::update_manifest::{ClientRelease, Version};
@@ -19,38 +21,50 @@ impl HerdrApp {
                 &self.settings.seen_release_notes,
             );
         }
-        log::info!(
-            "update checks {}",
-            if self_update::checks_enabled(
-                self.settings.update_check,
-                self_update::manifest_override().is_some()
-            ) {
-                "on"
-            } else {
-                "off"
+        if let Ok(exe) = std::env::current_exe() {
+            self_update::remove_old(&exe);
+            self_update::remove_stale_staging(&exe, std::time::SystemTime::now());
+        }
+        let named_manifest = self_update::manifest_override().is_some();
+        if !self_update::checks_enabled(true, named_manifest) {
+            log::info!("update checks off in this build");
+            return;
+        }
+        // Why one loop whatever the setting: turning the setting on or off
+        // takes effect at the next tick without restarting the window.
+        cx.spawn_in(window, async move |this, cx| loop {
+            let Ok(enabled) = this.read_with(cx, |this, _| {
+                self_update::checks_enabled(this.settings.update_check, named_manifest)
+            }) else {
+                break;
+            };
+            if enabled {
+                let found = cx.background_spawn(async { self_update::check() }).await;
+                if this
+                    .update(cx, |this, cx| this.on_update_found(found, cx))
+                    .is_err()
+                {
+                    break;
+                }
             }
-        );
+            cx.background_executor()
+                .timer(self_update::CHECK_INTERVAL)
+                .await;
+        })
+        .detach();
+    }
+
+    /// Looks for a newer herdr-gpui once, now; for the setting turned on.
+    pub(super) fn check_for_update_now(&mut self, cx: &mut Context<Self>) {
         if !self_update::checks_enabled(
             self.settings.update_check,
             self_update::manifest_override().is_some(),
         ) {
             return;
         }
-        if let Ok(exe) = std::env::current_exe() {
-            self_update::remove_old(&exe);
-            let _ = std::fs::remove_dir_all(self_update::staging_dir(&exe));
-        }
-        cx.spawn_in(window, async move |this, cx| loop {
+        cx.spawn(async move |this, cx| {
             let found = cx.background_spawn(async { self_update::check() }).await;
-            if this
-                .update(cx, |this, cx| this.on_update_found(found, cx))
-                .is_err()
-            {
-                break;
-            }
-            cx.background_executor()
-                .timer(self_update::CHECK_INTERVAL)
-                .await;
+            let _ = this.update(cx, |this, cx| this.on_update_found(found, cx));
         })
         .detach();
     }
@@ -98,55 +112,89 @@ impl HerdrApp {
         }
     }
 
+    /// Why the window must not restart now, if it must not.
+    fn restart_blocker(&self) -> Option<&'static str> {
+        self_update::restart_blocker(
+            self.model.documents.iter().any(|document| document.dirty()),
+            self.upload_busy(),
+        )
+    }
+
+    fn update_failed(&mut self, version: Version, message: String) {
+        self.update = UpdateState::Failed { version, message };
+        self.overlay = Some(Overlay::ClientUpdate);
+    }
+
     /// Fetches the offered release, puts it in place of this program and
     /// starts it.
     pub(super) fn apply_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(release) = self.update.release().cloned() else {
             return;
         };
+        if let Some(blocker) = self.restart_blocker() {
+            self.update_failed(release.version, blocker.into());
+            cx.notify();
+            return;
+        }
         self.update = UpdateState::Downloading(release.version.clone());
         cx.notify();
         let fetch = release.clone();
-        let installing = cx.background_spawn(async move {
+        let downloading = cx.background_spawn(async move {
             let exe = std::env::current_exe()
                 .map_err(|error| format!("cannot find this program: {error}"))?;
-            let staging = self_update::staging_dir(&exe);
-            let new = self_update::download(&fetch, &staging)?;
-            self_update::swap_exe(&exe, &new)?;
-            let _ = std::fs::remove_dir_all(&staging);
-            Ok::<_, String>(exe)
+            let staging = self_update::staging_dir(&exe, std::process::id());
+            let new = self_update::download(&fetch, &staging).inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&staging);
+            })?;
+            Ok::<_, String>((exe, staging, new))
         });
         cx.spawn_in(window, async move |this, cx| {
-            let installed = installing.await;
-            let _ = this.update(cx, |this, cx| match installed {
-                Ok(exe) => {
-                    this.settings.update_notes = Some(crate::settings::UpdateNotes {
-                        version: release.version.to_string(),
-                        body: release.notes.clone(),
-                    });
-                    this.save_settings();
-                    match self_update::relaunch(&exe) {
-                        Ok(()) => cx.quit(),
-                        Err(message) => {
-                            this.update = UpdateState::Failed {
-                                version: release.version.clone(),
-                                message,
-                            };
-                            cx.notify();
-                        }
-                    }
+            let downloaded = downloading.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(message) = downloaded.and_then(|(exe, staging, new)| {
+                    let installed = this.install(&release, &exe, &new, cx);
+                    let _ = std::fs::remove_dir_all(&staging);
+                    installed
+                }) {
+                    this.update_failed(release.version.clone(), message);
                 }
-                Err(message) => {
-                    this.update = UpdateState::Failed {
-                        version: release.version.clone(),
-                        message,
-                    };
-                    this.overlay = Some(Overlay::ClientUpdate);
-                    cx.notify();
-                }
+                cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Swaps in the downloaded program and restarts into it, unless work
+    /// begun during the download would be lost; puts the old program back
+    /// when the new one does not start.
+    fn install(
+        &mut self,
+        release: &ClientRelease,
+        exe: &std::path::Path,
+        new: &std::path::Path,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if let Some(blocker) = self.restart_blocker() {
+            return Err(blocker.into());
+        }
+        self_update::swap_exe(exe, new)?;
+        // Why saved before the start: the new run reads the notes as it
+        // opens.
+        self.settings.update_notes = Some(crate::settings::UpdateNotes {
+            version: release.version.to_string(),
+            body: release.notes.clone(),
+        });
+        self.save_settings();
+        if let Err(message) = self_update::relaunch(exe) {
+            self.settings.update_notes = None;
+            self.save_settings();
+            return Err(match self_update::restore_exe(exe) {
+                Ok(()) => message,
+                Err(rollback) => format!("{message}; {rollback}"),
+            });
+        }
+        cx.quit();
+        Ok(())
     }
 
     /// Opens the card offering to update `machine`'s herdr, unless another
@@ -184,15 +232,37 @@ impl HerdrApp {
         cx.spawn_in(window, async move |this, cx| {
             let result = running.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let updated = result.is_ok();
-                this.set_server_update_run(machine, ServerUpdateRun::Done(result));
-                if updated {
-                    this.reconnect_now(machine, window, cx);
+                match result {
+                    Ok(()) => {
+                        let before = this.links[machine].server_version.clone();
+                        this.set_server_update_run(machine, ServerUpdateRun::Verifying { before });
+                        this.reconnect_now(machine, window, cx);
+                    }
+                    Err(error) => {
+                        this.set_server_update_run(machine, ServerUpdateRun::Done(Err(error)))
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Finishes a server update waiting on `machine`'s reconnect, now that
+    /// it reported `after`.
+    pub(super) fn server_update_reconnected(&mut self, machine: usize, after: Result<&str, &str>) {
+        let Some(Overlay::ServerUpdate(update)) = self.overlay.as_mut() else {
+            return;
+        };
+        let ServerUpdateRun::Verifying { before } = &update.run else {
+            return;
+        };
+        if update.machine != machine {
+            return;
+        }
+        if let Some(outcome) = server_update_outcome(before.as_deref(), after) {
+            update.run = ServerUpdateRun::Done(outcome);
+        }
     }
 
     fn set_server_update_run(&mut self, machine: usize, run: ServerUpdateRun) {

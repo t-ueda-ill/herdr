@@ -998,6 +998,7 @@ impl HerdrApp {
                                     cx.listener(|this, _, _, cx| {
                                         this.settings.update_check = !this.settings.update_check;
                                         this.save_settings();
+                                        this.check_for_update_now(cx);
                                         cx.notify();
                                     }),
                                 )),

@@ -101,10 +101,29 @@ pub fn swap_exe(current: &Path, new: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Puts the program [`swap_exe`] moved aside back in place, for a new
+/// program that would not start.
+pub fn restore_exe(current: &Path) -> Result<(), String> {
+    std::fs::rename(old_path(current), current)
+        .map_err(|error| format!("could not put the previous program back: {error}"))
+}
+
 /// Removes the program a previous update moved aside, now that it no
 /// longer runs.
 pub fn remove_old(current: &Path) {
     let _ = std::fs::remove_file(old_path(current));
+}
+
+/// Why an update must not restart the window now, if it must not: the
+/// restart would drop unsaved documents or cut an upload.
+pub fn restart_blocker(unsaved_documents: bool, uploading: bool) -> Option<&'static str> {
+    if unsaved_documents {
+        Some("save or close the changed documents first")
+    } else if uploading {
+        Some("wait for the upload to finish first")
+    } else {
+        None
+    }
 }
 
 /// The program file inside an unpacked release.
@@ -144,10 +163,46 @@ pub fn download(release: &ClientRelease, dir: &Path) -> Result<PathBuf, String> 
     Ok(exe)
 }
 
-/// Where downloads are unpacked before the swap: beside the program, so
-/// the final rename stays on one file system.
-pub fn staging_dir(current: &Path) -> PathBuf {
-    current.with_file_name(".herdr-gpui-update")
+const STAGING_PREFIX: &str = ".herdr-gpui-update-";
+
+/// How old a staging folder must be before another run removes it; longer
+/// than any download, which curl stops after five minutes.
+pub const STALE_STAGING: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Where the run `pid` unpacks a download before the swap: beside the
+/// program, so the final rename stays on one file system. Why one per run:
+/// two windows of the same program would delete each other's download.
+pub fn staging_dir(current: &Path, pid: u32) -> PathBuf {
+    current.with_file_name(format!("{STAGING_PREFIX}{pid}"))
+}
+
+/// Removes staging folders that runs left behind, keeping ones recent
+/// enough to belong to a download still under way.
+pub fn remove_stale_staging(current: &Path, now: std::time::SystemTime) {
+    let Some(dir) = current.parent() else {
+        return;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(STAGING_PREFIX)
+        {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > STALE_STAGING);
+        if stale {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// Starts the program at `exe` with this run's arguments.
@@ -271,16 +326,72 @@ mod tests {
     }
 
     #[test]
-    fn the_old_program_and_the_staging_folder_sit_beside_the_program() {
+    fn a_restore_puts_the_old_program_back_over_the_new_one() {
+        let dir = temp_dir("restore");
+        let current = dir.join("herdr-gpui.exe");
+        let new = dir.join("new.exe");
+        std::fs::write(&current, "old").unwrap();
+        std::fs::write(&new, "new").unwrap();
+        swap_exe(&current, &new).unwrap();
+
+        restore_exe(&current).unwrap();
+
+        assert_eq!(std::fs::read_to_string(&current).unwrap(), "old");
+        assert!(!old_path(&current).exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_restore_without_a_program_aside_is_an_error() {
+        let dir = temp_dir("restore-none");
+        let current = dir.join("herdr-gpui.exe");
+        std::fs::write(&current, "new").unwrap();
+
+        assert!(restore_exe(&current).is_err());
+        assert_eq!(std::fs::read_to_string(&current).unwrap(), "new");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_old_program_and_each_run_s_staging_folder_sit_beside_the_program() {
         let current = Path::new("/apps/herdr/herdr-gpui.exe");
         assert_eq!(
             old_path(current),
             Path::new("/apps/herdr/herdr-gpui.exe.old")
         );
         assert_eq!(
-            staging_dir(current),
-            Path::new("/apps/herdr/.herdr-gpui-update")
+            staging_dir(current, 42),
+            Path::new("/apps/herdr/.herdr-gpui-update-42")
         );
+    }
+
+    #[test]
+    fn only_staging_folders_left_long_ago_are_removed() {
+        let dir = temp_dir("stale");
+        let current = dir.join("herdr-gpui.exe");
+        let active = staging_dir(&current, 1);
+        let left = staging_dir(&current, 2);
+        std::fs::create_dir_all(&active).unwrap();
+        std::fs::create_dir_all(&left).unwrap();
+        std::fs::create_dir_all(dir.join("unrelated")).unwrap();
+        let later = std::time::SystemTime::now() + STALE_STAGING;
+
+        remove_stale_staging(&current, std::time::SystemTime::now());
+        assert!(active.exists() && left.exists(), "fresh folders stay");
+
+        remove_stale_staging(&current, later + std::time::Duration::from_secs(1));
+        assert!(!active.exists() && !left.exists());
+        assert!(dir.join("unrelated").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_restart_waits_for_unsaved_documents_and_uploads() {
+        assert_eq!(restart_blocker(false, false), None);
+        assert!(restart_blocker(true, false)
+            .unwrap()
+            .contains("save or close"));
+        assert!(restart_blocker(false, true).unwrap().contains("upload"));
     }
 
     #[test]
