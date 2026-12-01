@@ -75,7 +75,8 @@ impl ServerUpdateJobs {
     }
 
     /// Whether links to `target` must not connect at `now`. Why: the bridge
-    /// starts a server when none listens, which would hide a failed handoff.
+    /// starts a server when none listens, which would race the handoff for
+    /// the session's socket.
     pub(super) fn holds_connections(
         &self,
         target: &crate::connection::Target,
@@ -88,26 +89,12 @@ impl ServerUpdateJobs {
                 .is_some_and(|started| now.saturating_duration_since(*started) < SERVER_UPDATE_HOLD)
     }
 
-    /// Records how `target`'s update ended at `now`. Why a success past the
-    /// hold is not one: the links had reconnected by then, and a bridge may
-    /// have started the very server the check then saw.
+    /// Records how `target`'s update ended.
     pub(super) fn finish(
         &mut self,
         target: &crate::connection::Target,
         result: Result<(), String>,
-        now: std::time::Instant,
     ) {
-        let outlasted = self
-            .2
-            .get(target)
-            .is_some_and(|started| now.saturating_duration_since(*started) >= SERVER_UPDATE_HOLD);
-        let result = match result {
-            Ok(()) if outlasted => Err(format!(
-                "The update took over {} minutes, and this window reconnected meanwhile, so it cannot tell whether the handoff worked. Run herdr status server on that machine to check.",
-                SERVER_UPDATE_HOLD.as_secs() / 60
-            )),
-            result => result,
-        };
         self.0.insert(target.clone(), ServerUpdateRun::Done(result));
     }
 
@@ -158,60 +145,6 @@ pub(super) enum ServerUpdateRun {
     NotStarted,
     Running,
     Done(Result<(), String>),
-}
-
-/// How a server update ended, judged from the server's status after it:
-/// `before` is the version the server ran before, if known. Why not the
-/// exit status: `herdr update` succeeds without touching the running server
-/// when the installed herdr is already current.
-pub(super) fn server_update_outcome(
-    before: Option<&str>,
-    after: Result<&crate::connection::RunningServer, &str>,
-    session: &str,
-) -> Result<(), String> {
-    let switch = format!(
-        "Run herdr --session {} server live-handoff on that machine to switch to the installed herdr.",
-        crate::connection::shell_word(session)
-    );
-    let after = after.map_err(|error| {
-        format!("herdr was updated, but the server could not be checked: {error}")
-    })?;
-    let changed = before.map(|before| before != after.version);
-    match (after.outdated, changed) {
-        (Some(true), _) | (None, Some(false)) => Err(format!(
-            "The server still runs herdr {}. {switch}",
-            after.version
-        )),
-        (Some(false), _) | (None, Some(true)) => Ok(()),
-        (None, None) => Err(format!(
-            "herdr was updated, but the server did not say whether it runs the installed herdr. {switch}"
-        )),
-    }
-}
-
-/// The machine's update from each session's outcome. Why every session:
-/// `herdr update --handoff` hands off each server on the machine, and one
-/// can fail while another succeeds.
-pub(super) fn server_update_outcomes(
-    outcomes: Vec<(String, Result<(), String>)>,
-) -> Result<(), String> {
-    let several = outcomes.len() > 1;
-    let failures: Vec<String> = outcomes
-        .into_iter()
-        .filter_map(|(session, outcome)| {
-            let error = outcome.err()?;
-            Some(if several {
-                format!("{session}: {error}")
-            } else {
-                error
-            })
-        })
-        .collect();
-    if failures.is_empty() {
-        Ok(())
-    } else {
-        Err(failures.join("\n"))
-    }
 }
 
 /// Why a finished `herdr update` failed: its last line on stderr, or on
@@ -856,83 +789,6 @@ mod tests {
     }
 
     #[test]
-    fn a_server_update_counts_only_when_the_server_runs_the_installed_herdr() {
-        let server = |version: &str, outdated: Option<bool>| crate::connection::RunningServer {
-            version: version.into(),
-            outdated,
-        };
-        let current = server("0.9.518", Some(false));
-        assert_eq!(
-            server_update_outcome(Some("0.9.517"), Ok(&current), "work"),
-            Ok(())
-        );
-        assert_eq!(
-            server_update_outcome(None, Ok(&current), "work"),
-            Ok(()),
-            "the status itself says the server is current"
-        );
-        assert_eq!(
-            server_update_outcome(Some("0.9.518"), Ok(&current), "work"),
-            Ok(()),
-            "a session that already ran the installed herdr is current"
-        );
-        assert_eq!(
-            server_update_outcome(Some("0.9.517"), Ok(&server("0.9.518", None)), "work"),
-            Ok(()),
-            "an older herdr that does not say, but changed its version"
-        );
-        let Err(stale) = server_update_outcome(None, Ok(&server("0.9.517", Some(true))), "a b")
-        else {
-            panic!("a server older than the installed herdr is not updated");
-        };
-        assert!(stale.contains("0.9.517"), "{stale}");
-        assert!(
-            stale.contains("herdr --session 'a b' server live-handoff"),
-            "the suggested command names the window's session: {stale}"
-        );
-        let Err(same) =
-            server_update_outcome(Some("0.9.517"), Ok(&server("0.9.517", None)), "work")
-        else {
-            panic!("the same server is not an update");
-        };
-        assert!(
-            same.contains("herdr --session work server live-handoff"),
-            "{same}"
-        );
-        let Err(unknown) = server_update_outcome(None, Ok(&server("0.9.518", None)), "work") else {
-            panic!("without a version before or a word from the status, success is not known");
-        };
-        assert!(unknown.contains("live-handoff"), "{unknown}");
-        let Err(unreachable) =
-            server_update_outcome(Some("0.9.517"), Err("the server is not running"), "work")
-        else {
-            panic!("a server that is gone after the update is a failure");
-        };
-        assert!(unreachable.contains("not running"), "{unreachable}");
-    }
-
-    #[test]
-    fn a_machine_update_succeeds_only_when_every_session_on_it_does() {
-        assert_eq!(
-            server_update_outcomes(vec![("a".into(), Ok(())), ("b".into(), Ok(()))]),
-            Ok(())
-        );
-        assert_eq!(
-            server_update_outcomes(vec![("a".into(), Err("old".into()))]),
-            Err("old".into()),
-            "one session needs no name"
-        );
-        let Err(partial) = server_update_outcomes(vec![
-            ("a".into(), Ok(())),
-            ("b".into(), Err("still old".into())),
-        ]) else {
-            panic!("a session left behind fails the machine's update");
-        };
-        assert!(partial.contains("b: still old"), "{partial}");
-        assert!(!partial.contains("a:"), "{partial}");
-    }
-
-    #[test]
     fn a_running_server_update_outlives_its_card_and_runs_once_per_machine() {
         let dev = crate::connection::Target::Ssh {
             destination: "dev".into(),
@@ -958,7 +814,7 @@ mod tests {
             "closing the card leaves the run"
         );
         assert!(jobs.any_running());
-        jobs.finish(&dev, Err("failed".into()), std::time::Instant::now());
+        jobs.finish(&dev, Err("failed".into()));
         assert_eq!(jobs.run(&dev), ServerUpdateRun::Done(Err("failed".into())));
         assert_eq!(jobs.run(&other), ServerUpdateRun::Running);
         assert_eq!(
@@ -972,7 +828,7 @@ mod tests {
             ServerUpdateRun::NotStarted,
             "a result seen is offered afresh"
         );
-        jobs.finish(&other, Ok(()), std::time::Instant::now());
+        jobs.finish(&other, Ok(()));
         assert!(!jobs.any_running());
     }
 
@@ -999,30 +855,8 @@ mod tests {
             ServerUpdateRun::Running,
             "the update itself goes on"
         );
-        jobs.finish(&dev, Ok(()), now);
+        jobs.finish(&dev, Ok(()));
         assert!(!jobs.holds_connections(&dev, now));
-    }
-
-    #[test]
-    fn an_update_that_outlasts_the_hold_cannot_count_as_a_success() {
-        let dev = crate::connection::Target::Ssh {
-            destination: "dev".into(),
-        };
-        let now = std::time::Instant::now();
-        let mut jobs = ServerUpdateJobs::default();
-        jobs.start(&dev, now);
-        jobs.finish(&dev, Ok(()), now + SERVER_UPDATE_HOLD);
-        let ServerUpdateRun::Done(Err(why)) = jobs.run(&dev) else {
-            panic!("a reconnect may have started the server it then saw");
-        };
-        assert!(why.contains("herdr status server"), "{why}");
-        jobs.start(&dev, now);
-        jobs.finish(&dev, Err("failed".into()), now + SERVER_UPDATE_HOLD);
-        assert_eq!(
-            jobs.run(&dev),
-            ServerUpdateRun::Done(Err("failed".into())),
-            "a failure stays as it was"
-        );
     }
 
     #[test]

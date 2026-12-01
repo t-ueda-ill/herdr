@@ -2,8 +2,9 @@
 //! the release manifest, the swap and restart, and `herdr update` run
 //! where a server lives.
 
-use super::overlay::{
-    server_update_outcome, server_update_outcomes, update_failure, Overlay, ServerUpdate,
+use super::overlay::{Overlay, ServerUpdate};
+use super::server_update::{
+    known_server, read_update, unreported_outcome, KnownServer, UpdateAnswer,
 };
 use super::*;
 use crate::self_update::{self, UpdateState};
@@ -211,8 +212,8 @@ impl HerdrApp {
         self.overlay = Some(Overlay::ServerUpdate(ServerUpdate { machine, reason }));
     }
 
-    /// Runs `herdr update --handoff` where `machine`'s server runs, then
-    /// asks the server's status whether it now runs the installed herdr.
+    /// Runs `herdr update --handoff --json` where `machine`'s server runs,
+    /// and shows what its report says.
     pub(super) fn run_server_update(
         &mut self,
         machine: usize,
@@ -236,53 +237,43 @@ impl HerdrApp {
             });
         })
         .detach();
-        // Why each session the window has on the machine: the update hands
-        // off all of them. Why the link's version as a fallback: a server
-        // that is down before the update does not answer the status.
-        let mut sessions: Vec<(String, Option<String>)> = Vec::new();
+        // Why each session the window has on the machine, with the version
+        // it connected to: a current install leaves the servers alone, and
+        // the report then cannot say which of them still runs an older herdr.
+        let mut known: Vec<(String, KnownServer)> = Vec::new();
         for link in self.links.iter().filter(|link| link.target == target) {
-            if !sessions.iter().any(|(session, _)| *session == link.session) {
-                sessions.push((link.session.clone(), link.server_version.clone()));
+            if !known.iter().any(|(session, _)| *session == link.session) {
+                known.push((
+                    link.session.clone(),
+                    known_server(
+                        link.server_version.as_deref(),
+                        link.connection.is_some(),
+                        link.incompatible,
+                    ),
+                ));
             }
         }
-        let mut command = target.update_command();
         let job = target.clone();
         let running = cx.background_spawn(async move {
-            let before: Vec<Option<String>> = sessions
-                .iter()
-                .map(|(session, known)| {
-                    crate::connection::running_server_on(&target, session)
-                        .map(|server| server.version)
-                        .ok()
-                        .or_else(|| known.clone())
-                })
-                .collect();
-            match command.output() {
-                Ok(output) if output.status.success() => server_update_outcomes(
-                    sessions
-                        .into_iter()
-                        .zip(before)
-                        .map(|((session, _), before)| {
-                            let after = crate::connection::running_server_on(&target, &session);
-                            let outcome = server_update_outcome(
-                                before.as_deref(),
-                                after.as_ref().map_err(String::as_str),
-                                &session,
-                            );
-                            (session, outcome)
-                        })
-                        .collect(),
-                ),
-                Ok(output) => Err(update_failure(&output.stdout, &output.stderr)),
-                Err(error) => Err(format!("could not run herdr update: {error}")),
+            let answer = match target.update_command().output() {
+                Ok(output) => read_update(&output, target.needs_ready_marker(), &known),
+                Err(error) => {
+                    UpdateAnswer::Finished(Err(format!("could not run herdr update: {error}")))
+                }
+            };
+            match answer {
+                UpdateAnswer::Finished(result) => result,
+                UpdateAnswer::NoReport => match target.unreported_update_command().output() {
+                    Ok(output) => unreported_outcome(&output),
+                    Err(error) => Err(format!("could not run herdr update: {error}")),
+                },
             }
         });
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = running.await;
             let _ = this.update_in(cx, |this, window, cx| {
-                this.server_updates
-                    .finish(&job, result, std::time::Instant::now());
+                this.server_updates.finish(&job, result);
                 this.reconnect_machine(&job, window, cx);
                 cx.notify();
             });
