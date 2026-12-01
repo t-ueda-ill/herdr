@@ -21,6 +21,7 @@ mod model;
 mod requests;
 mod save;
 mod selection;
+mod self_update;
 mod settings;
 mod terminal;
 mod upload;

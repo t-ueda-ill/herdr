@@ -466,14 +466,14 @@ fn message_name(message: &ServerMessage) -> String {
 /// Keeps `wsl.exe` and ssh from opening a console window of their own when
 /// the app has none.
 #[cfg(windows)]
-fn hide_console(command: &mut Command) {
+pub fn hide_console(command: &mut Command) {
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     command.creation_flags(CREATE_NO_WINDOW);
 }
 
 #[cfg(not(windows))]
-fn hide_console(_command: &mut Command) {}
+pub fn hide_console(_command: &mut Command) {}
 
 fn framing(error: herdr::protocol::FramingError) -> io::Error {
     io::Error::other(error.to_string())

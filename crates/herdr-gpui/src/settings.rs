@@ -40,6 +40,19 @@ pub struct Settings {
     pub seen_release_notes: Vec<String>,
     /// Whether documents edit with vim's keys.
     pub vim_mode: bool,
+    /// Whether the window looks for a newer herdr-gpui.
+    pub update_check: bool,
+    /// The version the user put off, not offered again.
+    pub skipped_update: Option<String>,
+    /// The notes of the update just installed, shown once it runs.
+    pub update_notes: Option<UpdateNotes>,
+}
+
+/// Release notes kept across the restart that installs them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateNotes {
+    pub version: String,
+    pub body: String,
 }
 
 impl Default for Settings {
@@ -53,6 +66,9 @@ impl Default for Settings {
             onboarded: false,
             seen_release_notes: Vec::new(),
             vim_mode: true,
+            update_check: true,
+            skipped_update: None,
+            update_notes: None,
         }
     }
 }
@@ -115,6 +131,12 @@ mod tests {
             onboarded: true,
             seen_release_notes: vec!["1.0".into()],
             vim_mode: false,
+            update_check: false,
+            skipped_update: Some("0.9.518".into()),
+            update_notes: Some(UpdateNotes {
+                version: "0.9.518".into(),
+                body: "notes".into(),
+            }),
         };
         save_to(&file, &changed).unwrap();
         assert_eq!(load_from(&file), changed);
@@ -123,6 +145,7 @@ mod tests {
         assert_eq!(partial.theme, Theme::Light);
         assert!(partial.bell_tint, "a missing field takes its default");
         assert!(partial.vim_mode, "the editor starts in vim mode");
+        assert!(partial.update_check, "updates are looked for by default");
         std::fs::write(&file, "not json").unwrap();
         assert_eq!(load_from(&file), Settings::default());
         std::fs::remove_dir_all(dir).unwrap();

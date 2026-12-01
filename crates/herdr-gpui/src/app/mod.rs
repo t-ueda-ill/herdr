@@ -38,6 +38,7 @@ mod panes;
 mod pickers;
 mod render;
 mod replace;
+mod update;
 mod upload;
 mod vim;
 
@@ -462,6 +463,8 @@ pub struct HerdrApp {
     vim: crate::vim::Vim,
     /// The document the vim state belongs to.
     vim_path: Option<String>,
+    /// Where an update of this window stands.
+    update: crate::self_update::UpdateState,
 }
 
 impl HerdrApp {
@@ -581,6 +584,7 @@ impl HerdrApp {
             _subscriptions: subscriptions,
             vim: Default::default(),
             vim_path: None,
+            update: Default::default(),
         };
         app.model.layer = startup.layer;
         app.startup = Some(startup);
@@ -598,6 +602,7 @@ impl HerdrApp {
             terminal.focus_handle(cx).focus(window, cx)
         });
         app.start_polling(window, cx);
+        app.start_update_checks(window, cx);
         let weak = cx.entity().downgrade();
         app._subscriptions
             .push(cx.intercept_keystrokes(move |event, window, cx| {

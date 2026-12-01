@@ -2,6 +2,7 @@
 //! agent integrations, and the list of every action and its key.
 
 use super::*;
+use crate::self_update::UpdateState;
 use herdr::api::schema::{IntegrationInfo, IntegrationState, IntegrationTarget};
 
 /// A card shown over the window until it is closed.
@@ -17,13 +18,30 @@ pub(super) enum Overlay {
     Integrations(Option<Vec<IntegrationInfo>>),
     /// Every action with its key.
     Help,
+    /// A newer herdr-gpui; what it shows follows `HerdrApp::update`.
+    ClientUpdate,
+}
+
+/// The card to open once another closes: an update found while that card
+/// was open, which would otherwise wait for the next check.
+pub(super) fn waiting_update_card(update: &UpdateState, checks_on: bool) -> Option<Overlay> {
+    (checks_on && update.release().is_some()).then_some(Overlay::ClientUpdate)
 }
 
 /// What dismissing a notice tells the server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Dismiss {
-    Announcement { id: String, version: String },
-    ReleaseNotes { version: String },
+    Announcement {
+        id: String,
+        version: String,
+    },
+    ReleaseNotes {
+        version: String,
+    },
+    /// Notes of a herdr-gpui update, kept by this window alone.
+    UpdateNotes {
+        version: String,
+    },
 }
 
 impl Dismiss {
@@ -31,6 +49,7 @@ impl Dismiss {
         match self {
             Self::Announcement { id, version } => requests::dismiss_announcement(id, version),
             Self::ReleaseNotes { version } => requests::dismiss_release_notes(version),
+            Self::UpdateNotes { .. } => None,
         }
     }
 }
@@ -63,6 +82,25 @@ pub(super) fn notice_for(snapshot: &ClientShellSnapshot, closed: &[Dismiss]) -> 
         return None;
     }
     release_notes_card(snapshot)
+}
+
+/// The notes of the update this run installed, unless they were closed.
+pub(super) fn update_notes_card(
+    notes: Option<&crate::settings::UpdateNotes>,
+    current: &str,
+    seen: &[String],
+) -> Option<Overlay> {
+    let notes = notes.filter(|notes| notes.version == current)?;
+    if seen.contains(&notes.version) {
+        return None;
+    }
+    Some(Overlay::Notice {
+        title: format!("What's new in {}", notes.version),
+        body: notes.body.clone(),
+        dismiss: Dismiss::UpdateNotes {
+            version: notes.version.clone(),
+        },
+    })
 }
 
 /// The card of the snapshot's release notes, seen or not.
@@ -118,18 +156,38 @@ impl HerdrApp {
     }
 
     pub(super) fn close_overlay(&mut self, cx: &mut Context<Self>) {
-        if let Some(Overlay::Notice { dismiss, .. }) = self.overlay.take() {
+        let overlay = self.overlay.take();
+        if let Some(Overlay::ClientUpdate) = &overlay {
+            self.put_off_update();
+        }
+        if let Some(Overlay::Notice { dismiss, .. }) = overlay {
             if let Some(method) = dismiss.method() {
                 self.request(method, Pending::Ignore);
             }
             // Why kept here as well as on the server: the snapshot carries
             // the latest notes whether or not they were seen, and every
             // machine this window shows would open them on each start.
-            if let Dismiss::ReleaseNotes { version } = &dismiss {
-                remember_seen(&mut self.settings.seen_release_notes, version);
-                self.save_settings();
+            match &dismiss {
+                Dismiss::ReleaseNotes { version } => {
+                    remember_seen(&mut self.settings.seen_release_notes, version);
+                    self.save_settings();
+                }
+                Dismiss::UpdateNotes { version } => {
+                    remember_seen(&mut self.settings.seen_release_notes, version);
+                    self.settings.update_notes = None;
+                    self.save_settings();
+                    // Why the server's too: a server updated to the same
+                    // release would open the same notes again.
+                    self.closed_notices.push(Dismiss::ReleaseNotes {
+                        version: version.clone(),
+                    });
+                }
+                Dismiss::Announcement { .. } => {}
             }
             self.closed_notices.push(dismiss);
+        }
+        if self.overlay.is_none() {
+            self.overlay = waiting_update_card(&self.update, self.settings.update_check);
         }
         cx.notify();
     }
@@ -256,7 +314,44 @@ impl HerdrApp {
                 .hover(|this| this.bg(rgb(color::hover())))
                 .child(label)
         };
+        let muted = |text: String| {
+            div()
+                .text_sm()
+                .text_color(rgb(color::muted()))
+                .child(text)
+                .into_any_element()
+        };
         let (title, body): (String, AnyElement) = match overlay {
+            Overlay::ClientUpdate => match &self.update {
+                UpdateState::Idle => return None,
+                UpdateState::Available(release) => (
+                    format!("herdr-gpui {} is available", release.version),
+                    div()
+                        .id("update-notes")
+                        .max_h(px(420.))
+                        .overflow_y_scroll()
+                        .child(gpui_component::text::TextView::markdown(
+                            "update-notes",
+                            release.notes.clone(),
+                        ))
+                        .into_any_element(),
+                ),
+                UpdateState::Downloading(version) => (
+                    format!("Updating herdr-gpui to {version}…"),
+                    muted(
+                        "The window restarts when the new version is in place. Panes keep running on their machines."
+                            .into(),
+                    ),
+                ),
+                UpdateState::Blocked { release, reason } => (
+                    format!("herdr-gpui {} is available", release.version),
+                    muted(format!("To restart, {reason}.")),
+                ),
+                UpdateState::Failed { version, message } => (
+                    format!("herdr-gpui {version} was not installed"),
+                    muted(format!("{message}. This version keeps running.")),
+                ),
+            },
             Overlay::Notice { title, body, .. } => (
                 title.clone(),
                 div()
@@ -391,12 +486,36 @@ impl HerdrApp {
                                 .flex()
                                 .flex_row()
                                 .justify_end()
-                                .child(button("overlay-close", "Close").on_click(
-                                    cx.listener(|this, _, _, cx| this.close_overlay(cx)),
-                                )),
+                                .gap_2()
+                                .children(self.overlay_actions(overlay, &button, cx)),
                         ),
                 ),
         )
+    }
+}
+
+impl HerdrApp {
+    /// The buttons along the card's bottom: its own actions, then Close.
+    fn overlay_actions(
+        &self,
+        overlay: &Overlay,
+        button: &dyn Fn(&'static str, &'static str) -> gpui::Stateful<gpui::Div>,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let close = |label| {
+            button("overlay-close", label)
+                .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
+                .into_any_element()
+        };
+        match overlay {
+            Overlay::ClientUpdate if self.update.release().is_some() => vec![
+                close("Later").into_any_element(),
+                button("update-apply", "Restart to update")
+                    .on_click(cx.listener(|this, _, window, cx| this.apply_update(window, cx)))
+                    .into_any_element(),
+            ],
+            _ => vec![close("Close")],
+        }
     }
 }
 
@@ -407,6 +526,60 @@ mod tests {
 
     fn snapshot() -> ClientShellSnapshot {
         crate::model::tests_support::snapshot()
+    }
+
+    #[test]
+    fn the_notes_of_an_installed_update_show_once_in_the_version_they_describe() {
+        let notes = crate::settings::UpdateNotes {
+            version: "0.9.518".into(),
+            body: "notes".into(),
+        };
+        let Some(Overlay::Notice { title, dismiss, .. }) =
+            update_notes_card(Some(&notes), "0.9.518", &[])
+        else {
+            panic!("the notes of the running version show");
+        };
+        assert_eq!(title, "What's new in 0.9.518");
+        assert_eq!(
+            dismiss,
+            Dismiss::UpdateNotes {
+                version: "0.9.518".into()
+            }
+        );
+        assert!(dismiss.method().is_none(), "the server is not told");
+        assert!(
+            update_notes_card(Some(&notes), "0.9.518", &["0.9.518".into()]).is_none(),
+            "closed notes stay closed"
+        );
+        assert!(
+            update_notes_card(Some(&notes), "0.9.517", &[]).is_none(),
+            "notes wait until their version runs"
+        );
+        assert!(update_notes_card(None, "0.9.518", &[]).is_none());
+    }
+
+    #[test]
+    fn an_update_found_behind_another_card_opens_when_that_card_closes() {
+        let release = herdr::update_manifest::ClientRelease {
+            version: herdr::update_manifest::Version::parse("0.9.518").unwrap(),
+            protocol: None,
+            url: "https://example.invalid/g.zip".into(),
+            sha256: "f".repeat(64),
+            notes: String::new(),
+        };
+        let waiting = UpdateState::Available(release);
+        assert!(matches!(
+            waiting_update_card(&waiting, true),
+            Some(Overlay::ClientUpdate)
+        ));
+        assert!(
+            waiting_update_card(&waiting, false).is_none(),
+            "checks turned off"
+        );
+        assert!(
+            waiting_update_card(&UpdateState::Idle, true).is_none(),
+            "put off or none"
+        );
     }
 
     #[test]
