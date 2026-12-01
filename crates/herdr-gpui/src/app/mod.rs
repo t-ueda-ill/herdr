@@ -444,6 +444,7 @@ pub struct HerdrApp {
     /// The download being saved on this machine: its id, next part and
     /// where it writes.
     saving: Option<(String, u64, crate::save::TreeSaver)>,
+    download: links::DownloadSlot,
     /// Machines whose spaces are folded away in the Spaces layer.
     folded_machines: std::collections::HashSet<usize>,
     /// Spaces, by machine, whose agents are folded away.
@@ -465,6 +466,7 @@ pub struct HerdrApp {
     vim_path: Option<String>,
     /// Where an update of this window stands.
     update: crate::self_update::UpdateState,
+    server_updates: overlay::ServerUpdateJobs,
 }
 
 impl HerdrApp {
@@ -563,6 +565,7 @@ impl HerdrApp {
             folded_machines: Default::default(),
             folded_spaces: Default::default(),
             saving: None,
+            download: Default::default(),
             picker: None,
             menu: None,
             card_input: cx.new(|cx| InputState::new(window, cx).placeholder("new branch name")),
@@ -585,6 +588,7 @@ impl HerdrApp {
             vim: Default::default(),
             vim_path: None,
             update: Default::default(),
+            server_updates: Default::default(),
         };
         app.model.layer = startup.layer;
         app.startup = Some(startup);
@@ -643,6 +647,7 @@ impl HerdrApp {
                 }
                 if let Pending::SaveStream = pending {
                     self.saving = None;
+                    self.download.release();
                     self.model.status = format!("download failed: {error}");
                     return;
                 }

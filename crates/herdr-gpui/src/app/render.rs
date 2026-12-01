@@ -748,6 +748,7 @@ impl HerdrApp {
                 self.vim_status()
                     .map(|mode| div().text_color(rgb(color::accent())).child(mode)),
             )
+            .children(self.server_update_badge(cx))
             .child(
                 div()
                     .flex_1()
@@ -755,6 +756,43 @@ impl HerdrApp {
                     .child(self.model.status.clone()),
             )
             .child("Ctrl+Shift+P commands · Ctrl+Shift+E files · Ctrl+Shift+F search · Ctrl+S save")
+    }
+}
+
+impl HerdrApp {
+    /// The note that the shown machine's herdr has a newer release; a
+    /// click offers to update it.
+    fn server_update_badge(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let link = self.link();
+        let release = link
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.update_available.clone());
+        let note = overlay::server_update_note(release.as_deref(), link.incompatible)?;
+        let reason = match &release {
+            Some(version) if !link.incompatible => format!(
+                "herdr {version} is released. The update hands the running panes to the new server."
+            ),
+            _ => format!(
+                "The herdr on {} does not match this window. Update it to connect.",
+                link.label
+            ),
+        };
+        let machine = self.active;
+        Some(
+            div()
+                .id("server-update")
+                .px_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .text_color(rgb(color::working()))
+                .hover(|this| this.bg(rgb(color::hover())))
+                .child(note)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.offer_server_update(machine, reason.clone(), true);
+                    cx.notify();
+                })),
+        )
     }
 }
 

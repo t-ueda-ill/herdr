@@ -20,6 +20,213 @@ pub(super) enum Overlay {
     Help,
     /// A newer herdr-gpui; what it shows follows `HerdrApp::update`.
     ClientUpdate,
+    /// A machine whose herdr has a newer release or does not match this
+    /// window.
+    ServerUpdate(ServerUpdate),
+}
+
+/// The card offering to update one machine's herdr.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct ServerUpdate {
+    pub(super) machine: usize,
+    pub(super) reason: String,
+}
+
+/// Each machine's server update, kept apart from the card so that closing
+/// the card does not lose a run still going. Why by target: the update is
+/// for the whole machine, whichever session a link shows.
+#[derive(Debug, Default)]
+pub(super) struct ServerUpdateJobs(
+    HashMap<crate::connection::Target, ServerUpdateRun>,
+    std::collections::HashSet<crate::connection::Target>,
+    HashMap<crate::connection::Target, std::time::Instant>,
+);
+
+/// How long the links of a machine wait for its update before they connect
+/// anyway. Why a limit: `herdr update` itself is not cut off, since stopping
+/// it while it installs is worse, and a stalled ssh would keep it going.
+pub(super) const SERVER_UPDATE_HOLD: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+impl ServerUpdateJobs {
+    pub(super) fn run(&self, target: &crate::connection::Target) -> ServerUpdateRun {
+        self.0
+            .get(target)
+            .cloned()
+            .unwrap_or(ServerUpdateRun::NotStarted)
+    }
+
+    pub(super) fn any_running(&self) -> bool {
+        self.0.values().any(|run| *run == ServerUpdateRun::Running)
+    }
+
+    /// Marks `target`'s update running from `now`; false while one already
+    /// runs.
+    pub(super) fn start(
+        &mut self,
+        target: &crate::connection::Target,
+        now: std::time::Instant,
+    ) -> bool {
+        if self.run(target) == ServerUpdateRun::Running {
+            return false;
+        }
+        self.0.insert(target.clone(), ServerUpdateRun::Running);
+        self.2.insert(target.clone(), now);
+        true
+    }
+
+    /// Whether links to `target` must not connect at `now`. Why: the bridge
+    /// starts a server when none listens, which would hide a failed handoff.
+    pub(super) fn holds_connections(
+        &self,
+        target: &crate::connection::Target,
+        now: std::time::Instant,
+    ) -> bool {
+        self.run(target) == ServerUpdateRun::Running
+            && self
+                .2
+                .get(target)
+                .is_some_and(|started| now.saturating_duration_since(*started) < SERVER_UPDATE_HOLD)
+    }
+
+    /// Records how `target`'s update ended at `now`. Why a success past the
+    /// hold is not one: the links had reconnected by then, and a bridge may
+    /// have started the very server the check then saw.
+    pub(super) fn finish(
+        &mut self,
+        target: &crate::connection::Target,
+        result: Result<(), String>,
+        now: std::time::Instant,
+    ) {
+        let outlasted = self
+            .2
+            .get(target)
+            .is_some_and(|started| now.saturating_duration_since(*started) >= SERVER_UPDATE_HOLD);
+        let result = match result {
+            Ok(()) if outlasted => Err(format!(
+                "The update took over {} minutes, and this window reconnected meanwhile, so it cannot tell whether the handoff worked. Run herdr status server on that machine to check.",
+                SERVER_UPDATE_HOLD.as_secs() / 60
+            )),
+            result => result,
+        };
+        self.0.insert(target.clone(), ServerUpdateRun::Done(result));
+    }
+
+    /// Stops `target`'s update from opening by itself again. Why by target:
+    /// the other sessions on that machine would offer the same update.
+    pub(super) fn decline(&mut self, target: &crate::connection::Target) {
+        self.1.insert(target.clone());
+    }
+
+    pub(super) fn declined(&self, target: &crate::connection::Target) -> bool {
+        self.1.contains(target)
+    }
+
+    /// Forgets a finished run once its card is closed, so the update is
+    /// offered afresh; a run still going stays. Why not when the card opens:
+    /// a run that ended while its card was closed has not been seen yet.
+    pub(super) fn acknowledge(&mut self, target: &crate::connection::Target) {
+        if self.run(target) != ServerUpdateRun::Running {
+            self.0.remove(target);
+        }
+    }
+}
+
+/// The command that updates a herdr installed by a package manager, which
+/// refuses `herdr update`; None for herdr's own install or when unknown.
+/// Why it is only shown: the command comes from the server.
+pub(super) fn managed_update_command(install_command: Option<&str>) -> Option<String> {
+    install_command
+        .filter(|command| *command != "herdr update")
+        .map(str::to_owned)
+}
+
+/// The note beside the machine's name: a newer release, or a server that
+/// turned the window away and so sent no snapshot to read it from.
+pub(super) fn server_update_note(
+    update_available: Option<&str>,
+    incompatible: bool,
+) -> Option<String> {
+    if incompatible {
+        return Some("herdr update needed".into());
+    }
+    update_available.map(|version| format!("herdr {version} available"))
+}
+
+/// How the update of a machine's herdr went.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ServerUpdateRun {
+    NotStarted,
+    Running,
+    Done(Result<(), String>),
+}
+
+/// How a server update ended, judged from the server's status after it:
+/// `before` is the version the server ran before, if known. Why not the
+/// exit status: `herdr update` succeeds without touching the running server
+/// when the installed herdr is already current.
+pub(super) fn server_update_outcome(
+    before: Option<&str>,
+    after: Result<&crate::connection::RunningServer, &str>,
+    session: &str,
+) -> Result<(), String> {
+    let switch = format!(
+        "Run herdr --session {} server live-handoff on that machine to switch to the installed herdr.",
+        crate::connection::shell_word(session)
+    );
+    let after = after.map_err(|error| {
+        format!("herdr was updated, but the server could not be checked: {error}")
+    })?;
+    let changed = before.map(|before| before != after.version);
+    match (after.outdated, changed) {
+        (Some(true), _) | (None, Some(false)) => Err(format!(
+            "The server still runs herdr {}. {switch}",
+            after.version
+        )),
+        (Some(false), _) | (None, Some(true)) => Ok(()),
+        (None, None) => Err(format!(
+            "herdr was updated, but the server did not say whether it runs the installed herdr. {switch}"
+        )),
+    }
+}
+
+/// The machine's update from each session's outcome. Why every session:
+/// `herdr update --handoff` hands off each server on the machine, and one
+/// can fail while another succeeds.
+pub(super) fn server_update_outcomes(
+    outcomes: Vec<(String, Result<(), String>)>,
+) -> Result<(), String> {
+    let several = outcomes.len() > 1;
+    let failures: Vec<String> = outcomes
+        .into_iter()
+        .filter_map(|(session, outcome)| {
+            let error = outcome.err()?;
+            Some(if several {
+                format!("{session}: {error}")
+            } else {
+                error
+            })
+        })
+        .collect();
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+/// Why a finished `herdr update` failed: its last line on stderr, or on
+/// stdout when stderr says nothing.
+pub(super) fn update_failure(stdout: &[u8], stderr: &[u8]) -> String {
+    let last = |bytes: &[u8]| {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .map(str::trim)
+            .rfind(|line| !line.is_empty())
+            .map(str::to_owned)
+    };
+    last(stderr)
+        .or_else(|| last(stdout))
+        .unwrap_or_else(|| "herdr update failed".into())
 }
 
 /// The card to open once another closes: an update found while that card
@@ -157,8 +364,16 @@ impl HerdrApp {
 
     pub(super) fn close_overlay(&mut self, cx: &mut Context<Self>) {
         let overlay = self.overlay.take();
-        if let Some(Overlay::ClientUpdate) = &overlay {
-            self.put_off_update();
+        match &overlay {
+            Some(Overlay::ClientUpdate) => self.put_off_update(),
+            // Why after a run too: a server the update did not change would
+            // otherwise offer it again on every retry.
+            Some(Overlay::ServerUpdate(update)) => {
+                let target = &self.links[update.machine].target;
+                self.server_updates.decline(target);
+                self.server_updates.acknowledge(target);
+            }
+            _ => {}
         }
         if let Some(Overlay::Notice { dismiss, .. }) = overlay {
             if let Some(method) = dismiss.method() {
@@ -352,6 +567,22 @@ impl HerdrApp {
                     muted(format!("{message}. This version keeps running.")),
                 ),
             },
+            Overlay::ServerUpdate(update) => (
+                format!("Update herdr on {}", self.links[update.machine].label),
+                match &self.server_updates.run(&self.links[update.machine].target) {
+                    ServerUpdateRun::NotStarted => match self.managed_update(update.machine) {
+                        Some(command) => muted(format!(
+                            "This herdr was installed by a package manager. Run {command} on that machine, then reconnect."
+                        )),
+                        None => muted(update.reason.clone()),
+                    },
+                    ServerUpdateRun::Running => muted("Running herdr update --handoff…".into()),
+                    ServerUpdateRun::Done(Ok(())) => {
+                        muted("Updated. The window reconnects to the new server.".into())
+                    }
+                    ServerUpdateRun::Done(Err(error)) => muted(error.clone()),
+                },
+            ),
             Overlay::Notice { title, body, .. } => (
                 title.clone(),
                 div()
@@ -495,6 +726,18 @@ impl HerdrApp {
 }
 
 impl HerdrApp {
+    /// The package manager's command for `machine`'s herdr, if it has one.
+    fn managed_update(&self, machine: usize) -> Option<String> {
+        managed_update_command(
+            self.links[machine]
+                .snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.update_install_command.as_str()),
+        )
+    }
+}
+
+impl HerdrApp {
     /// The buttons along the card's bottom: its own actions, then Close.
     fn overlay_actions(
         &self,
@@ -514,6 +757,23 @@ impl HerdrApp {
                     .on_click(cx.listener(|this, _, window, cx| this.apply_update(window, cx)))
                     .into_any_element(),
             ],
+            Overlay::ServerUpdate(update) if self.managed_update(update.machine).is_none() => {
+                let machine = update.machine;
+                // Why not "server-update": the badge has that id, and GPUI
+                // would share the click between the two.
+                let run = |label| {
+                    button("server-update-run", label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run_server_update(machine, window, cx)
+                        }))
+                        .into_any_element()
+                };
+                match self.server_updates.run(&self.links[machine].target) {
+                    ServerUpdateRun::NotStarted => vec![close("Later"), run("Update server")],
+                    ServerUpdateRun::Done(Err(_)) => vec![close("Close"), run("Update again")],
+                    _ => vec![close("Close")],
+                }
+            }
             _ => vec![close("Close")],
         }
     }
@@ -559,6 +819,19 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_server_update_is_explained_by_its_last_line() {
+        assert_eq!(
+            update_failure(
+                b"checking\n",
+                b"warn\none or more Herdr sessions must stop\n\n"
+            ),
+            "one or more Herdr sessions must stop"
+        );
+        assert_eq!(update_failure(b"no binary for x\n", b""), "no binary for x");
+        assert_eq!(update_failure(b"", b""), "herdr update failed");
+    }
+
+    #[test]
     fn an_update_found_behind_another_card_opens_when_that_card_closes() {
         let release = herdr::update_manifest::ClientRelease {
             version: herdr::update_manifest::Version::parse("0.9.518").unwrap(),
@@ -579,6 +852,218 @@ mod tests {
         assert!(
             waiting_update_card(&UpdateState::Idle, true).is_none(),
             "put off or none"
+        );
+    }
+
+    #[test]
+    fn a_server_update_counts_only_when_the_server_runs_the_installed_herdr() {
+        let server = |version: &str, outdated: Option<bool>| crate::connection::RunningServer {
+            version: version.into(),
+            outdated,
+        };
+        let current = server("0.9.518", Some(false));
+        assert_eq!(
+            server_update_outcome(Some("0.9.517"), Ok(&current), "work"),
+            Ok(())
+        );
+        assert_eq!(
+            server_update_outcome(None, Ok(&current), "work"),
+            Ok(()),
+            "the status itself says the server is current"
+        );
+        assert_eq!(
+            server_update_outcome(Some("0.9.518"), Ok(&current), "work"),
+            Ok(()),
+            "a session that already ran the installed herdr is current"
+        );
+        assert_eq!(
+            server_update_outcome(Some("0.9.517"), Ok(&server("0.9.518", None)), "work"),
+            Ok(()),
+            "an older herdr that does not say, but changed its version"
+        );
+        let Err(stale) = server_update_outcome(None, Ok(&server("0.9.517", Some(true))), "a b")
+        else {
+            panic!("a server older than the installed herdr is not updated");
+        };
+        assert!(stale.contains("0.9.517"), "{stale}");
+        assert!(
+            stale.contains("herdr --session 'a b' server live-handoff"),
+            "the suggested command names the window's session: {stale}"
+        );
+        let Err(same) =
+            server_update_outcome(Some("0.9.517"), Ok(&server("0.9.517", None)), "work")
+        else {
+            panic!("the same server is not an update");
+        };
+        assert!(
+            same.contains("herdr --session work server live-handoff"),
+            "{same}"
+        );
+        let Err(unknown) = server_update_outcome(None, Ok(&server("0.9.518", None)), "work") else {
+            panic!("without a version before or a word from the status, success is not known");
+        };
+        assert!(unknown.contains("live-handoff"), "{unknown}");
+        let Err(unreachable) =
+            server_update_outcome(Some("0.9.517"), Err("the server is not running"), "work")
+        else {
+            panic!("a server that is gone after the update is a failure");
+        };
+        assert!(unreachable.contains("not running"), "{unreachable}");
+    }
+
+    #[test]
+    fn a_machine_update_succeeds_only_when_every_session_on_it_does() {
+        assert_eq!(
+            server_update_outcomes(vec![("a".into(), Ok(())), ("b".into(), Ok(()))]),
+            Ok(())
+        );
+        assert_eq!(
+            server_update_outcomes(vec![("a".into(), Err("old".into()))]),
+            Err("old".into()),
+            "one session needs no name"
+        );
+        let Err(partial) = server_update_outcomes(vec![
+            ("a".into(), Ok(())),
+            ("b".into(), Err("still old".into())),
+        ]) else {
+            panic!("a session left behind fails the machine's update");
+        };
+        assert!(partial.contains("b: still old"), "{partial}");
+        assert!(!partial.contains("a:"), "{partial}");
+    }
+
+    #[test]
+    fn a_running_server_update_outlives_its_card_and_runs_once_per_machine() {
+        let dev = crate::connection::Target::Ssh {
+            destination: "dev".into(),
+        };
+        let other = crate::connection::Target::Ssh {
+            destination: "other".into(),
+        };
+        let mut jobs = ServerUpdateJobs::default();
+        assert_eq!(jobs.run(&dev), ServerUpdateRun::NotStarted);
+        assert!(jobs.start(&dev, std::time::Instant::now()));
+        assert!(
+            !jobs.start(&dev.clone(), std::time::Instant::now()),
+            "another session on the same machine waits for the run"
+        );
+        assert!(
+            jobs.start(&other, std::time::Instant::now()),
+            "another machine runs on its own"
+        );
+        jobs.acknowledge(&dev);
+        assert_eq!(
+            jobs.run(&dev),
+            ServerUpdateRun::Running,
+            "closing the card leaves the run"
+        );
+        assert!(jobs.any_running());
+        jobs.finish(&dev, Err("failed".into()), std::time::Instant::now());
+        assert_eq!(jobs.run(&dev), ServerUpdateRun::Done(Err("failed".into())));
+        assert_eq!(jobs.run(&other), ServerUpdateRun::Running);
+        assert_eq!(
+            jobs.run(&dev),
+            ServerUpdateRun::Done(Err("failed".into())),
+            "the result waits for the card that shows it"
+        );
+        jobs.acknowledge(&dev);
+        assert_eq!(
+            jobs.run(&dev),
+            ServerUpdateRun::NotStarted,
+            "a result seen is offered afresh"
+        );
+        jobs.finish(&other, Ok(()), std::time::Instant::now());
+        assert!(!jobs.any_running());
+    }
+
+    #[test]
+    fn links_wait_for_a_machine_update_for_a_limited_time_only() {
+        let dev = crate::connection::Target::Ssh {
+            destination: "dev".into(),
+        };
+        let other = crate::connection::Target::Ssh {
+            destination: "other".into(),
+        };
+        let now = std::time::Instant::now();
+        let mut jobs = ServerUpdateJobs::default();
+        assert!(!jobs.holds_connections(&dev, now));
+        jobs.start(&dev, now);
+        assert!(jobs.holds_connections(&dev, now + std::time::Duration::from_secs(60)));
+        assert!(!jobs.holds_connections(&other, now));
+        assert!(
+            !jobs.holds_connections(&dev, now + SERVER_UPDATE_HOLD),
+            "an update that hangs does not keep the machine away for good"
+        );
+        assert_eq!(
+            jobs.run(&dev),
+            ServerUpdateRun::Running,
+            "the update itself goes on"
+        );
+        jobs.finish(&dev, Ok(()), now);
+        assert!(!jobs.holds_connections(&dev, now));
+    }
+
+    #[test]
+    fn an_update_that_outlasts_the_hold_cannot_count_as_a_success() {
+        let dev = crate::connection::Target::Ssh {
+            destination: "dev".into(),
+        };
+        let now = std::time::Instant::now();
+        let mut jobs = ServerUpdateJobs::default();
+        jobs.start(&dev, now);
+        jobs.finish(&dev, Ok(()), now + SERVER_UPDATE_HOLD);
+        let ServerUpdateRun::Done(Err(why)) = jobs.run(&dev) else {
+            panic!("a reconnect may have started the server it then saw");
+        };
+        assert!(why.contains("herdr status server"), "{why}");
+        jobs.start(&dev, now);
+        jobs.finish(&dev, Err("failed".into()), now + SERVER_UPDATE_HOLD);
+        assert_eq!(
+            jobs.run(&dev),
+            ServerUpdateRun::Done(Err("failed".into())),
+            "a failure stays as it was"
+        );
+    }
+
+    #[test]
+    fn putting_off_a_server_update_covers_every_session_on_the_machine() {
+        let dev = crate::connection::Target::Ssh {
+            destination: "dev".into(),
+        };
+        let mut jobs = ServerUpdateJobs::default();
+        assert!(!jobs.declined(&dev));
+        jobs.decline(&dev);
+        assert!(jobs.declined(&dev.clone()));
+        assert!(!jobs.declined(&crate::connection::Target::Ssh {
+            destination: "other".into(),
+        }));
+    }
+
+    #[test]
+    fn a_managed_install_is_updated_by_its_own_command() {
+        assert_eq!(managed_update_command(Some("herdr update")), None);
+        assert_eq!(
+            managed_update_command(None),
+            None,
+            "a server that turned the window away says nothing"
+        );
+        assert_eq!(
+            managed_update_command(Some("brew upgrade herdr")).as_deref(),
+            Some("brew upgrade herdr")
+        );
+    }
+
+    #[test]
+    fn the_server_note_shows_a_newer_release_or_a_server_that_turned_the_window_away() {
+        assert_eq!(server_update_note(None, false), None);
+        assert_eq!(
+            server_update_note(Some("0.9.518"), false).as_deref(),
+            Some("herdr 0.9.518 available")
+        );
+        assert_eq!(
+            server_update_note(None, true).as_deref(),
+            Some("herdr update needed"),
+            "a server that refused the window has no snapshot to read"
         );
     }
 
