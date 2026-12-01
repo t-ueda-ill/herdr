@@ -380,6 +380,12 @@ pub fn output_within(
     let stdout = read_all(child.stdout.take());
     let stderr = read_all(child.stderr.take());
     let deadline = std::time::Instant::now() + limit;
+    let timed_out = || {
+        io::Error::new(
+            io::ErrorKind::TimedOut,
+            format!("no answer in {}s", limit.as_secs_f32()),
+        )
+    };
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -387,28 +393,35 @@ pub fn output_within(
         if std::time::Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("no answer in {}s", limit.as_secs_f32()),
-            ));
+            return Err(timed_out());
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
+    // Why the deadline holds here too: a process the command left behind can
+    // keep the pipes open after it ends. Its reader stays until that closes.
+    let collect = |reader: std::sync::mpsc::Receiver<Vec<u8>>| {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        reader.recv_timeout(left).map_err(|_| timed_out())
+    };
     Ok(std::process::Output {
         status,
-        stdout: stdout.join().unwrap_or_default(),
-        stderr: stderr.join().unwrap_or_default(),
+        stdout: collect(stdout)?,
+        stderr: collect(stderr)?,
     })
 }
 
-fn read_all(pipe: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+fn read_all(
+    pipe: Option<impl std::io::Read + Send + 'static>,
+) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
         if let Some(mut pipe) = pipe {
             let _ = pipe.read_to_end(&mut bytes);
         }
-        bytes
-    })
+        let _ = sender.send(bytes);
+    });
+    receiver
 }
 
 /// Why the status could not be read. Why stderr when the command failed:
@@ -857,6 +870,18 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        let started = std::time::Instant::now();
+        let error = output_within(
+            Command::new("sh").args(["-c", "sleep 5 & echo out"]),
+            std::time::Duration::from_millis(300),
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            io::ErrorKind::TimedOut,
+            "a process left behind keeps the output open"
+        );
         assert!(started.elapsed() < std::time::Duration::from_secs(3));
         let output = output_within(
             Command::new("sh").args(["-c", "echo out; echo err >&2"]),
