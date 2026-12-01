@@ -49,6 +49,10 @@ impl ServerUpdateJobs {
             .unwrap_or(ServerUpdateRun::NotStarted)
     }
 
+    pub(super) fn any_running(&self) -> bool {
+        self.0.values().any(|run| *run == ServerUpdateRun::Running)
+    }
+
     /// Marks `target`'s update running; false while one already runs.
     pub(super) fn start(&mut self, target: &crate::connection::Target) -> bool {
         if self.run(target) == ServerUpdateRun::Running {
@@ -873,6 +877,7 @@ mod tests {
             ServerUpdateRun::Running,
             "reopening shows the run"
         );
+        assert!(jobs.any_running());
         jobs.finish(&dev, Err("failed".into()));
         assert_eq!(jobs.run(&dev), ServerUpdateRun::Done(Err("failed".into())));
         assert_eq!(jobs.run(&other), ServerUpdateRun::Running);
@@ -882,6 +887,8 @@ mod tests {
             ServerUpdateRun::NotStarted,
             "a finished run is offered afresh"
         );
+        jobs.finish(&other, Ok(()));
+        assert!(!jobs.any_running());
     }
 
     #[test]

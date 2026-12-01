@@ -123,6 +123,7 @@ impl HerdrApp {
         self_update::restart_blocker(
             self.model.documents.iter().any(|document| document.dirty()),
             self.upload_busy() || downloading,
+            self.server_updates.any_running(),
         )
     }
 
