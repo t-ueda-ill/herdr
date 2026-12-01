@@ -360,6 +360,18 @@ pub fn running_server_on(target: &Target, session: &str) -> Result<RunningServer
         .output()
         .map_err(|error| format!("could not run herdr status: {error}"))?;
     running_server(&output.stdout, target.needs_ready_marker())
+        .map_err(|error| status_failure(error, output.status.success(), &output.stderr))
+}
+
+/// Why the status could not be read. Why stderr when the command failed:
+/// ssh or the shell then prints nothing on stdout, and the reading error
+/// would blame the output instead of the cause.
+pub fn status_failure(error: String, succeeded: bool, stderr: &[u8]) -> String {
+    let said = String::from_utf8_lossy(stderr);
+    match said.lines().map(str::trim).rfind(|line| !line.is_empty()) {
+        Some(line) if !succeeded => format!("could not run herdr status: {line}"),
+        _ => error,
+    }
 }
 
 /// What the reader thread passes to the window.
@@ -784,6 +796,27 @@ mod tests {
             outdated(r#"{"running":true,"version":"0.9.517"}"#),
             Ok(None),
             "an older herdr that does not say"
+        );
+    }
+
+    #[test]
+    fn a_status_command_that_failed_says_why_in_its_own_words() {
+        assert_eq!(
+            status_failure(
+                "unreadable herdr status".into(),
+                false,
+                b"\nssh: Could not resolve hostname dev: Name or service not known\n"
+            ),
+            "could not run herdr status: ssh: Could not resolve hostname dev: Name or service not known"
+        );
+        assert_eq!(
+            status_failure("the server is not running".into(), true, b"warning\n"),
+            "the server is not running",
+            "a status that ran reports what it read"
+        );
+        assert_eq!(
+            status_failure("unreadable herdr status".into(), false, b""),
+            "unreadable herdr status"
         );
     }
 
