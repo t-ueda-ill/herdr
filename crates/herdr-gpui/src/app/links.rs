@@ -121,10 +121,12 @@ impl HerdrApp {
         if self.links[index].opening {
             return;
         }
-        // Why not while the machine updates: the bridge starts a server when
-        // none listens, which would hide a failed handoff. The update
-        // reconnects every link on the machine when it ends.
-        if self.server_updates.run(&self.links[index].target) == overlay::ServerUpdateRun::Running {
+        // Why: see `holds_connections`. The update, or the end of the hold,
+        // reconnects every link on the machine.
+        if self
+            .server_updates
+            .holds_connections(&self.links[index].target, std::time::Instant::now())
+        {
             self.links[index].status = LinkStatus::Down("waiting for the herdr update".into());
             cx.notify();
             return;

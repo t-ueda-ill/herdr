@@ -226,9 +226,22 @@ impl HerdrApp {
         cx: &mut Context<Self>,
     ) {
         let target = self.links[machine].target.clone();
-        if !self.server_updates.start(&target) {
+        if !self
+            .server_updates
+            .start(&target, std::time::Instant::now())
+        {
             return;
         }
+        let held = target.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(super::overlay::SERVER_UPDATE_HOLD)
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.reconnect_machine(&held, window, cx);
+            });
+        })
+        .detach();
         // Why each session the window has on the machine: the update hands
         // off all of them. Why the link's version as a fallback: a server
         // that is down before the update does not answer the status.
@@ -275,14 +288,25 @@ impl HerdrApp {
             let result = running.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.server_updates.finish(&job, result);
-                for index in 0..this.links.len() {
-                    if this.links[index].target == job {
-                        this.reconnect_now(index, window, cx);
-                    }
-                }
+                this.reconnect_machine(&job, window, cx);
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// Reconnects every link to `target` that is down.
+    fn reconnect_machine(
+        &mut self,
+        target: &crate::connection::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for index in 0..self.links.len() {
+            if self.links[index].target == *target {
+                self.reconnect_now(index, window, cx);
+            }
+        }
+        cx.notify();
     }
 }

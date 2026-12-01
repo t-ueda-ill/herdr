@@ -39,7 +39,13 @@ pub(super) struct ServerUpdate {
 pub(super) struct ServerUpdateJobs(
     HashMap<crate::connection::Target, ServerUpdateRun>,
     std::collections::HashSet<crate::connection::Target>,
+    HashMap<crate::connection::Target, std::time::Instant>,
 );
+
+/// How long the links of a machine wait for its update before they connect
+/// anyway. Why a limit: `herdr update` itself is not cut off, since stopping
+/// it while it installs is worse, and a stalled ssh would keep it going.
+pub(super) const SERVER_UPDATE_HOLD: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
 impl ServerUpdateJobs {
     pub(super) fn run(&self, target: &crate::connection::Target) -> ServerUpdateRun {
@@ -53,13 +59,33 @@ impl ServerUpdateJobs {
         self.0.values().any(|run| *run == ServerUpdateRun::Running)
     }
 
-    /// Marks `target`'s update running; false while one already runs.
-    pub(super) fn start(&mut self, target: &crate::connection::Target) -> bool {
+    /// Marks `target`'s update running from `now`; false while one already
+    /// runs.
+    pub(super) fn start(
+        &mut self,
+        target: &crate::connection::Target,
+        now: std::time::Instant,
+    ) -> bool {
         if self.run(target) == ServerUpdateRun::Running {
             return false;
         }
         self.0.insert(target.clone(), ServerUpdateRun::Running);
+        self.2.insert(target.clone(), now);
         true
+    }
+
+    /// Whether links to `target` must not connect at `now`. Why: the bridge
+    /// starts a server when none listens, which would hide a failed handoff.
+    pub(super) fn holds_connections(
+        &self,
+        target: &crate::connection::Target,
+        now: std::time::Instant,
+    ) -> bool {
+        self.run(target) == ServerUpdateRun::Running
+            && self
+                .2
+                .get(target)
+                .is_some_and(|started| now.saturating_duration_since(*started) < SERVER_UPDATE_HOLD)
     }
 
     pub(super) fn finish(
@@ -865,12 +891,15 @@ mod tests {
         };
         let mut jobs = ServerUpdateJobs::default();
         assert_eq!(jobs.run(&dev), ServerUpdateRun::NotStarted);
-        assert!(jobs.start(&dev));
+        assert!(jobs.start(&dev, std::time::Instant::now()));
         assert!(
-            !jobs.start(&dev.clone()),
+            !jobs.start(&dev.clone(), std::time::Instant::now()),
             "another session on the same machine waits for the run"
         );
-        assert!(jobs.start(&other), "another machine runs on its own");
+        assert!(
+            jobs.start(&other, std::time::Instant::now()),
+            "another machine runs on its own"
+        );
         jobs.reopen(&dev);
         assert_eq!(
             jobs.run(&dev),
@@ -889,6 +918,33 @@ mod tests {
         );
         jobs.finish(&other, Ok(()));
         assert!(!jobs.any_running());
+    }
+
+    #[test]
+    fn links_wait_for_a_machine_update_for_a_limited_time_only() {
+        let dev = crate::connection::Target::Ssh {
+            destination: "dev".into(),
+        };
+        let other = crate::connection::Target::Ssh {
+            destination: "other".into(),
+        };
+        let now = std::time::Instant::now();
+        let mut jobs = ServerUpdateJobs::default();
+        assert!(!jobs.holds_connections(&dev, now));
+        jobs.start(&dev, now);
+        assert!(jobs.holds_connections(&dev, now + std::time::Duration::from_secs(60)));
+        assert!(!jobs.holds_connections(&other, now));
+        assert!(
+            !jobs.holds_connections(&dev, now + SERVER_UPDATE_HOLD),
+            "an update that hangs does not keep the machine away for good"
+        );
+        assert_eq!(
+            jobs.run(&dev),
+            ServerUpdateRun::Running,
+            "the update itself goes on"
+        );
+        jobs.finish(&dev, Ok(()));
+        assert!(!jobs.holds_connections(&dev, now));
     }
 
     #[test]
