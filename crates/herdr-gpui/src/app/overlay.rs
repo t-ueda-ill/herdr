@@ -121,13 +121,23 @@ impl ServerUpdateJobs {
         self.1.contains(target)
     }
 
-    /// Forgets a finished run when the card opens again, so the update is
-    /// offered afresh; a run still going stays.
-    pub(super) fn reopen(&mut self, target: &crate::connection::Target) {
+    /// Forgets a finished run once its card is closed, so the update is
+    /// offered afresh; a run still going stays. Why not when the card opens:
+    /// a run that ended while its card was closed has not been seen yet.
+    pub(super) fn acknowledge(&mut self, target: &crate::connection::Target) {
         if self.run(target) != ServerUpdateRun::Running {
             self.0.remove(target);
         }
     }
+}
+
+/// The command that updates a herdr installed by a package manager, which
+/// refuses `herdr update`; None for herdr's own install or when unknown.
+/// Why it is only shown: the command comes from the server.
+pub(super) fn managed_update_command(install_command: Option<&str>) -> Option<String> {
+    install_command
+        .filter(|command| *command != "herdr update")
+        .map(str::to_owned)
 }
 
 /// The note beside the machine's name: a newer release, or a server that
@@ -168,7 +178,7 @@ pub(super) fn server_update_outcome(
     })?;
     let changed = before.map(|before| before != after.version);
     match (after.outdated, changed) {
-        (Some(true), _) | (_, Some(false)) => Err(format!(
+        (Some(true), _) | (None, Some(false)) => Err(format!(
             "The server still runs herdr {}. {switch}",
             after.version
         )),
@@ -359,8 +369,9 @@ impl HerdrApp {
             // Why after a run too: a server the update did not change would
             // otherwise offer it again on every retry.
             Some(Overlay::ServerUpdate(update)) => {
-                self.server_updates
-                    .decline(&self.links[update.machine].target);
+                let target = &self.links[update.machine].target;
+                self.server_updates.decline(target);
+                self.server_updates.acknowledge(target);
             }
             _ => {}
         }
@@ -559,7 +570,12 @@ impl HerdrApp {
             Overlay::ServerUpdate(update) => (
                 format!("Update herdr on {}", self.links[update.machine].label),
                 match &self.server_updates.run(&self.links[update.machine].target) {
-                    ServerUpdateRun::NotStarted => muted(update.reason.clone()),
+                    ServerUpdateRun::NotStarted => match self.managed_update(update.machine) {
+                        Some(command) => muted(format!(
+                            "This herdr was installed by a package manager. Run {command} on that machine, then reconnect."
+                        )),
+                        None => muted(update.reason.clone()),
+                    },
                     ServerUpdateRun::Running => muted("Running herdr update --handoff…".into()),
                     ServerUpdateRun::Done(Ok(())) => {
                         muted("Updated. The window reconnects to the new server.".into())
@@ -710,6 +726,18 @@ impl HerdrApp {
 }
 
 impl HerdrApp {
+    /// The package manager's command for `machine`'s herdr, if it has one.
+    fn managed_update(&self, machine: usize) -> Option<String> {
+        managed_update_command(
+            self.links[machine]
+                .snapshot
+                .as_ref()
+                .map(|snapshot| snapshot.update_install_command.as_str()),
+        )
+    }
+}
+
+impl HerdrApp {
     /// The buttons along the card's bottom: its own actions, then Close.
     fn overlay_actions(
         &self,
@@ -729,19 +757,22 @@ impl HerdrApp {
                     .on_click(cx.listener(|this, _, window, cx| this.apply_update(window, cx)))
                     .into_any_element(),
             ],
-            Overlay::ServerUpdate(update)
-                if self.server_updates.run(&self.links[update.machine].target)
-                    == ServerUpdateRun::NotStarted =>
-            {
+            Overlay::ServerUpdate(update) if self.managed_update(update.machine).is_none() => {
                 let machine = update.machine;
-                vec![
-                    close("Later"),
-                    button("server-update", "Update server")
+                // Why not "server-update": the badge has that id, and GPUI
+                // would share the click between the two.
+                let run = |label| {
+                    button("server-update-run", label)
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.run_server_update(machine, window, cx)
                         }))
-                        .into_any_element(),
-                ]
+                        .into_any_element()
+                };
+                match self.server_updates.run(&self.links[machine].target) {
+                    ServerUpdateRun::NotStarted => vec![close("Later"), run("Update server")],
+                    ServerUpdateRun::Done(Err(_)) => vec![close("Close"), run("Update again")],
+                    _ => vec![close("Close")],
+                }
             }
             _ => vec![close("Close")],
         }
@@ -841,6 +872,11 @@ mod tests {
             "the status itself says the server is current"
         );
         assert_eq!(
+            server_update_outcome(Some("0.9.518"), Ok(&current), "work"),
+            Ok(()),
+            "a session that already ran the installed herdr is current"
+        );
+        assert_eq!(
             server_update_outcome(Some("0.9.517"), Ok(&server("0.9.518", None)), "work"),
             Ok(()),
             "an older herdr that does not say, but changed its version"
@@ -915,21 +951,26 @@ mod tests {
             jobs.start(&other, std::time::Instant::now()),
             "another machine runs on its own"
         );
-        jobs.reopen(&dev);
+        jobs.acknowledge(&dev);
         assert_eq!(
             jobs.run(&dev),
             ServerUpdateRun::Running,
-            "reopening shows the run"
+            "closing the card leaves the run"
         );
         assert!(jobs.any_running());
         jobs.finish(&dev, Err("failed".into()), std::time::Instant::now());
         assert_eq!(jobs.run(&dev), ServerUpdateRun::Done(Err("failed".into())));
         assert_eq!(jobs.run(&other), ServerUpdateRun::Running);
-        jobs.reopen(&dev);
+        assert_eq!(
+            jobs.run(&dev),
+            ServerUpdateRun::Done(Err("failed".into())),
+            "the result waits for the card that shows it"
+        );
+        jobs.acknowledge(&dev);
         assert_eq!(
             jobs.run(&dev),
             ServerUpdateRun::NotStarted,
-            "a finished run is offered afresh"
+            "a result seen is offered afresh"
         );
         jobs.finish(&other, Ok(()), std::time::Instant::now());
         assert!(!jobs.any_running());
@@ -996,6 +1037,20 @@ mod tests {
         assert!(!jobs.declined(&crate::connection::Target::Ssh {
             destination: "other".into(),
         }));
+    }
+
+    #[test]
+    fn a_managed_install_is_updated_by_its_own_command() {
+        assert_eq!(managed_update_command(Some("herdr update")), None);
+        assert_eq!(
+            managed_update_command(None),
+            None,
+            "a server that turned the window away says nothing"
+        );
+        assert_eq!(
+            managed_update_command(Some("brew upgrade herdr")).as_deref(),
+            Some("brew upgrade herdr")
+        );
     }
 
     #[test]

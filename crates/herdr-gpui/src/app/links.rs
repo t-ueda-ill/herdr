@@ -441,7 +441,7 @@ impl HerdrApp {
                 // Why here: the requests cleared below never get an answer,
                 // so the download would stay running for good, refusing the
                 // next one and holding a restart for an update back.
-                if carries_save(&self.links[index].pending) {
+                if self.download.drop_link(index) {
                     self.saving = None;
                     self.model.status = format!("download stopped: {reason}");
                 }
@@ -465,25 +465,60 @@ impl HerdrApp {
     }
 }
 
-/// Whether `pending` holds a step of a download into this computer.
-pub(super) fn carries_save(pending: &HashMap<String, Pending>) -> bool {
-    pending
-        .values()
-        .any(|pending| matches!(pending, Pending::SaveStream))
+/// Which link carries the one download into this computer. Why from its
+/// begin request: until the server answers, `saving` is empty, and a second
+/// download on another link would take the place of the first.
+#[derive(Debug, Default)]
+pub(super) struct DownloadSlot(Option<usize>);
+
+impl DownloadSlot {
+    /// Takes the slot for `link`; false while another download holds it.
+    pub(super) fn claim(&mut self, link: usize) -> bool {
+        if self.0.is_some() {
+            return false;
+        }
+        self.0 = Some(link);
+        true
+    }
+
+    pub(super) fn release(&mut self) {
+        self.0 = None;
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Frees the slot if `link` held it; true when it did.
+    pub(super) fn drop_link(&mut self, link: usize) -> bool {
+        if self.0 == Some(link) {
+            self.0 = None;
+            return true;
+        }
+        false
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{carries_save, retry_delay};
-    use crate::app::Pending;
+    use super::{retry_delay, DownloadSlot};
 
     #[test]
-    fn a_closed_link_ends_the_download_it_carried() {
-        let mut pending = std::collections::HashMap::new();
-        pending.insert("gpui-1".to_owned(), Pending::List);
-        assert!(!carries_save(&pending));
-        pending.insert("gpui-2".to_owned(), Pending::SaveStream);
-        assert!(carries_save(&pending));
+    fn a_closed_link_ends_only_the_download_it_carried() {
+        let mut slot = DownloadSlot::default();
+        assert!(!slot.busy());
+        assert!(slot.claim(0));
+        assert!(
+            !slot.claim(1),
+            "one download at a time, from its request on"
+        );
+        assert!(!slot.drop_link(1), "another link's download goes on");
+        assert!(slot.busy());
+        assert!(slot.drop_link(0));
+        assert!(!slot.busy());
+        assert!(slot.claim(1));
+        slot.release();
+        assert!(!slot.busy());
     }
 
     #[test]

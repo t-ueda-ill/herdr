@@ -114,11 +114,7 @@ impl HerdrApp {
 
     /// Why the window must not restart now, if it must not.
     fn restart_blocker(&self) -> Option<&'static str> {
-        let downloading = self.saving.is_some()
-            || self
-                .links
-                .iter()
-                .any(|link| super::links::carries_save(&link.pending));
+        let downloading = self.saving.is_some() || self.download.busy();
         self_update::restart_blocker(
             self.model.documents.iter().any(|document| document.dirty()),
             self.upload_busy() || downloading,
@@ -212,7 +208,6 @@ impl HerdrApp {
         {
             return;
         }
-        self.server_updates.reopen(&self.links[machine].target);
         self.overlay = Some(Overlay::ServerUpdate(ServerUpdate { machine, reason }));
     }
 
