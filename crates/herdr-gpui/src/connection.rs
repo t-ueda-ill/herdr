@@ -355,12 +355,60 @@ pub fn running_server(output: &[u8], after_marker: bool) -> Result<RunningServer
 
 /// Asks `session`'s server on `target` how it runs, starting nothing.
 pub fn running_server_on(target: &Target, session: &str) -> Result<RunningServer, String> {
-    let output = target
-        .status_command(session)
-        .output()
+    let output = output_within(&mut target.status_command(session), STATUS_LIMIT)
         .map_err(|error| format!("could not run herdr status: {error}"))?;
     running_server(&output.stdout, target.needs_ready_marker())
         .map_err(|error| status_failure(error, output.status.success(), &output.stderr))
+}
+
+/// How long a status may take. Why bounded: the links of a machine wait
+/// for its update to be checked, and a shell that never ends would keep
+/// them waiting. Why this long: ssh alone may take ConnectTimeout's 10s.
+const STATUS_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Runs `command` like `Command::output`, but stops it after `limit`.
+pub fn output_within(
+    command: &mut Command,
+    limit: std::time::Duration,
+) -> io::Result<std::process::Output> {
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // Why threads: a pipe that fills up would stop the command before it ends.
+    let stdout = read_all(child.stdout.take());
+    let stderr = read_all(child.stderr.take());
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("no answer in {}s", limit.as_secs_f32()),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
+}
+
+fn read_all(pipe: Option<impl std::io::Read + Send + 'static>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut bytes);
+        }
+        bytes
+    })
 }
 
 /// Why the status could not be read. Why stderr when the command failed:
@@ -797,6 +845,27 @@ mod tests {
             Ok(None),
             "an older herdr that does not say"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_does_not_answer_in_time_is_stopped() {
+        let started = std::time::Instant::now();
+        let error = output_within(
+            Command::new("sh").args(["-c", "sleep 5"]),
+            std::time::Duration::from_millis(200),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < std::time::Duration::from_secs(3));
+        let output = output_within(
+            Command::new("sh").args(["-c", "echo out; echo err >&2"]),
+            std::time::Duration::from_secs(5),
+        )
+        .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"out\n");
+        assert_eq!(output.stderr, b"err\n");
     }
 
     #[test]
