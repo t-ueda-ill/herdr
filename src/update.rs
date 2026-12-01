@@ -713,7 +713,9 @@ fn install_windows_update_with_installer(
         // PowerShell 5.1 (this `powershell`) fails to autoload cmdlets like
         // Get-FileHash. Removing it lets 5.1 compute its own default path.
         // See PowerShell/PowerShell#8635.
-        .env_remove("PSModulePath");
+        .env_remove("PSModulePath")
+        // Why stderr: `herdr update --json` keeps stdout for the report alone.
+        .stdout(std::process::Stdio::from(std::io::stderr()));
     let status = command
         .status()
         .map_err(|err| format!("failed to run Windows installer: {err}"))?;
@@ -846,7 +848,11 @@ impl RunningServerUpdatePlan {
         use crate::ssh_host::launch::shell_quote;
         let herdr = match (&self.target.name, &self.target.attach_command) {
             (Some(name), _) => format!("herdr --session {}", shell_quote(name)),
-            (None, Some(_)) => "herdr".to_string(),
+            // Why named: a shell inside another session has HERDR_SESSION set.
+            (None, Some(_)) => format!(
+                "herdr --session {}",
+                shell_quote(crate::session::DEFAULT_SESSION_NAME)
+            ),
             (None, None) => format!(
                 "{}={} herdr",
                 crate::api::SOCKET_PATH_ENV_VAR,
@@ -2192,7 +2198,7 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<crate::update_report::U
             eprintln!("already up to date ({})", crate::build_info::version());
             return Ok(crate::update_report::UpdateRun {
                 version: crate::build_info::version().to_string(),
-                up_to_date: true,
+                status: crate::update_report::UpdateStatus::UpToDate,
                 sessions: Vec::new(),
             });
         }
@@ -2249,7 +2255,7 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<crate::update_report::U
             eprintln!("Stop running Herdr sessions when ready, then run `herdr update` again.");
             return Ok(crate::update_report::UpdateRun {
                 version: crate::build_info::version().to_string(),
-                up_to_date: true,
+                status: crate::update_report::UpdateStatus::Deferred,
                 sessions: Vec::new(),
             });
         }
@@ -2277,7 +2283,7 @@ pub fn self_update(options: SelfUpdateOptions) -> Result<crate::update_report::U
 
     Ok(crate::update_report::UpdateRun {
         version: release.label().to_string(),
-        up_to_date: false,
+        status: crate::update_report::UpdateStatus::Updated,
         sessions,
     })
 }
@@ -3230,8 +3236,9 @@ mod tests {
         assert_eq!(
             unknown.recovery_command.as_deref(),
             Some(
-                "herdr server live-handoff --import-exe '/usr/local/bin/herdr' --expected-version '9.8.7'"
-            )
+                "herdr --session 'default' server live-handoff --import-exe '/usr/local/bin/herdr' --expected-version '9.8.7'"
+            ),
+            "a shell inside another session would otherwise pick that one"
         );
     }
 

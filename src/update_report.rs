@@ -26,6 +26,9 @@ pub struct UpdateReport {
 pub enum UpdateStatus {
     Updated,
     UpToDate,
+    /// A newer release was found but not installed, since a running
+    /// session had to stop first and nobody agreed.
+    Deferred,
     /// A package manager owns the install, which refuses `herdr update`.
     Managed,
     Failed,
@@ -74,7 +77,8 @@ impl SessionOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateRun {
     pub version: String,
-    pub up_to_date: bool,
+    /// `Updated`, `UpToDate` or `Deferred`.
+    pub status: UpdateStatus,
     pub sessions: Vec<SessionUpdate>,
 }
 
@@ -95,11 +99,7 @@ pub fn report(
     };
     match result {
         Ok(run) => UpdateReport {
-            status: if run.up_to_date {
-                UpdateStatus::UpToDate
-            } else {
-                UpdateStatus::Updated
-            },
+            status: run.status,
             version: Some(run.version),
             sessions: run.sessions,
             ..base
@@ -141,7 +141,7 @@ mod tests {
         let report = report(
             Ok(UpdateRun {
                 version: "0.9.518".into(),
-                up_to_date: false,
+                status: UpdateStatus::Updated,
                 sessions: vec![handed_off()],
             }),
             "herdr update",
@@ -171,7 +171,7 @@ mod tests {
         let report = report(
             Ok(UpdateRun {
                 version: "0.9.518".into(),
-                up_to_date: true,
+                status: UpdateStatus::UpToDate,
                 sessions: Vec::new(),
             }),
             "herdr update",
@@ -195,6 +195,21 @@ mod tests {
             Some("brew update && brew upgrade herdr")
         );
         assert!(report.error.is_some());
+    }
+
+    #[test]
+    fn an_update_put_off_for_a_running_session_is_not_reported_current() {
+        let report = report(
+            Ok(UpdateRun {
+                version: "0.9.517".into(),
+                status: UpdateStatus::Deferred,
+                sessions: Vec::new(),
+            }),
+            "herdr update",
+            true,
+        );
+        assert_eq!(report.status, UpdateStatus::Deferred);
+        assert_eq!(report.version.as_deref(), Some("0.9.517"));
     }
 
     #[test]
