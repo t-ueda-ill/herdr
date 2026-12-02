@@ -573,7 +573,12 @@ pub fn is_html(path: &str) -> bool {
 /// the file is under it, so relative stylesheets, images and links resolve,
 /// otherwise the file's own folder.
 pub fn browser_preview_root(tree_root: Option<&str>, path: &str) -> Option<String> {
-    let is_separator = |c: char| c == '/' || c == '\\';
+    // Why a backslash separates only Windows paths: on POSIX it is an
+    // ordinary character of a name.
+    let bytes = path.as_bytes();
+    let windows = path.starts_with(r"\\")
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':');
+    let is_separator = |c: char| c == '/' || (windows && c == '\\');
     if let Some(root) = tree_root {
         let trimmed = root.trim_end_matches(is_separator);
         if let Some(rest) = path.strip_prefix(trimmed) {
@@ -585,7 +590,7 @@ pub fn browser_preview_root(tree_root: Option<&str>, path: &str) -> Option<Strin
     let parent = path.rfind(is_separator)?;
     // Why the separator kept at a root, `/` or `C:/`: without it, `C:`
     // names the drive's current folder, which the server refuses.
-    let at_root = parent == 0 || (parent == 2 && path.as_bytes()[1] == b':');
+    let at_root = parent == 0 || (parent == 2 && bytes[1] == b':');
     Some(if at_root {
         path[..=parent].to_owned()
     } else {
@@ -3086,6 +3091,20 @@ mod tests {
             Some(r"C:\work")
         );
         assert_eq!(browser_preview_root(None, "a.html"), None);
+        assert_eq!(
+            browser_preview_root(None, r"/tmp/page\draft.html").as_deref(),
+            Some("/tmp"),
+            "a backslash in a POSIX name is part of the name"
+        );
+        assert_eq!(
+            browser_preview_root(Some("/r"), r"/r\x.html").as_deref(),
+            Some("/"),
+            "a sibling whose name starts with a backslash is not under the root"
+        );
+        assert_eq!(
+            browser_preview_root(None, r"\\host\share\a.html").as_deref(),
+            Some(r"\\host\share")
+        );
         assert_eq!(
             browser_preview_root(None, "C:/page.html").as_deref(),
             Some("C:/"),
