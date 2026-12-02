@@ -147,7 +147,8 @@ pub fn choose(rules: &[Rule], path: &str, relative: Option<&str>) -> Opener {
 }
 
 /// The ways offered for a one-off open of `path`: the built-in ones that
-/// can show it, then each application and command the rules name, once.
+/// can show it, the system's app, then each application and command the
+/// rules name, once.
 pub fn choices(rules: &[Rule], path: &str, browser: bool) -> Vec<(String, Opener)> {
     let mut choices = vec![("Editor".to_owned(), Opener::Editor)];
     if preview_kind(path).is_some() {
@@ -156,6 +157,7 @@ pub fn choices(rules: &[Rule], path: &str, browser: bool) -> Vec<(String, Opener
     if browser {
         choices.push(("Browser preview".to_owned(), Opener::Browser));
     }
+    choices.push(("The system's app".to_owned(), Opener::App(App::System)));
     for rule in rules {
         let label = match &rule.opener {
             Opener::Editor | Opener::Preview | Opener::Browser => continue,
@@ -232,6 +234,53 @@ pub fn rule_value(pattern: &str, opener: &Opener) -> Value {
     };
     rule.insert(key.into(), value);
     Value::Object(rule)
+}
+
+/// `argv` with `{file}` and `{line}` filled in; the line is 1 when unknown.
+pub fn expand(argv: &[String], file: &str, line: Option<usize>) -> Vec<String> {
+    let line = line.unwrap_or(1).to_string();
+    argv.iter()
+        .map(|arg| arg.replace("{file}", file).replace("{line}", &line))
+        .collect()
+}
+
+/// How a file reaches an application on this desktop.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Handoff {
+    /// A path this desktop can open as it is.
+    Path(String),
+    /// A path in the default WSL distribution, which `wslpath -w` there
+    /// turns into one this desktop can open. Why not built here: the
+    /// default distribution's name is only known inside it.
+    WslDefault(String),
+    /// No path reaches it from here; the application gets a copy.
+    Copy,
+}
+
+/// How `path`, a file of a server reached through `target`, reaches this
+/// desktop's applications. `off_host` is whether the file is on an ssh host
+/// or in a container the server reaches, rather than on the server's own.
+pub fn handoff(target: &crate::connection::Target, off_host: bool, path: &str) -> Handoff {
+    use crate::connection::Target;
+    if off_host {
+        return Handoff::Copy;
+    }
+    match target {
+        Target::Local { .. } => Handoff::Path(path.to_owned()),
+        Target::Wsl {
+            distribution: Some(name),
+        } => Handoff::Path(wsl_unc(name, path)),
+        Target::Wsl { distribution: None } => Handoff::WslDefault(path.to_owned()),
+        Target::Ssh { .. } => Handoff::Copy,
+    }
+}
+
+/// A WSL path as Windows reaches it: `\\wsl.localhost\<name>\home\…`.
+pub fn wsl_unc(distribution: &str, path: &str) -> String {
+    format!(
+        r"\\wsl.localhost\{distribution}\{}",
+        path.trim_start_matches('/').replace('/', "\\")
+    )
 }
 
 #[cfg(test)]
@@ -340,15 +389,15 @@ mod tests {
             [
                 "Editor",
                 "Preview",
+                "The system's app",
                 "EXCEL",
                 "code",
-                "less in the terminal",
-                "The system's app"
+                "less in the terminal"
             ]
         );
         let plain = choices(&[], "/r/a.rs", true);
         assert_eq!(plain[1], ("Browser preview".to_owned(), Opener::Browser));
-        assert_eq!(plain.len(), 2);
+        assert_eq!(plain.len(), 3);
     }
 
     #[test]
@@ -371,5 +420,46 @@ mod tests {
             assert!(problems.is_empty(), "{problems:?}");
             assert_eq!(choose(&read, "/r/a.csv", None), opener);
         }
+    }
+
+    #[test]
+    fn fills_in_file_and_line() {
+        let argv = vec!["code".into(), "--goto".into(), "{file}:{line}".into()];
+        assert_eq!(
+            expand(&argv, "/r/a.rs", Some(12)),
+            ["code", "--goto", "/r/a.rs:12"]
+        );
+        assert_eq!(
+            expand(&argv, "/r/a.rs", None),
+            ["code", "--goto", "/r/a.rs:1"]
+        );
+    }
+
+    #[test]
+    fn hands_a_path_over_where_one_reaches_the_desktop() {
+        use crate::connection::Target;
+        let local = Target::Local {
+            program: "herdr".into(),
+        };
+        assert_eq!(
+            handoff(&local, false, "/r/a.csv"),
+            Handoff::Path("/r/a.csv".into())
+        );
+        assert_eq!(handoff(&local, true, "/r/a.csv"), Handoff::Copy);
+        let named = Target::Wsl {
+            distribution: Some("Ubuntu".into()),
+        };
+        assert_eq!(
+            handoff(&named, false, "/home/u/a.csv"),
+            Handoff::Path(r"\\wsl.localhost\Ubuntu\home\u\a.csv".into())
+        );
+        assert_eq!(
+            handoff(&Target::Wsl { distribution: None }, false, "/home/u/a.csv"),
+            Handoff::WslDefault("/home/u/a.csv".into())
+        );
+        let ssh = Target::Ssh {
+            destination: "box".into(),
+        };
+        assert_eq!(handoff(&ssh, false, "/r/a.csv"), Handoff::Copy);
     }
 }

@@ -425,6 +425,7 @@ impl HerdrApp {
                     body,
                     machine: index,
                     pane_id,
+                    editor_path: None,
                     at: std::time::Instant::now(),
                 });
                 if self.settings.attention && !window.is_window_active() {

@@ -30,6 +30,7 @@ use crate::requests;
 use crate::terminal::{TerminalEvent, TerminalPane};
 
 mod files;
+mod launch;
 mod layout;
 mod links;
 mod overlay;
@@ -627,6 +628,7 @@ impl HerdrApp {
                 body: Some(open_rules.1.join("\n")),
                 machine: app.active,
                 pane_id: None,
+                editor_path: None,
                 at: std::time::Instant::now(),
             });
         }
@@ -1052,7 +1054,7 @@ impl HerdrApp {
                                 }
                             }
                         } else if key == "enter" {
-                            self.open_by_rules(row.path, window, cx);
+                            self.open_by_rules(row.path, None, window, cx);
                             if let Some(editor) = self
                                 .editors
                                 .get(&self.model.files.selected.clone().unwrap_or_default())

@@ -1167,6 +1167,9 @@ pub struct Toast {
     /// The machine it came from and the pane it is about, for a click.
     pub machine: usize,
     pub pane_id: Option<String>,
+    /// A file a click opens in the built-in editor, for a notice that
+    /// another way of opening it failed.
+    pub editor_path: Option<String>,
     pub at: std::time::Instant,
 }
 
@@ -2656,6 +2659,7 @@ mod tests {
             body: None,
             machine: 0,
             pane_id: None,
+            editor_path: None,
             at,
         };
         let mut toasts = Toasts::default();

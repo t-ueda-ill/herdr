@@ -184,12 +184,13 @@ impl HerdrApp {
     pub(super) fn open_by_rules(
         &mut self,
         path: String,
+        line: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let relative = self.relative_path(&path);
         let opener = crate::open_with::choose(&self.open_rules, &path, relative.as_deref());
-        self.open_as(path, opener, window, cx);
+        self.open_as(path, opener, line, window, cx);
     }
 
     /// The path under the files tree's root, when `path` is under it.
@@ -218,11 +219,12 @@ impl HerdrApp {
         }
     }
 
-    /// Opens `path` with `opener`.
+    /// Opens `path` with `opener`; `line` is where a search found it.
     pub(super) fn open_as(
         &mut self,
         path: String,
         opener: crate::open_with::Opener,
+        line: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -251,9 +253,10 @@ impl HerdrApp {
                     self.open_file(path, cx);
                 }
             }
-            Opener::Terminal(_) | Opener::App(_) => {
+            Opener::App(app) => self.open_in_app(path, app, line, window, cx),
+            Opener::Terminal(_) => {
                 self.model.status = format!(
-                    "opening {} outside herdr comes in a later update",
+                    "opening {} in a terminal command comes in a later update",
                     self.shown_path(&path)
                 );
                 cx.notify();
@@ -848,7 +851,7 @@ impl HerdrApp {
                             }
                             cx.notify();
                         } else {
-                            this.open_by_rules(path.clone(), window, cx);
+                            this.open_by_rules(path.clone(), None, window, cx);
                         }
                     }))
             }));
