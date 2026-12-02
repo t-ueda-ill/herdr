@@ -811,6 +811,7 @@ impl HerdrApp {
                 .into_any_element();
         };
         let markdown = language_for(path) == "markdown";
+        let html = crate::model::is_html(path);
         let image = crate::model::is_image(path);
         let header = div()
             .flex()
@@ -913,6 +914,19 @@ impl HerdrApp {
                         })),
                 )
             })
+            .when(html && self.supports("preview.start"), |this| {
+                let path = path.to_owned();
+                this.child(
+                    div()
+                        .id("open-browser-preview")
+                        .cursor_pointer()
+                        .text_color(rgb(color::accent()))
+                        .child("preview")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_in_browser(path.clone(), window, cx);
+                        })),
+                )
+            })
             .when(!image, |this| {
                 this.child(if document.dirty() {
                     "unsaved · Ctrl+S"
@@ -938,6 +952,44 @@ impl HerdrApp {
             .child(header)
             .child(body)
             .into_any_element()
+    }
+
+    /// Serves the files tree's root to a browser and opens `path` there,
+    /// saving unsaved edits first so the page shows them; the preview's file
+    /// watch reloads the page once the save lands. Starting the same root
+    /// again reuses the running preview.
+    pub(super) fn open_in_browser(
+        &mut self,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) =
+            crate::model::browser_preview_root(self.model.files.root.as_deref(), &path)
+        else {
+            return;
+        };
+        let workspace = self
+            .model
+            .document(&path)
+            .and_then(|document| document.workspace_id.clone())
+            .or_else(|| self.model.files.workspace_id.clone());
+        let pane = workspace.as_deref().and_then(|workspace| {
+            self.model
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| requests::off_host_pane(snapshot, workspace))
+        });
+        if self.model.document(&path).is_some_and(|d| d.dirty())
+            && matches!(self.model.main_tab(), MainTab::Document(ref shown) if *shown == path)
+        {
+            self.save(&SaveFile, window, cx);
+        }
+        if let Some(method) = requests::preview_start(&root, Some(&path), pane.as_deref()) {
+            self.request(method, Pending::PreviewStarted);
+            self.model.status = format!("serving {}…", self.shown_path(&path));
+        }
+        cx.notify();
     }
 
     /// Reads an image's bytes: with `file.read_bytes` on the server's host,
