@@ -402,6 +402,8 @@ pub struct HerdrApp {
     model: Model,
     terminal: Entity<TerminalPane>,
     editors: HashMap<String, Entity<EditorState>>,
+    /// Text previews built for the open preview tabs, by path.
+    preview_texts: HashMap<String, crate::model::PreviewText>,
     images: HashMap<String, Arc<gpui::Image>>,
     search_input: Entity<InputState>,
     replace_input: Entity<InputState>,
@@ -621,6 +623,7 @@ impl HerdrApp {
             model: Model::default(),
             terminal,
             editors: HashMap::new(),
+            preview_texts: HashMap::new(),
             images: HashMap::new(),
             search_input,
             replace_input,

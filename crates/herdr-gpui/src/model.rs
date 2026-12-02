@@ -650,6 +650,43 @@ pub fn preview_lines(text: &str) -> (Vec<std::ops::Range<usize>>, bool) {
     (lines, cut)
 }
 
+/// A text preview's shown part and its lines, built once per change of the
+/// text it came from rather than on every frame.
+#[derive(Clone, Debug)]
+pub struct PreviewText {
+    /// The whole text it was built from, to tell when it is stale.
+    source: String,
+    pub shown: gpui::SharedString,
+    pub lines: std::sync::Arc<[std::ops::Range<usize>]>,
+    /// The line with the most characters, which sets a row's width.
+    pub widest: usize,
+    pub truncated: bool,
+}
+
+impl PreviewText {
+    pub fn new(text: &str) -> Self {
+        let (lines, truncated) = preview_lines(text);
+        let widest = lines
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, line)| text[(*line).clone()].chars().count())
+            .map_or(0, |(index, _)| index);
+        let (shown, _) = preview_text(text);
+        Self {
+            source: text.to_owned(),
+            shown: shown.to_owned().into(),
+            lines: lines.into(),
+            widest,
+            truncated,
+        }
+    }
+
+    /// Whether this was built from `text`.
+    pub fn is_of(&self, text: &str) -> bool {
+        self.source == text
+    }
+}
+
 /// The folder a browser preview of `path` serves: the files tree's root when
 /// the file is under it, so relative stylesheets, images and links resolve,
 /// otherwise the file's own folder.
@@ -1579,12 +1616,22 @@ impl Model {
     }
 
     /// The first read of `path` was refused, a binary file for one: shows
-    /// `previous` again instead of a tab that would wait forever. A document
-    /// already open keeps its tab. A previous tab closed meanwhile, or a
+    /// `previous` again instead of a tab that would wait forever, and closes
+    /// a preview of it opened with the read. A document already open keeps
+    /// its tab. A previous tab closed meanwhile, or a
     /// document that never loaded, gives way to the terminals: `close_*`
     /// cannot close a tab no list holds.
     pub fn fail_open(&mut self, path: &str, previous: Option<MainTab>) {
-        if self.document(path).is_some() || self.main != Some(MainTab::Document(path.to_owned())) {
+        if self.document(path).is_some() {
+            return;
+        }
+        let showing = matches!(
+            &self.main,
+            Some(MainTab::Document(open) | MainTab::Preview(open)) if open == path
+        );
+        // A preview asked for with the read has no text to draw.
+        self.previews.retain(|open| open != path);
+        if !showing {
             return;
         }
         self.main = previous.filter(|tab| match tab {
@@ -2272,6 +2319,32 @@ mod tests {
         model.fail_open("/repo/b.bin", before_b);
 
         assert_eq!(model.main_tab(), MainTab::Terminals);
+    }
+
+    #[test]
+    fn a_preview_asked_for_before_a_refused_first_read_closes() {
+        let mut model = Model {
+            main: Some(MainTab::Terminals),
+            ..Model::default()
+        };
+        let previous = model.main.clone();
+        assert!(model.open_document("/repo/big.patch"));
+        model.open_preview("/repo/big.patch");
+        model.fail_open("/repo/big.patch", previous);
+        assert_eq!(model.main_tab(), MainTab::Terminals);
+        assert!(model.previews.is_empty());
+    }
+
+    #[test]
+    fn a_refused_first_read_closes_its_preview_even_when_not_shown() {
+        let mut model = Model::default();
+        let previous = model.main.clone();
+        model.open_document("/repo/big.patch");
+        model.open_preview("/repo/big.patch");
+        model.open_preview("/repo/a.png");
+        model.fail_open("/repo/big.patch", previous);
+        assert_eq!(model.previews, ["/repo/a.png"]);
+        assert_eq!(model.main, Some(MainTab::Preview("/repo/a.png".into())));
     }
 
     #[test]
@@ -3240,6 +3313,22 @@ mod tests {
         assert!(shown.ends_with('\n'));
         let long = format!("{}\nrest", "y".repeat(PREVIEW_MAX_BYTES));
         assert_eq!(preview_text(&long), ("", true));
+    }
+
+    #[test]
+    fn a_preview_text_is_kept_until_its_source_changes() {
+        let many = "x\n".repeat(PREVIEW_MAX_LINES + 1);
+        let preview = PreviewText::new(&many);
+        assert!(preview.truncated);
+        assert_eq!(preview.lines.len(), PREVIEW_MAX_LINES);
+        assert_eq!(preview.shown.len(), PREVIEW_MAX_LINES * 2);
+        assert!(preview.is_of(&many));
+        assert!(!preview.is_of("x\n"));
+        let small = PreviewText::new("a\nlongest\nb");
+        assert!(!small.truncated);
+        assert_eq!(small.widest, 1);
+        assert_eq!(small.shown.as_ref(), "a\nlongest\nb");
+        assert_eq!(&small.shown[small.lines[2].clone()], "b");
     }
 
     #[test]

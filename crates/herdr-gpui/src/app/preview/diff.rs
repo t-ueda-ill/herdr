@@ -1,13 +1,14 @@
 //! Unified diffs and patches, coloured like the changes view.
 use super::*;
 use crate::model::DiffLine;
-use gpui::uniform_list;
+use gpui::{uniform_list, ListHorizontalSizingBehavior};
 
 /// A `.diff` or `.patch` file's text, within the preview limits. Only the
-/// rows in view are built, so a long patch costs what a screenful does.
-pub(super) fn render(path: &str, text: SharedString, font: Font) -> AnyElement {
-    let (lines, truncated) = crate::model::preview_lines(&text);
-    let count = lines.len();
+/// rows in view are built, so a long patch costs what a screenful does, and
+/// rows as wide as the widest line scroll sideways rather than being cut.
+pub(super) fn render(path: &str, text: &PreviewText, font: Font) -> AnyElement {
+    let shown = text.shown.clone();
+    let lines = text.lines.clone();
     div()
         .flex_1()
         .flex()
@@ -19,17 +20,19 @@ pub(super) fn render(path: &str, text: SharedString, font: Font) -> AnyElement {
         .child(
             uniform_list(
                 SharedString::from(format!("diff-preview-{path}")),
-                count,
+                lines.len(),
                 move |range, _, _| {
                     lines[range]
                         .iter()
-                        .map(|line| row(&text[line.clone()]))
+                        .map(|line| row(&shown[line.clone()]))
                         .collect()
                 },
             )
+            .with_width_from_item(Some(text.widest))
+            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
             .flex_1(),
         )
-        .when(truncated, |this| this.child(truncated_note()))
+        .when(text.truncated, |this| this.child(truncated_note()))
         .into_any_element()
 }
 

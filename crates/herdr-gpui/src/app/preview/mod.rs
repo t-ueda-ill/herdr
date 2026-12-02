@@ -1,7 +1,7 @@
 //! The editor's preview tab: a header, then the body drawn by the module for
 //! the file's [`PreviewKind`].
 use super::*;
-use crate::model::PreviewKind;
+use crate::model::{PreviewKind, PreviewText};
 use gpui::{Div, Font};
 
 pub(super) mod diff;
@@ -11,7 +11,7 @@ mod markdown;
 impl HerdrApp {
     /// A preview tab. Text kinds draw the text the document holds now, so
     /// edits show before they are saved; images draw their bytes.
-    pub(super) fn render_preview(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_preview(&mut self, path: &str, cx: &mut Context<Self>) -> AnyElement {
         let kind = crate::model::preview_kind(path);
         let edit_path = path.to_owned();
         let header = div()
@@ -44,15 +44,14 @@ impl HerdrApp {
             });
         let body = match kind {
             Some(PreviewKind::Image) => self.render_image_preview(path),
-            Some(PreviewKind::Diff) => diff::render(
-                path,
-                self.preview_source(path, cx),
-                self.terminal.read(cx).font(),
-            ),
+            Some(PreviewKind::Diff) => {
+                let font = self.terminal.read(cx).font();
+                diff::render(path, self.preview_text(path), font)
+            }
             // Why not an error: no tab opens for HTML or unknown kinds, and
             // drawing the source keeps the match total without a dead branch.
             Some(PreviewKind::Markdown | PreviewKind::Html) | None => {
-                markdown::render(path, self.preview_source(path, cx))
+                markdown::render(path, self.preview_text(path))
             }
         };
         div()
@@ -65,19 +64,27 @@ impl HerdrApp {
             .into_any_element()
     }
 
-    /// The text a text preview draws: the editor's, with unsaved edits, or
-    /// the document's when no editor is open. The editor's is shared, not
-    /// copied, since this runs on every frame.
-    fn preview_source(&self, path: &str, cx: &App) -> SharedString {
-        self.editors
+    /// The text preview of `path`, from the document's text, which follows
+    /// the editor's unsaved edits. Built again only when that text changed;
+    /// previews whose tab has closed are dropped.
+    fn preview_text(&mut self, path: &str) -> &PreviewText {
+        let previews = &self.model.previews;
+        self.preview_texts.retain(|open, _| previews.contains(open));
+        let text = self
+            .model
+            .document(path)
+            .map_or("", |document| document.text.as_str());
+        // Why compared, not versioned: several places write a document's
+        // text, and a comparison cannot miss one of them.
+        let stale = self
+            .preview_texts
             .get(path)
-            .map(|editor| editor.read(cx).value())
-            .or_else(|| {
-                self.model
-                    .document(path)
-                    .map(|document| SharedString::from(document.text.clone()))
-            })
-            .unwrap_or_default()
+            .is_none_or(|preview| !preview.is_of(text));
+        if stale {
+            self.preview_texts
+                .insert(path.to_owned(), PreviewText::new(text));
+        }
+        &self.preview_texts[path]
     }
 }
 
