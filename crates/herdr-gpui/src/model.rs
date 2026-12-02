@@ -542,15 +542,63 @@ pub fn diff_line(line: &str) -> DiffLine {
     }
 }
 
+/// How the editor's preview tab draws a file. Text kinds render the text the
+/// editor holds, unsaved edits included; the others are read as bytes and
+/// open straight into the preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewKind {
+    Image,
+    Markdown,
+    /// A unified diff or patch, coloured like the changes view.
+    Diff,
+}
+
+impl PreviewKind {
+    /// Whether the file opens straight into the preview rather than in the
+    /// editor, because it is not text.
+    pub fn opens_directly(self) -> bool {
+        matches!(self, Self::Image)
+    }
+}
+
+/// The preview a file gets, from its name, or `None` for files only the
+/// editor shows.
+pub fn preview_kind(path: &str) -> Option<PreviewKind> {
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase();
+    let (_, extension) = name.rsplit_once('.')?;
+    match extension {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg" => Some(PreviewKind::Image),
+        "md" | "markdown" => Some(PreviewKind::Markdown),
+        "diff" | "patch" => Some(PreviewKind::Diff),
+        _ => None,
+    }
+}
+
 /// Whether a file is shown as an image rather than as text.
 pub fn is_image(path: &str) -> bool {
-    matches!(
-        path.rsplit('.')
-            .next()
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg")
-    )
+    preview_kind(path) == Some(PreviewKind::Image)
+}
+
+/// Most lines a text preview draws; the rest is left out and said so.
+pub const PREVIEW_MAX_LINES: usize = 50_000;
+/// Most bytes a text preview draws.
+pub const PREVIEW_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+/// The part of `text` a preview draws, cut at a line end within the line and
+/// byte limits, and whether anything was left out.
+pub fn preview_text(text: &str) -> (&str, bool) {
+    let mut end = 0;
+    for (count, line) in text.split_inclusive('\n').enumerate() {
+        if count == PREVIEW_MAX_LINES || end + line.len() > PREVIEW_MAX_BYTES {
+            return (&text[..end], true);
+        }
+        end += line.len();
+    }
+    (text, false)
 }
 
 /// Content search across the files of the current space.
@@ -2941,6 +2989,7 @@ mod tests {
         assert!(is_image("/r/logo.PNG"));
         assert!(is_image("/r/a.svg"));
         assert!(!is_image("/r/main.rs"));
+        assert!(!is_image("/r/png"));
     }
 
     #[test]
@@ -2967,5 +3016,37 @@ mod tests {
         assert_eq!(model.main_tab(), MainTab::Document("/b".into()));
         model.close_document("/a");
         assert_eq!(model.main_tab(), MainTab::Document("/b".into()));
+    }
+
+    #[test]
+    fn preview_kind_comes_from_the_file_name() {
+        assert_eq!(preview_kind("/r/a.PNG"), Some(PreviewKind::Image));
+        assert_eq!(preview_kind("/r/README.md"), Some(PreviewKind::Markdown));
+        assert_eq!(
+            preview_kind("/r/notes.Markdown"),
+            Some(PreviewKind::Markdown)
+        );
+        assert_eq!(preview_kind("/r/fix.diff"), Some(PreviewKind::Diff));
+        assert_eq!(preview_kind("/r/0001-fix.PATCH"), Some(PreviewKind::Diff));
+        assert_eq!(preview_kind(r"C:\r\fix.patch"), Some(PreviewKind::Diff));
+        assert_eq!(preview_kind("/r/main.rs"), None);
+        assert_eq!(preview_kind("/r/Makefile"), None);
+        assert_eq!(preview_kind("/r.md/Makefile"), None);
+        assert_eq!(preview_kind("/r/diff"), None);
+        assert!(PreviewKind::Image.opens_directly());
+        assert!(!PreviewKind::Markdown.opens_directly());
+        assert!(!PreviewKind::Diff.opens_directly());
+    }
+
+    #[test]
+    fn preview_text_stops_at_a_line_end_within_the_limits() {
+        assert_eq!(preview_text("a\nb"), ("a\nb", false));
+        let many = "x\n".repeat(PREVIEW_MAX_LINES + 3);
+        let (shown, cut) = preview_text(&many);
+        assert!(cut);
+        assert_eq!(shown.lines().count(), PREVIEW_MAX_LINES);
+        assert!(shown.ends_with('\n'));
+        let long = format!("{}\nrest", "y".repeat(PREVIEW_MAX_BYTES));
+        assert_eq!(preview_text(&long), ("", true));
     }
 }

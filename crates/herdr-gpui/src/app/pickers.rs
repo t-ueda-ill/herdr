@@ -440,7 +440,7 @@ impl HerdrApp {
                 "Open in the terminal's editor".into(),
                 PaletteCommand::FileEditor(path.to_owned()),
             ));
-            if crate::model::is_image(path) || path.ends_with(".md") {
+            if crate::model::preview_kind(path).is_some() {
                 items.push((
                     "Preview".into(),
                     PaletteCommand::FilePreview(path.to_owned()),

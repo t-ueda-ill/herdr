@@ -36,6 +36,7 @@ mod overlay;
 mod palette;
 mod panes;
 mod pickers;
+mod preview;
 mod render;
 mod replace;
 mod server_update;

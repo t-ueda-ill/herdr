@@ -180,7 +180,7 @@ impl HerdrApp {
     pub(super) fn open_file(&mut self, path: String, cx: &mut Context<Self>) {
         self.model.files.selected = Some(path.clone());
         self.refresh_details();
-        if crate::model::is_image(&path) {
+        if crate::model::preview_kind(&path).is_some_and(|kind| kind.opens_directly()) {
             self.model.open_preview(&path);
             if !self.images.contains_key(&path) {
                 self.load_image(path);
@@ -810,7 +810,8 @@ impl HerdrApp {
                 .child("loading…")
                 .into_any_element();
         };
-        let markdown = language_for(path) == "markdown";
+        let text_preview =
+            crate::model::preview_kind(path).is_some_and(|kind| !kind.opens_directly());
         let image = crate::model::is_image(path);
         let header = div()
             .flex()
@@ -899,7 +900,7 @@ impl HerdrApp {
                     )
                 },
             )
-            .when(markdown, |this| {
+            .when(text_preview, |this| {
                 let path = path.to_owned();
                 this.child(
                     div()
@@ -1126,94 +1127,6 @@ impl HerdrApp {
         self.image_errors.insert(path, error);
     }
 
-    /// A preview tab: the image, or the Markdown rendered from the text the
-    /// document holds now, so edits show before they are saved.
-    pub(super) fn render_preview(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
-        let name = path.rsplit('/').next().unwrap_or(path).to_owned();
-        let edit_path = path.to_owned();
-        let header = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .py_1()
-            .text_xs()
-            .text_color(rgb(color::muted()))
-            .border_b_1()
-            .border_color(rgb(color::border()))
-            .child(
-                div()
-                    .text_color(rgb(color::text()))
-                    .child(self.shown_path(path)),
-            )
-            .when(!crate::model::is_image(path), |this| {
-                this.child(
-                    div()
-                        .id("preview-edit")
-                        .cursor_pointer()
-                        .text_color(rgb(color::accent()))
-                        .child("edit")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_file(edit_path.clone(), cx);
-                        })),
-                )
-            });
-        let body: AnyElement = if crate::model::is_image(path) {
-            match (self.images.get(path), self.image_errors.get(path)) {
-                (Some(image), _) => div()
-                    .id("image-view")
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .p_4()
-                    .overflow_hidden()
-                    .child(gpui::img(image.clone()).max_w_full().max_h_full())
-                    .into_any_element(),
-                (None, Some(error)) => div()
-                    .p_4()
-                    .text_color(rgb(color::blocked()))
-                    .child(format!("{name} cannot be shown: {error}"))
-                    .into_any_element(),
-                (None, None) => div()
-                    .p_4()
-                    .text_color(rgb(color::muted()))
-                    .child("loading image…")
-                    .into_any_element(),
-            }
-        } else {
-            let text = self
-                .editors
-                .get(path)
-                .map(|editor| editor.read(cx).value().to_string())
-                .or_else(|| {
-                    self.model
-                        .document(path)
-                        .map(|document| document.text.clone())
-                })
-                .unwrap_or_default();
-            div()
-                .id("markdown-preview")
-                .flex_1()
-                .p_4()
-                .overflow_y_scroll()
-                .child(gpui_component::text::TextView::markdown(
-                    SharedString::from(format!("preview-{path}")),
-                    text,
-                ))
-                .into_any_element()
-        };
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(rgb(color::panel()))
-            .child(header)
-            .child(body)
-            .into_any_element()
-    }
-
     /// `path` as the reader thinks of it: relative to the space's root.
     pub(super) fn shown_path(&self, path: &str) -> String {
         self.model
@@ -1282,24 +1195,7 @@ impl HerdrApp {
                 .overflow_y_scroll()
                 .font(self.terminal.read(cx).font())
                 .text_sm()
-                .children(view.text.lines().map(|line| {
-                    let (fg, bg) = match crate::model::diff_line(line) {
-                        crate::model::DiffLine::Added => (color::done(), Some(0x16261c)),
-                        crate::model::DiffLine::Removed => (color::blocked(), Some(0x2a1a1a)),
-                        crate::model::DiffLine::Hunk => (color::accent(), None),
-                        crate::model::DiffLine::Header => (color::muted(), None),
-                        crate::model::DiffLine::Context => (color::text(), None),
-                    };
-                    div()
-                        .whitespace_nowrap()
-                        .text_color(rgb(fg))
-                        .when_some(bg, |this, bg| this.bg(rgb(bg)))
-                        .child(if line.is_empty() {
-                            " ".to_owned()
-                        } else {
-                            line.to_owned()
-                        })
-                }))
+                .children(super::preview::diff::lines(&view.text))
                 .when(view.truncated, |this| {
                     this.child(
                         div()
