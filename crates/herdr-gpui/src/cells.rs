@@ -105,6 +105,21 @@ fn style_of(cell: &CellData, palette: &Palette) -> (Rgb, Option<Rgb>, u16) {
     (foreground, background, cell.modifier)
 }
 
+/// Whether `cell`, after the wide character `wide`, is its second half.
+fn is_other_half(wide: &CellData, cell: &CellData) -> bool {
+    match cell.symbol.as_str() {
+        "" => true,
+        // Why an emoji with its presentation selector is held to its own
+        // style: the terminal may give it one cell, as it does `⚠️`, and the
+        // blank after it is then a cell of its own that may be coloured.
+        " " if wide.symbol.contains('\u{fe0f}') => {
+            cell.bg == wide.bg && cell.modifier == wide.modifier
+        }
+        " " => true,
+        _ => false,
+    }
+}
+
 fn blend(a: Rgb, b: Rgb) -> Rgb {
     let mix = |shift: u32| (((a >> shift) & 0xff) + ((b >> shift) & 0xff)) / 2;
     (mix(16) << 16) | (mix(8) << 8) | mix(0)
@@ -120,17 +135,20 @@ pub fn row_runs(frame: &FrameData, row: u16, palette: &Palette) -> Vec<Run> {
     };
     let mut runs: Vec<Run> = Vec::new();
     // Why a cell after a wide character is its other half even without the
-    // skip mark: a blank there would draw the character three cells wide.
-    let mut wide_before = false;
+    // skip mark, and even as a blank: a terminal always gives a wide
+    // character two cells, and a 0.9.517 server sends the second as " ".
+    // Taken as its own cell, it squeezes the character into one.
+    let mut before: Option<&CellData> = None;
     for (column, cell) in cells.iter().enumerate() {
-        if cell.skip || (wide_before && cell.symbol.is_empty()) {
-            wide_before = false;
+        let tail = before.is_some_and(|wide| is_other_half(wide, cell));
+        if cell.skip || tail {
+            before = None;
             if let Some(last) = runs.last_mut() {
                 last.width += 1;
             }
             continue;
         }
-        wide_before = unicode_width::UnicodeWidthStr::width(cell.symbol.as_str()) > 1;
+        before = (unicode_width::UnicodeWidthStr::width(cell.symbol.as_str()) > 1).then_some(cell);
         let (foreground, background, modifier) = style_of(cell, palette);
         let symbol = if cell.symbol.is_empty() {
             " "
@@ -262,6 +280,75 @@ mod tests {
             placed,
             vec![(0, 1, "a"), (1, 2, "日"), (3, 2, "本"), (5, 2, "xy")],
             "each wide character is drawn at its own cell, so a font's wider glyphs cannot push the rest along"
+        );
+    }
+
+    #[test]
+    fn a_blank_after_a_wide_character_is_its_other_half() {
+        // What a 0.9.517 server sends for the second half of a wide character.
+        let frame = FrameData {
+            cells: vec![
+                cell("認", 0, 0, 0),
+                cell(" ", 0, 0, 0),
+                cell("証", 0, 0x02_11_22_33, 0),
+                cell(" ", 0, 0, 0),
+                cell(" ", 0, 0, 0),
+                cell("x", 0, 0, 0),
+            ],
+            width: 6,
+            height: 1,
+            cursor: None,
+            hyperlinks: Vec::new(),
+            graphics: Vec::new(),
+        };
+        let runs = row_runs(&frame, 0, &Palette::default());
+        let placed = runs
+            .iter()
+            .map(|run| (run.column, run.width, run.text.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            placed,
+            vec![(0, 2, "認"), (2, 2, "証"), (4, 2, " x")],
+            "a wide character keeps both its cells, so it is drawn full size"
+        );
+        assert_eq!(
+            runs[1].background,
+            Some(0x112233),
+            "its own background covers both"
+        );
+    }
+
+    #[test]
+    fn a_blank_styled_unlike_the_character_before_it_keeps_its_own_cell() {
+        // A narrow emoji the font draws two wide, then a highlighted space:
+        // the space is a cell of its own, not the emoji's other half.
+        let themed = 0x02_10_10_10;
+        let frame = FrameData {
+            cells: vec![
+                cell("⚠️", 0, themed, 0),
+                cell(" ", 0, 0x02_aa_00_00, 0),
+                cell("漢", 0, themed, 0),
+                // A server with a theme's background sends the half in it.
+                cell(" ", 0, themed, 0),
+            ],
+            width: 4,
+            height: 1,
+            cursor: None,
+            hyperlinks: Vec::new(),
+            graphics: Vec::new(),
+        };
+        let runs = row_runs(&frame, 0, &Palette::default());
+        let placed = runs
+            .iter()
+            .map(|run| (run.column, run.width, run.text.as_str(), run.background))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            placed,
+            vec![
+                (0, 1, "⚠️", Some(0x101010)),
+                (1, 1, " ", Some(0xaa0000)),
+                (2, 2, "漢", Some(0x101010)),
+            ]
         );
     }
 
