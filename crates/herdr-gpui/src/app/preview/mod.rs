@@ -44,10 +44,11 @@ impl HerdrApp {
             });
         let body = match kind {
             Some(PreviewKind::Image) => self.render_image_preview(path),
-            Some(PreviewKind::Diff) => {
-                let text = self.preview_source(path, cx);
-                diff::render(path, &text, self.terminal.read(cx).font())
-            }
+            Some(PreviewKind::Diff) => diff::render(
+                path,
+                self.preview_source(path, cx),
+                self.terminal.read(cx).font(),
+            ),
             // Why not an error: no tab opens for HTML or unknown kinds, and
             // drawing the source keeps the match total without a dead branch.
             Some(PreviewKind::Markdown | PreviewKind::Html) | None => {
@@ -65,15 +66,16 @@ impl HerdrApp {
     }
 
     /// The text a text preview draws: the editor's, with unsaved edits, or
-    /// the document's when no editor is open.
-    fn preview_source(&self, path: &str, cx: &App) -> String {
+    /// the document's when no editor is open. The editor's is shared, not
+    /// copied, since this runs on every frame.
+    fn preview_source(&self, path: &str, cx: &App) -> SharedString {
         self.editors
             .get(path)
-            .map(|editor| editor.read(cx).value().to_string())
+            .map(|editor| editor.read(cx).value())
             .or_else(|| {
                 self.model
                     .document(path)
-                    .map(|document| document.text.clone())
+                    .map(|document| SharedString::from(document.text.clone()))
             })
             .unwrap_or_default()
     }

@@ -1,7 +1,14 @@
 //! Markdown, rendered from the document's text.
 use super::*;
 
-pub(super) fn render(path: &str, text: String) -> AnyElement {
+/// `text` within the preview limits.
+pub(super) fn render(path: &str, text: SharedString) -> AnyElement {
+    let (shown, truncated) = crate::model::preview_text(&text);
+    let shown = if truncated {
+        SharedString::from(shown.to_owned())
+    } else {
+        text
+    };
     div()
         .id("markdown-preview")
         .flex_1()
@@ -9,7 +16,8 @@ pub(super) fn render(path: &str, text: String) -> AnyElement {
         .overflow_y_scroll()
         .child(gpui_component::text::TextView::markdown(
             SharedString::from(format!("preview-{path}")),
-            text,
+            shown,
         ))
+        .when(truncated, |this| this.child(truncated_note()))
         .into_any_element()
 }

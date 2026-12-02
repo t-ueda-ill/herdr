@@ -599,8 +599,12 @@ pub fn is_image(path: &str) -> bool {
 
 /// Most lines a text preview draws; the rest is left out and said so.
 pub const PREVIEW_MAX_LINES: usize = 50_000;
-/// Most bytes a text preview draws.
-pub const PREVIEW_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// Most bytes a text preview draws: the size the changes view's diffs are
+/// cut at.
+pub const PREVIEW_MAX_BYTES: usize = 1024 * 1024;
+// Why below 8 MiB: the server refuses to read text past that, so a limit
+// there would never cut anything.
+const _: () = assert!(PREVIEW_MAX_BYTES < 8 * 1024 * 1024);
 
 /// The part of `text` a preview draws, cut at a line end within the line and
 /// byte limits, and whether anything was left out.
@@ -613,6 +617,25 @@ pub fn preview_text(text: &str) -> (&str, bool) {
         end += line.len();
     }
     (text, false)
+}
+
+/// The byte ranges of the lines a preview draws, without their line ends,
+/// and whether anything was left out.
+pub fn preview_lines(text: &str) -> (Vec<std::ops::Range<usize>>, bool) {
+    let (shown, cut) = preview_text(text);
+    let mut start = 0;
+    let lines = shown
+        .split_inclusive('\n')
+        .map(|line| {
+            let body = line
+                .strip_suffix('\n')
+                .map_or(line, |line| line.strip_suffix('\r').unwrap_or(line));
+            let range = start..start + body.len();
+            start += line.len();
+            range
+        })
+        .collect();
+    (lines, cut)
 }
 
 /// The folder a browser preview of `path` serves: the files tree's root when
@@ -3176,5 +3199,24 @@ mod tests {
         assert!(shown.ends_with('\n'));
         let long = format!("{}\nrest", "y".repeat(PREVIEW_MAX_BYTES));
         assert_eq!(preview_text(&long), ("", true));
+    }
+
+    #[test]
+    fn preview_lines_are_the_ranges_of_the_shown_lines_without_their_ends() {
+        let text = "a\r\n\nbc";
+        let (lines, cut) = preview_lines(text);
+        assert!(!cut);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| &text[line.clone()])
+                .collect::<Vec<_>>(),
+            ["a", "", "bc"]
+        );
+        assert_eq!(preview_lines(""), (Vec::new(), false));
+        let many = "x\n".repeat(PREVIEW_MAX_LINES + 1);
+        let (lines, cut) = preview_lines(&many);
+        assert!(cut);
+        assert_eq!(lines.len(), PREVIEW_MAX_LINES);
     }
 }
