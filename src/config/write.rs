@@ -66,6 +66,16 @@ pub(crate) fn update_file_at(
     description: &str,
     update: impl FnOnce(&str) -> String,
 ) -> Result<(), String> {
+    try_update_file_at(path, description, |content| Ok(update(content)))
+}
+
+/// Reads `path` once and writes what `update` makes of that same content,
+/// or nothing when `update` refuses it.
+fn try_update_file_at(
+    path: &std::path::Path,
+    description: &str,
+    update: impl FnOnce(&str) -> Result<String, String>,
+) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("failed to create config directory: {error}"))?;
@@ -79,16 +89,20 @@ pub(crate) fn update_file_at(
             ));
         }
     };
-    std::fs::write(path, update(&content))
-        .map_err(|error| format!("failed to save {description}: {error}"))
+    let updated = update(&content)?;
+    std::fs::write(path, updated).map_err(|error| format!("failed to save {description}: {error}"))
 }
 
 pub(crate) fn write_edit(edit: ConfigEdit<'_>) -> Result<(), String> {
-    let path = super::config_path();
-    if let Ok(Some(content)) = super::io::read_optional_config(&path) {
-        checked_edit(edit, &content)?;
-    }
-    update_file_at(&path, edit.description(), |content| edit.apply(content))
+    write_edit_at(&super::config_path(), edit)
+}
+
+/// Why the check sits inside the one read: checking a separate read would
+/// let a file replaced in between be written unchecked.
+fn write_edit_at(path: &std::path::Path, edit: ConfigEdit<'_>) -> Result<(), String> {
+    try_update_file_at(path, edit.description(), |content| {
+        checked_edit(edit, content)
+    })
 }
 
 /// `edit` applied to `content`, refused when it would turn valid TOML into
@@ -129,6 +143,32 @@ mod tests {
             config.ui.sidebar.agents.layout,
             crate::config::AgentsSidebarLayout::Nested
         );
+    }
+
+    #[test]
+    fn a_refused_edit_leaves_the_file_as_it_was() {
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-config-refused-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let content = "[ui.sidebar]\nagents = { row_gap = 0 }\n";
+        std::fs::write(&path, content).unwrap();
+
+        let refused = write_edit_at(
+            &path,
+            ConfigEdit::AgentsLayout(crate::config::AgentsSidebarLayout::Panel),
+        );
+        let written = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+
+        assert!(refused.is_err());
+        assert_eq!(written, content);
     }
 
     #[test]
