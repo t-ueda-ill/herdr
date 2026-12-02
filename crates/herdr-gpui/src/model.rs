@@ -555,6 +555,10 @@ pub enum PreviewKind {
     Csv,
     /// Tab-separated values, shown as a table.
     Tsv,
+    /// One JSON value, shown as a folding tree.
+    Json,
+    /// JSON Lines: one value per line, each a tree.
+    JsonLines,
 }
 
 impl PreviewKind {
@@ -589,6 +593,8 @@ pub fn preview_kind(path: &str) -> Option<PreviewKind> {
         "diff" | "patch" => Some(PreviewKind::Diff),
         "csv" => Some(PreviewKind::Csv),
         "tsv" => Some(PreviewKind::Tsv),
+        "json" => Some(PreviewKind::Json),
+        "jsonl" | "ndjson" => Some(PreviewKind::JsonLines),
         _ => None,
     }
 }
@@ -3054,6 +3060,9 @@ mod tests {
         assert_eq!(PreviewKind::Tsv.delimiter(), Some('\t'));
         assert_eq!(PreviewKind::Diff.delimiter(), None);
         assert!(!PreviewKind::Csv.opens_directly());
+        assert_eq!(preview_kind("/r/package.json"), Some(PreviewKind::Json));
+        assert_eq!(preview_kind("/r/log.JSONL"), Some(PreviewKind::JsonLines));
+        assert_eq!(preview_kind("/r/log.ndjson"), Some(PreviewKind::JsonLines));
         assert!(PreviewKind::Image.opens_directly());
         assert!(!PreviewKind::Markdown.opens_directly());
         assert!(!PreviewKind::Diff.opens_directly());

@@ -6,6 +6,7 @@ use gpui::Div;
 
 pub(super) mod diff;
 mod image;
+pub(super) mod json;
 mod markdown;
 pub(super) mod table;
 
@@ -50,6 +51,9 @@ impl HerdrApp {
                 diff::render(path, &text, self.terminal.read(cx).font())
             }
             Some(PreviewKind::Csv | PreviewKind::Tsv) => self.render_table_preview(path, cx),
+            Some(PreviewKind::Json | PreviewKind::JsonLines) => {
+                self.render_json_preview(path, self.terminal.read(cx).font(), cx)
+            }
             Some(PreviewKind::Markdown) | None => {
                 markdown::render(path, self.preview_source(path, cx))
             }
@@ -62,6 +66,27 @@ impl HerdrApp {
             .child(header)
             .child(body)
             .into_any_element()
+    }
+
+    /// Brings the state a preview keeps between frames (a table, a parsed
+    /// tree) up to the text the document holds now.
+    pub(in crate::app) fn sync_preview(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::model::preview_kind(path) {
+            Some(kind @ (PreviewKind::Csv | PreviewKind::Tsv)) => {
+                if let Some(delimiter) = kind.delimiter() {
+                    self.sync_table(path, delimiter, window, cx);
+                }
+            }
+            Some(kind @ (PreviewKind::Json | PreviewKind::JsonLines)) => {
+                self.sync_json(path, kind == PreviewKind::JsonLines, cx);
+            }
+            _ => {}
+        }
     }
 
     /// The text a text preview draws: the editor's, with unsaved edits, or
