@@ -865,6 +865,18 @@ pub enum PaletteCommand {
     Settings,
     Paste,
     FileOpen(String),
+    /// The menu of ways to open a file once, or, with `always`, to keep
+    /// for its kind.
+    FileOpenWith {
+        path: String,
+        always: bool,
+    },
+    /// Opens a file this way, and with `always` adds a rule for its kind.
+    FileOpenAs {
+        path: String,
+        opener: crate::open_with::Opener,
+        always: bool,
+    },
     FileEditor(String),
     FilePreview(String),
     FileRename(String),

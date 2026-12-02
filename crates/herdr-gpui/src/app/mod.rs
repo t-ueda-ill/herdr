@@ -464,6 +464,9 @@ pub struct HerdrApp {
     picker: Option<pickers::Picker>,
     /// The menu at the pointer, if one is open.
     menu: Option<pickers::Menu>,
+    /// Where the last menu opened, so a menu that leads to another opens
+    /// the next one in the same place.
+    menu_at: gpui::Point<Pixels>,
     /// The text field of cards that take a name.
     card_input: Entity<InputState>,
     picker_focus: FocusHandle,
@@ -675,6 +678,7 @@ impl HerdrApp {
             download: Default::default(),
             picker: None,
             menu: None,
+            menu_at: Default::default(),
             card_input: cx.new(|cx| InputState::new(window, cx).placeholder("new branch name")),
             picker_focus: cx.focus_handle(),
             clear_card_input: false,
