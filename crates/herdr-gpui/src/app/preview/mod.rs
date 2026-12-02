@@ -7,6 +7,7 @@ use gpui::Div;
 pub(super) mod diff;
 mod image;
 mod markdown;
+pub(super) mod table;
 
 impl HerdrApp {
     /// A preview tab. Text kinds draw the text the document holds now, so
@@ -48,6 +49,7 @@ impl HerdrApp {
                 let text = self.preview_source(path, cx);
                 diff::render(path, &text, self.terminal.read(cx).font())
             }
+            Some(PreviewKind::Csv | PreviewKind::Tsv) => self.render_table_preview(path, cx),
             Some(PreviewKind::Markdown) | None => {
                 markdown::render(path, self.preview_source(path, cx))
             }

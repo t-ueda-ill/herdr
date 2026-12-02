@@ -551,6 +551,10 @@ pub enum PreviewKind {
     Markdown,
     /// A unified diff or patch, coloured like the changes view.
     Diff,
+    /// Comma-separated values, shown as a table.
+    Csv,
+    /// Tab-separated values, shown as a table.
+    Tsv,
 }
 
 impl PreviewKind {
@@ -558,6 +562,15 @@ impl PreviewKind {
     /// editor, because it is not text.
     pub fn opens_directly(self) -> bool {
         matches!(self, Self::Image)
+    }
+
+    /// The field delimiter of a table kind.
+    pub fn delimiter(self) -> Option<char> {
+        match self {
+            Self::Csv => Some(','),
+            Self::Tsv => Some('\t'),
+            _ => None,
+        }
     }
 }
 
@@ -574,6 +587,8 @@ pub fn preview_kind(path: &str) -> Option<PreviewKind> {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg" => Some(PreviewKind::Image),
         "md" | "markdown" => Some(PreviewKind::Markdown),
         "diff" | "patch" => Some(PreviewKind::Diff),
+        "csv" => Some(PreviewKind::Csv),
+        "tsv" => Some(PreviewKind::Tsv),
         _ => None,
     }
 }
@@ -3033,6 +3048,12 @@ mod tests {
         assert_eq!(preview_kind("/r/Makefile"), None);
         assert_eq!(preview_kind("/r.md/Makefile"), None);
         assert_eq!(preview_kind("/r/diff"), None);
+        assert_eq!(preview_kind("/r/data.CSV"), Some(PreviewKind::Csv));
+        assert_eq!(preview_kind("/r/data.tsv"), Some(PreviewKind::Tsv));
+        assert_eq!(PreviewKind::Csv.delimiter(), Some(','));
+        assert_eq!(PreviewKind::Tsv.delimiter(), Some('\t'));
+        assert_eq!(PreviewKind::Diff.delimiter(), None);
+        assert!(!PreviewKind::Csv.opens_directly());
         assert!(PreviewKind::Image.opens_directly());
         assert!(!PreviewKind::Markdown.opens_directly());
         assert!(!PreviewKind::Diff.opens_directly());

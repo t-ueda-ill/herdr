@@ -394,6 +394,8 @@ pub struct HerdrApp {
     terminal: Entity<TerminalPane>,
     editors: HashMap<String, Entity<EditorState>>,
     images: HashMap<String, Arc<gpui::Image>>,
+    /// Tables of the CSV and TSV previews, by path.
+    tables: HashMap<String, Entity<gpui_component::table::TableState<preview::table::TableView>>>,
     search_input: Entity<InputState>,
     replace_input: Entity<InputState>,
     palette_input: Entity<InputState>,
@@ -547,6 +549,7 @@ impl HerdrApp {
             terminal,
             editors: HashMap::new(),
             images: HashMap::new(),
+            tables: HashMap::new(),
             search_input,
             replace_input,
             palette_input: palette_input.clone(),

@@ -856,6 +856,13 @@ impl Render for HerdrApp {
             Layer::Spaces => self.render_spaces(cx),
             Layer::Files => self.render_files(cx),
         };
+        if let MainTab::Preview(path) = self.model.main_tab() {
+            if let Some(delimiter) =
+                crate::model::preview_kind(&path).and_then(crate::model::PreviewKind::delimiter)
+            {
+                self.sync_table(&path, delimiter, window, cx);
+            }
+        }
         let side = match self.model.main_tab() {
             MainTab::Terminals => None,
             MainTab::Document(path) => Some(self.render_document(&path, cx)),

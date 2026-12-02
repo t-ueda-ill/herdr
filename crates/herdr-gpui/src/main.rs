@@ -23,6 +23,7 @@ mod save;
 mod selection;
 mod self_update;
 mod settings;
+mod tabular;
 mod terminal;
 mod upload;
 mod vim;
