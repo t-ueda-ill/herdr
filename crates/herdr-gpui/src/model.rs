@@ -442,6 +442,9 @@ pub struct Document {
     /// reach the environment the file came from, an ssh host or container
     /// included, even after the reader moves to another space.
     pub workspace_id: Option<String>,
+    /// The files tree's root the file was opened under, which a browser
+    /// preview serves so its relative links resolve, whatever space shows.
+    pub tree_root: Option<String>,
 }
 
 impl Document {
@@ -453,6 +456,7 @@ impl Document {
             text,
             conflict: false,
             workspace_id: None,
+            tree_root: None,
         }
     }
 
@@ -551,6 +555,47 @@ pub fn is_image(path: &str) -> bool {
             .as_deref(),
         Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg")
     )
+}
+
+/// Whether a file opens in a browser preview rather than in the editor's
+/// preview tab, which cannot draw CSS or run scripts.
+pub fn is_html(path: &str) -> bool {
+    matches!(
+        path.rsplit('.')
+            .next()
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("html" | "htm")
+    )
+}
+
+/// The folder a browser preview of `path` serves: the files tree's root when
+/// the file is under it, so relative stylesheets, images and links resolve,
+/// otherwise the file's own folder.
+pub fn browser_preview_root(tree_root: Option<&str>, path: &str) -> Option<String> {
+    // Why a backslash separates only Windows paths: on POSIX it is an
+    // ordinary character of a name.
+    let bytes = path.as_bytes();
+    let windows = path.starts_with(r"\\")
+        || (bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':');
+    let is_separator = |c: char| c == '/' || (windows && c == '\\');
+    if let Some(root) = tree_root {
+        let trimmed = root.trim_end_matches(is_separator);
+        if let Some(rest) = path.strip_prefix(trimmed) {
+            if rest.starts_with(is_separator) && rest.len() > 1 {
+                return Some(root.to_owned());
+            }
+        }
+    }
+    let parent = path.rfind(is_separator)?;
+    // Why the separator kept at a root, `/` or `C:/`: without it, `C:`
+    // names the drive's current folder, which the server refuses.
+    let at_root = parent == 0 || (parent == 2 && bytes[1] == b':');
+    Some(if at_root {
+        path[..=parent].to_owned()
+    } else {
+        path[..parent].to_owned()
+    })
 }
 
 /// Content search across the files of the current space.
@@ -1365,6 +1410,28 @@ impl Model {
 
     pub fn document(&self, path: &str) -> Option<&Document> {
         self.documents.iter().find(|document| document.path == path)
+    }
+
+    /// Records the tree root `path` was opened under, once.
+    pub fn remember_tree_root(&mut self, path: &str, root: Option<String>) {
+        if let Some(document) = self.document_mut(path) {
+            if document.tree_root.is_none() {
+                document.tree_root = root;
+            }
+        }
+    }
+
+    /// The tree root a browser preview of `path` serves: the one it was
+    /// opened under, else the shown tree's when it is that document's space.
+    pub fn preview_tree_root(&self, path: &str) -> Option<&str> {
+        let document = self.document(path);
+        if let Some(root) = document.and_then(|document| document.tree_root.as_deref()) {
+            return Some(root);
+        }
+        let same_space = document
+            .and_then(|document| document.workspace_id.as_deref())
+            .is_none_or(|space| self.files.workspace_id.as_deref() == Some(space));
+        same_space.then_some(self.files.root.as_deref()).flatten()
     }
 
     pub fn document_mut(&mut self, path: &str) -> Option<&mut Document> {
@@ -2688,6 +2755,33 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_serves_the_tree_root_the_document_was_opened_under() {
+        let mut model = Model::default();
+        model.files.workspace_id = Some("site".into());
+        model.files.root = Some("/work/site".into());
+        let page = "/work/site/pages/a.html";
+        model.apply_document(page.into(), String::new(), "r".into(), Some("site".into()));
+        model.remember_tree_root(page, Some("/work/site".into()));
+        model.remember_tree_root(page, Some("/work".into()));
+        model.files.workspace_id = Some("other".into());
+        model.files.root = Some("/work".into());
+        assert_eq!(
+            model.preview_tree_root(page),
+            Some("/work/site"),
+            "the first root stays after a move to another space"
+        );
+        let older = "/work/site/b.html";
+        model.apply_document(older.into(), String::new(), "r".into(), Some("site".into()));
+        assert_eq!(
+            model.preview_tree_root(older),
+            None,
+            "another space's tree is not this document's"
+        );
+        model.files.workspace_id = Some("site".into());
+        assert_eq!(model.preview_tree_root(older), Some("/work"));
+    }
+
+    #[test]
     fn a_document_keeps_the_space_it_was_opened_from() {
         let mut model = Model::default();
         model.apply_document("/srv/a".into(), "x".into(), "r1".into(), Some("b".into()));
@@ -2941,6 +3035,10 @@ mod tests {
         assert!(is_image("/r/logo.PNG"));
         assert!(is_image("/r/a.svg"));
         assert!(!is_image("/r/main.rs"));
+        assert!(is_html("/r/site/index.html"));
+        assert!(is_html("/r/site/PAGE.HTM"));
+        assert!(!is_html("/r/site/notes.md"));
+        assert!(!is_html("/r/site/html"));
     }
 
     #[test]
@@ -2967,5 +3065,54 @@ mod tests {
         assert_eq!(model.main_tab(), MainTab::Document("/b".into()));
         model.close_document("/a");
         assert_eq!(model.main_tab(), MainTab::Document("/b".into()));
+    }
+
+    #[test]
+    fn browser_preview_root_serves_the_tree_root_or_the_file_folder() {
+        assert_eq!(
+            browser_preview_root(Some("/r"), "/r/site/index.html").as_deref(),
+            Some("/r")
+        );
+        assert_eq!(
+            browser_preview_root(Some("/r/"), "/r/index.html").as_deref(),
+            Some("/r/")
+        );
+        assert_eq!(
+            browser_preview_root(Some("/r"), "/rx/index.html").as_deref(),
+            Some("/rx")
+        );
+        assert_eq!(
+            browser_preview_root(None, "/tmp/a.html").as_deref(),
+            Some("/tmp")
+        );
+        assert_eq!(browser_preview_root(None, "/a.html").as_deref(), Some("/"));
+        assert_eq!(
+            browser_preview_root(Some(r"C:\work"), r"C:\work\site\a.html").as_deref(),
+            Some(r"C:\work")
+        );
+        assert_eq!(browser_preview_root(None, "a.html"), None);
+        assert_eq!(
+            browser_preview_root(None, r"/tmp/page\draft.html").as_deref(),
+            Some("/tmp"),
+            "a backslash in a POSIX name is part of the name"
+        );
+        assert_eq!(
+            browser_preview_root(Some("/r"), r"/r\x.html").as_deref(),
+            Some("/"),
+            "a sibling whose name starts with a backslash is not under the root"
+        );
+        assert_eq!(
+            browser_preview_root(None, r"\\host\share\a.html").as_deref(),
+            Some(r"\\host\share")
+        );
+        assert_eq!(
+            browser_preview_root(None, "C:/page.html").as_deref(),
+            Some("C:/"),
+            "a drive's root keeps its separator, or it names the drive's current folder"
+        );
+        assert_eq!(
+            browser_preview_root(None, r"C:\page.html").as_deref(),
+            Some(r"C:\")
+        );
     }
 }
