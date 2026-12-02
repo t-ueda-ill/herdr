@@ -6,6 +6,7 @@ use gpui::{Div, Font};
 
 pub(super) mod diff;
 mod image;
+pub(super) mod json;
 mod markdown;
 pub(super) mod table;
 
@@ -50,6 +51,9 @@ impl HerdrApp {
                 diff::render(path, self.preview_text(path), font)
             }
             Some(PreviewKind::Csv | PreviewKind::Tsv) => self.render_table_preview(path, cx),
+            Some(PreviewKind::Json | PreviewKind::JsonLines) => {
+                self.render_json_preview(path, self.terminal.read(cx).font(), cx)
+            }
             // Why not an error: no tab opens for HTML or unknown kinds, and
             // drawing the source keeps the match total without a dead branch.
             Some(PreviewKind::Markdown | PreviewKind::Html) | None => {
@@ -64,6 +68,27 @@ impl HerdrApp {
             .child(header)
             .child(body)
             .into_any_element()
+    }
+
+    /// Brings the state a preview keeps between frames (a table, a parsed
+    /// tree) up to the text the document holds now.
+    pub(in crate::app) fn sync_preview(
+        &mut self,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match crate::model::preview_kind(path) {
+            Some(kind @ (PreviewKind::Csv | PreviewKind::Tsv)) => {
+                if let Some(delimiter) = kind.delimiter() {
+                    self.sync_table(path, delimiter, window, cx);
+                }
+            }
+            Some(kind @ (PreviewKind::Json | PreviewKind::JsonLines)) => {
+                self.sync_json(path, kind == PreviewKind::JsonLines);
+            }
+            _ => {}
+        }
     }
 
     /// The text preview of `path`, from the document's text, which follows
@@ -85,6 +110,15 @@ impl HerdrApp {
         }
         &self.preview_texts[path]
     }
+}
+
+/// The text a preview reads: the document's, which follows the editor's
+/// unsaved edits. A free function so callers can still change other fields
+/// of the app while holding it.
+fn preview_source<'a>(model: &'a crate::model::Model, path: &str) -> &'a str {
+    model
+        .document(path)
+        .map_or("", |document| document.text.as_str())
 }
 
 /// The note under a preview that stopped at the line or byte limit.

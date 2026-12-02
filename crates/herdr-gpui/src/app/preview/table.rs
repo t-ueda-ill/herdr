@@ -136,12 +136,7 @@ impl HerdrApp {
     ) {
         let open = &self.model.previews;
         self.tables.retain(|shown, _| open.contains(shown));
-        // Why the document's text, not the editor's: it is kept in step with
-        // the editor, and the editor's value is rebuilt on every read.
-        let source = self
-            .model
-            .document(path)
-            .map_or("", |document| document.text.as_str());
+        let source = super::preview_source(&self.model, path);
         match self.tables.get(path) {
             Some(state) => {
                 if state.read(cx).delegate().source != source {

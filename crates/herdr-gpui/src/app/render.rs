@@ -870,11 +870,7 @@ impl Render for HerdrApp {
         let previews = &self.model.previews;
         self.preview_texts.retain(|open, _| previews.contains(open));
         if let MainTab::Preview(path) = self.model.main_tab() {
-            if let Some(delimiter) =
-                crate::model::preview_kind(&path).and_then(crate::model::PreviewKind::delimiter)
-            {
-                self.sync_table(&path, delimiter, window, cx);
-            }
+            self.sync_preview(&path, window, cx);
         }
         let side = match self.model.main_tab() {
             MainTab::Terminals => None,

@@ -18,6 +18,7 @@ mod download;
 mod fonts;
 mod graphics;
 mod input;
+mod json_tree;
 mod model;
 mod requests;
 mod save;
