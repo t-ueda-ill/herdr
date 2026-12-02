@@ -180,6 +180,9 @@ pub struct TerminalPane {
     cell: Size<Pixels>,
     bounds: Option<Bounds<Pixels>>,
     grid: Option<(u16, u16)>,
+    /// The cell size last reported with the grid, so a new font that keeps
+    /// the grid still tells the server its cell pixels.
+    measured: Option<Size<Pixels>>,
     /// IME text being composed, drawn at the cursor until committed.
     marked: Option<String>,
     /// The cell of the last press or drag, so a drag reports cells, not pixels.
@@ -202,8 +205,16 @@ impl Focusable for TerminalPane {
     }
 }
 
+/// The gpui font and size `choice` names.
+pub fn gpui_font(choice: &crate::fonts::FontChoice) -> (Font, Pixels) {
+    let mut font = gpui::font(choice.family.clone());
+    font.fallbacks = Some(gpui::FontFallbacks::from_fonts(choice.fallbacks.clone()));
+    (font, px(choice.size))
+}
+
 impl TerminalPane {
-    pub fn new(font: Font, font_size: Pixels, cx: &mut Context<Self>) -> Self {
+    pub fn new(choice: &crate::fonts::FontChoice, cx: &mut Context<Self>) -> Self {
+        let (font, font_size) = gpui_font(choice);
         Self {
             focus: cx.focus_handle(),
             surface: None,
@@ -213,6 +224,7 @@ impl TerminalPane {
             cell: size(px(8.), px(16.)),
             bounds: None,
             grid: None,
+            measured: None,
             marked: None,
             pressed: None,
             gesture: None,
@@ -364,6 +376,15 @@ impl TerminalPane {
         self.font.clone()
     }
 
+    /// Draws with `choice` from the next frame; the cells are measured
+    /// again then, and a changed grid is reported as a resize.
+    pub fn set_font(&mut self, choice: &crate::fonts::FontChoice, cx: &mut Context<Self>) {
+        let (font, font_size) = gpui_font(choice);
+        self.font = font;
+        self.font_size = font_size;
+        cx.notify();
+    }
+
     pub fn grid(&self) -> Option<(u16, u16)> {
         self.grid
     }
@@ -405,8 +426,9 @@ impl TerminalPane {
         let rows = (f32::from(bounds.size.height) / f32::from(self.cell.height))
             .floor()
             .max(1.0) as u16;
-        if self.grid != Some((cols, rows)) {
+        if self.grid != Some((cols, rows)) || self.measured != Some(self.cell) {
             self.grid = Some((cols, rows));
+            self.measured = Some(self.cell);
             cx.emit(TerminalEvent::Resized);
         }
     }

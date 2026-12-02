@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use gpui::{
     actions, div, prelude::FluentBuilder as _, px, rgb, AnyElement, App, AppContext as _, Context,
-    Entity, ExternalPaths, FocusHandle, Focusable, Font, InteractiveElement, IntoElement,
-    KeyBinding, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Window,
+    Entity, ExternalPaths, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
+    ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
+    Window,
 };
 use gpui_component::input::{Editor, EditorState, Input, InputEvent, InputState};
 use gpui_component::resizable::{h_resizable, resizable_panel};
@@ -30,6 +30,7 @@ use crate::requests;
 use crate::terminal::{TerminalEvent, TerminalPane};
 
 mod files;
+mod font_settings;
 mod layout;
 mod links;
 mod overlay;
@@ -442,6 +443,19 @@ pub struct HerdrApp {
     clear_card_input: bool,
     /// The window's own preferences.
     settings: crate::settings::Settings,
+    /// Fonts given on the command line; one edited in the settings stops
+    /// overriding for the rest of the run.
+    font_overrides: crate::fonts::FontOverrides,
+    font_input: Entity<InputState>,
+    font_size_input: Entity<InputState>,
+    fallback_input: Entity<InputState>,
+    /// The platform's font families, read once.
+    font_names: Option<Vec<String>>,
+    /// Families measured for the suggestions, and whether each is monospaced.
+    monospace_fonts: HashMap<String, bool>,
+    font_suggestions: Option<font_settings::FontSuggestions>,
+    /// Rewrites the size field with the size kept on the next frame.
+    normalize_font_size: bool,
     /// The download being saved on this machine: its id, next part and
     /// where it writes.
     saving: Option<(String, u64, crate::save::TreeSaver)>,
@@ -473,13 +487,52 @@ pub struct HerdrApp {
 impl HerdrApp {
     pub fn new(
         machines: Vec<MachineSpec>,
-        font: Font,
-        font_size: Pixels,
+        font_overrides: crate::fonts::FontOverrides,
         startup: Startup,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let terminal = cx.new(|cx| TerminalPane::new(font, font_size, cx));
+        let settings = crate::settings::path()
+            .map(|path| crate::settings::load_from(&path))
+            .unwrap_or_default();
+        let font_names = window.text_system().all_font_names();
+        let (font_choice, font_problem) = font_settings::usable_font(
+            crate::fonts::choose(&font_overrides, &settings),
+            &font_names,
+            window.text_system(),
+        );
+        let terminal = cx.new(|cx| TerminalPane::new(&font_choice, cx));
+        let font_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder(crate::fonts::default_family());
+            state.set_value(
+                crate::fonts::format_list(&settings.font_families),
+                window,
+                cx,
+            );
+            state
+        });
+        let font_size_input = cx.new(|cx| {
+            let mut state =
+                InputState::new(window, cx).placeholder(crate::fonts::DEFAULT_SIZE.to_string());
+            state.set_value(
+                settings
+                    .font_size
+                    .map(|size| size.to_string())
+                    .unwrap_or_default(),
+                window,
+                cx,
+            );
+            state
+        });
+        let fallback_input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("BIZ UDGothic, MS Gothic");
+            state.set_value(
+                crate::fonts::format_list(&settings.fallback_fonts),
+                window,
+                cx,
+            );
+            state
+        });
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search in files"));
         let prompt_input = cx.new(|cx| InputState::new(window, cx));
         let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace with"));
@@ -528,9 +581,23 @@ impl HerdrApp {
                 _ => {}
             },
         ));
-        let settings = crate::settings::path()
-            .map(|path| crate::settings::load_from(&path))
-            .unwrap_or_default();
+        // Why not on blur: a click on a suggested name takes the focus
+        // first, and a half-typed name would be tried and refused.
+        for (input, field) in [
+            (&font_input, crate::fonts::Field::Families),
+            (&font_size_input, crate::fonts::Field::Size),
+            (&fallback_input, crate::fonts::Field::Fallbacks),
+        ] {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                move |this, _, event: &InputEvent, _, cx| match event {
+                    InputEvent::PressEnter { .. } => this.apply_font_inputs(Some(field), cx),
+                    InputEvent::Change => this.refresh_font_suggestions(field, cx),
+                    _ => {}
+                },
+            ));
+        }
         let links = machines
             .into_iter()
             .map(|machine| links::Link::new(machine.target, machine.session, machine.label))
@@ -574,6 +641,14 @@ impl HerdrApp {
             clear_card_input: false,
             closed_notices: overlay::closed_from_seen(&settings.seen_release_notes),
             settings,
+            font_overrides,
+            font_input,
+            font_size_input,
+            fallback_input,
+            font_names: Some(font_names),
+            monospace_fonts: HashMap::new(),
+            font_suggestions: None,
+            normalize_font_size: false,
             bell_until: None,
             overlay: None,
             last_find: None,
@@ -594,6 +669,9 @@ impl HerdrApp {
         app.model.layer = startup.layer;
         app.startup = Some(startup);
         app.model.status = format!("connecting to {}…", app.link().label);
+        if let Some(problem) = font_problem {
+            app.tell_font_problem(problem, &font_choice.family);
+        }
         for index in 0..app.links.len() {
             app.connect(index, window, cx);
         }

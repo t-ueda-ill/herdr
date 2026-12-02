@@ -190,6 +190,11 @@ impl HerdrApp {
             }
             Picker::Settings | Picker::Onboarding => {}
         }
+        // Why applied here too: a card opened over the settings replaces
+        // them without closing, and the fonts typed there would be lost.
+        if matches!(self.picker, Some(Picker::Settings)) {
+            self.apply_font_inputs(None, cx);
+        }
         self.picker = Some(picker);
         cx.notify();
     }
@@ -393,6 +398,9 @@ impl HerdrApp {
     }
 
     pub(super) fn close_picker(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.picker, Some(Picker::Settings)) {
+            self.apply_font_inputs(None, cx);
+        }
         if matches!(self.picker, Some(Picker::Onboarding)) {
             self.settings.onboarded = true;
             self.save_settings();
@@ -1043,6 +1051,19 @@ impl HerdrApp {
                         )
                         .child(
                             row()
+                                .child(div().w(px(160.)).text_sm().child("Font"))
+                                .child(div().flex_1().child(Input::new(&self.font_input).small()))
+                                .child(div().w(px(64.)).child(Input::new(&self.font_size_input).small())),
+                        )
+                        .children(self.render_font_suggestions(crate::fonts::Field::Families, cx))
+                        .child(
+                            row()
+                                .child(div().w(px(160.)).text_sm().child("Fallback fonts"))
+                                .child(div().flex_1().child(Input::new(&self.fallback_input).small())),
+                        )
+                        .children(self.render_font_suggestions(crate::fonts::Field::Fallbacks, cx))
+                        .child(
+                            row()
                                 .child(div().w(px(160.)).text_sm().child("Updates"))
                                 .child(choice("update-check", "Look for new versions", settings.update_check).on_click(
                                     cx.listener(|this, _, _, cx| {
@@ -1058,7 +1079,7 @@ impl HerdrApp {
                                 .pt_2()
                                 .child(small("settings-integrations".into(), "Agent integrations…").on_click(
                                     cx.listener(|this, _, _, cx| {
-                                        this.picker = None;
+                                        this.close_picker(cx);
                                         this.open_integrations(cx);
                                     }),
                                 ))
@@ -1094,6 +1115,9 @@ impl HerdrApp {
                 .child(
                     div()
                         .id("picker")
+                        // Why occluded: the terminal under the card would
+                        // take a press and the focus from a field on it.
+                        .occlude()
                         .w(px(if matches!(picker, Picker::GoTo { .. }) {
                             860.
                         } else {
