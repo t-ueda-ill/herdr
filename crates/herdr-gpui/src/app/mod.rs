@@ -409,7 +409,9 @@ pub struct HerdrApp {
     preview_texts: HashMap<String, crate::model::PreviewText>,
     images: HashMap<String, Arc<gpui::Image>>,
     /// Tables of the CSV and TSV previews, by path.
-    tables: HashMap<String, Entity<gpui_component::table::TableState<preview::table::TableView>>>,
+    tables: HashMap<String, preview::table::TablePreview>,
+    /// The table cell being edited, if any.
+    cell_edit: Option<preview::table::CellEdit>,
     /// Parsed JSON previews and their folds, by path.
     json_views: HashMap<String, preview::json::JsonView>,
     /// Parsed ANSI logs, by path.
@@ -641,6 +643,7 @@ impl HerdrApp {
             preview_texts: HashMap::new(),
             images: HashMap::new(),
             tables: HashMap::new(),
+            cell_edit: None,
             json_views: HashMap::new(),
             ansi_views: HashMap::new(),
             cast_bytes: HashMap::new(),
