@@ -10,6 +10,7 @@ pub(super) mod diff;
 mod image;
 pub(super) mod json;
 mod markdown;
+pub(super) mod notebook;
 pub(super) mod table;
 
 impl HerdrApp {
@@ -58,6 +59,7 @@ impl HerdrApp {
             }
             Some(PreviewKind::Ansi) => self.render_ansi_preview(path, cx),
             Some(PreviewKind::Cast | PreviewKind::CastGz) => self.render_cast_preview(path, cx),
+            Some(PreviewKind::Notebook) => self.render_notebook_preview(path, cx),
             Some(PreviewKind::Markdown) | None => {
                 markdown::render(path, self.preview_source(path, cx))
             }
@@ -90,6 +92,7 @@ impl HerdrApp {
                 self.sync_json(path, kind == PreviewKind::JsonLines, cx);
             }
             Some(PreviewKind::Ansi) => self.sync_ansi(path, cx),
+            Some(PreviewKind::Notebook) => self.sync_notebook(path, cx),
             Some(kind @ (PreviewKind::Cast | PreviewKind::CastGz)) => {
                 self.sync_cast(path, kind == PreviewKind::CastGz, window, cx);
             }

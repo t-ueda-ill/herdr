@@ -1,0 +1,163 @@
+//! Jupyter notebooks, read only: Markdown cells rendered, code cells
+//! highlighted with their prompt, and outputs as text (with ANSI colours),
+//! PNG images or a note naming what is not drawn.
+use std::sync::Arc;
+
+use super::*;
+use crate::ansi::{self, Line};
+use crate::notebook::{self, CellKind, Output};
+
+pub(in crate::app) struct NotebookView {
+    /// The text the notebook was read from, so a change re-reads it.
+    source: String,
+    parsed: Result<Vec<ShownCell>, String>,
+}
+
+struct ShownCell {
+    kind: CellKind,
+    /// Markdown for the cell: its own text, or a fenced code block.
+    markdown: String,
+    prompt: Option<String>,
+    outputs: Vec<ShownOutput>,
+}
+
+enum ShownOutput {
+    Lines(Vec<Line>),
+    Error(Vec<Line>),
+    Image(Arc<gpui::Image>),
+    Note(String),
+}
+
+fn shown(text: &str) -> Result<Vec<ShownCell>, String> {
+    let notebook = notebook::parse(text)?;
+    Ok(notebook
+        .cells
+        .into_iter()
+        .map(|cell| ShownCell {
+            kind: cell.kind,
+            markdown: match cell.kind {
+                CellKind::Markdown => cell.source,
+                CellKind::Code => format!("```{}\n{}\n```", notebook.language, cell.source),
+                CellKind::Raw => format!("```\n{}\n```", cell.source),
+            },
+            prompt: (cell.kind == CellKind::Code).then(|| {
+                format!(
+                    "In [{}]:",
+                    cell.execution_count
+                        .map_or_else(|| " ".to_owned(), |count| count.to_string())
+                )
+            }),
+            outputs: cell
+                .outputs
+                .into_iter()
+                .map(|output| match output {
+                    Output::Text(text) => ShownOutput::Lines(ansi::parse(&text)),
+                    Output::Error(text) => ShownOutput::Error(ansi::parse(&text)),
+                    Output::Png(bytes) => ShownOutput::Image(Arc::new(gpui::Image::from_bytes(
+                        gpui::ImageFormat::Png,
+                        bytes,
+                    ))),
+                    Output::Unshown(kinds) => ShownOutput::Note(if kinds.is_empty() {
+                        "output not shown".to_owned()
+                    } else {
+                        format!("{} output not shown", kinds.join(", "))
+                    }),
+                })
+                .collect(),
+        })
+        .collect())
+}
+
+impl HerdrApp {
+    pub(in crate::app) fn sync_notebook(&mut self, path: &str, cx: &mut Context<Self>) {
+        let open = &self.model.previews;
+        self.notebooks.retain(|shown, _| open.contains(shown));
+        let source = self.preview_source(path, cx);
+        if self
+            .notebooks
+            .get(path)
+            .is_some_and(|view| view.source == source)
+        {
+            return;
+        }
+        let parsed = shown(&source);
+        self.notebooks
+            .insert(path.to_owned(), NotebookView { source, parsed });
+    }
+
+    pub(super) fn render_notebook_preview(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
+        let Some(view) = self.notebooks.get(path) else {
+            return div().into_any_element();
+        };
+        let cells = match &view.parsed {
+            Ok(cells) => cells,
+            Err(error) => {
+                return div()
+                    .p_4()
+                    .text_color(rgb(color::blocked()))
+                    .child(format!("the notebook cannot be read: {error}"))
+                    .into_any_element()
+            }
+        };
+        let terminal = self.terminal.read(cx);
+        let palette = terminal.palette();
+        let font = terminal.font();
+        div()
+            .id(SharedString::from(format!("notebook-preview-{path}")))
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .overflow_y_scroll()
+            .children(cells.iter().enumerate().map(|(index, cell)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .when_some(cell.prompt.clone(), |this, prompt| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(color::muted()))
+                                .child(prompt),
+                        )
+                    })
+                    .child(
+                        div()
+                            .when(cell.kind != CellKind::Markdown, |this| {
+                                this.border_l_2().border_color(rgb(color::border())).pl_2()
+                            })
+                            .child(gpui_component::text::TextView::markdown(
+                                SharedString::from(format!("notebook-{path}-{index}")),
+                                cell.markdown.clone(),
+                            )),
+                    )
+                    .children(cell.outputs.iter().map(|output| {
+                        match output {
+                            ShownOutput::Lines(lines) | ShownOutput::Error(lines) => div()
+                                .flex()
+                                .flex_col()
+                                .px_2()
+                                .py_1()
+                                .bg(rgb(palette.background))
+                                .font(font.clone())
+                                .text_sm()
+                                .overflow_hidden()
+                                .when(matches!(output, ShownOutput::Error(_)), |this| {
+                                    this.border_l_2().border_color(rgb(color::blocked()))
+                                })
+                                .children(super::ansi::draw_lines(lines, palette)),
+                            ShownOutput::Image(image) => {
+                                div().child(gpui::img(image.clone()).max_w_full())
+                            }
+                            ShownOutput::Note(note) => div()
+                                .text_xs()
+                                .text_color(rgb(color::muted()))
+                                .child(format!("[{note}]")),
+                        }
+                    }))
+            }))
+            .into_any_element()
+    }
+}

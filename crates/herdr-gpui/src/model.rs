@@ -565,6 +565,8 @@ pub enum PreviewKind {
     Cast,
     /// A gzip-compressed recording as `herdr --log` writes it, read as bytes.
     CastGz,
+    /// A Jupyter notebook, read only.
+    Notebook,
 }
 
 impl PreviewKind {
@@ -606,6 +608,7 @@ pub fn preview_kind(path: &str) -> Option<PreviewKind> {
         "jsonl" | "ndjson" => Some(PreviewKind::JsonLines),
         "log" | "ansi" | "out" => Some(PreviewKind::Ansi),
         "cast" => Some(PreviewKind::Cast),
+        "ipynb" => Some(PreviewKind::Notebook),
         _ => None,
     }
 }
@@ -3085,6 +3088,7 @@ mod tests {
         assert_eq!(preview_kind("/r/a.gz"), None);
         assert!(PreviewKind::CastGz.opens_directly());
         assert!(!PreviewKind::Cast.opens_directly());
+        assert_eq!(preview_kind("/r/a.ipynb"), Some(PreviewKind::Notebook));
         assert!(PreviewKind::Image.opens_directly());
         assert!(!PreviewKind::Markdown.opens_directly());
         assert!(!PreviewKind::Diff.opens_directly());
