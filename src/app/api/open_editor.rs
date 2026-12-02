@@ -4,7 +4,9 @@
 
 use std::path::Path;
 
-use crate::api::schema::{OpenFileMode, PaneOpenEditorParams, PaneOpenFileParams, ResponseResult};
+use crate::api::schema::{
+    OpenFileMode, PaneOpenEditorParams, PaneOpenFileParams, PaneOpenFileWithParams, ResponseResult,
+};
 use crate::app::App;
 
 use super::directory::requested_path;
@@ -70,6 +72,39 @@ impl App {
             &path,
             mode == OpenFileMode::Pager,
             |path| open_argv(path, line, mode),
+        )
+    }
+
+    /// `pane.open_file_with`: the client's program on a host file. Why run
+    /// without a shell: the argv comes from the client's settings, and a
+    /// path must reach the program as one argument whatever it holds.
+    pub(super) fn handle_pane_open_file_with_argv(
+        &mut self,
+        id: String,
+        params: PaneOpenFileWithParams,
+    ) -> String {
+        let PaneOpenFileWithParams {
+            workspace_id,
+            pane_id,
+            path,
+            line,
+            argv,
+        } = params;
+        if argv.first().is_none_or(String::is_empty) {
+            return encode_error(id, "invalid_params", "argv needs a program");
+        }
+        self.open_overlay_on_file(
+            id,
+            workspace_id.as_deref(),
+            pane_id.as_deref(),
+            &path,
+            false,
+            |path| {
+                let path = path.to_str().ok_or_else(|| {
+                    std::io::Error::new(std::io::ErrorKind::InvalidInput, "path is not UTF-8")
+                })?;
+                Ok(crate::api::schema::file_with_argv(&argv, path, line))
+            },
         )
     }
 

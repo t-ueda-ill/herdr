@@ -1279,6 +1279,7 @@ impl App {
             | Method::PaneDirectoryIndex(_)
             | Method::PaneDirectoryOpenEditor(_)
             | Method::PaneDirectoryOpenFile(_)
+            | Method::PaneDirectoryOpenFileWith(_)
             | Method::PaneFileRead(_)
             | Method::PaneFileStat(_)
             | Method::PaneFileWrite(_) => {
@@ -1417,6 +1418,9 @@ impl App {
             }
             Method::PaneOpenFile(params) => {
                 return self.handle_pane_open_file(request.id, params);
+            }
+            Method::PaneOpenFileWith(params) => {
+                return self.handle_pane_open_file_with_argv(request.id, params);
             }
             Method::PaneSelectionRead(params) => {
                 return self.handle_pane_selection_read(request.id, params);

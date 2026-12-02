@@ -266,6 +266,56 @@ async fn open_file_needs_an_existing_file_only_for_the_pager() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[tokio::test]
+async fn open_file_with_runs_the_clients_program_and_refuses_an_empty_one() {
+    let (mut app, focused, _, _) = app_with_two_panes();
+    let (dir, file) = file_in_temp_dir("open-file-with");
+    let with = |argv: Vec<String>| crate::api::schema::PaneOpenFileWithParams {
+        path: file.display().to_string(),
+        line: std::num::NonZeroU32::new(4),
+        argv,
+        ..Default::default()
+    };
+
+    let empty = app.handle_pane_open_file_with_argv("open".into(), with(Vec::new()));
+    let directory = app.handle_pane_open_file_with_argv(
+        "open".into(),
+        crate::api::schema::PaneOpenFileWithParams {
+            path: dir.display().to_string(),
+            ..with(vec!["/bin/sh".into()])
+        },
+    );
+    assert_eq!(error_code(&empty), "invalid_params");
+    assert_eq!(error_code(&directory), "invalid_params");
+    assert!(app.overlay_panes.is_empty());
+
+    let response = app.handle_pane_open_file_with_argv(
+        "open".into(),
+        with(vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()]),
+    );
+    let success: SuccessResponse = serde_json::from_str(&response)
+        .unwrap_or_else(|err| panic!("expected success ({err}): {response}"));
+    let ResponseResult::PaneInfo { pane } = success.result else {
+        panic!("expected pane info: {response}");
+    };
+    let (_, overlay) = app.parse_pane_id(&pane.pane_id).unwrap();
+    assert_eq!(app.overlay_panes[&overlay].previous_focus, focused);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn file_with_argv_fills_in_the_file_and_line() {
+    let argv = vec!["code".into(), "--goto".into(), "{file}:{line}".into()];
+    assert_eq!(
+        crate::api::schema::file_with_argv(&argv, "/a b.rs", std::num::NonZeroU32::new(9)),
+        ["code", "--goto", "/a b.rs:9"]
+    );
+    assert_eq!(
+        crate::api::schema::file_with_argv(&argv, "/a.rs", None),
+        ["code", "--goto", "/a.rs:1"]
+    );
+}
+
 /// Runs a pager request through its worker and the event it sends back,
 /// as the server does.
 async fn open_in_pager(app: &mut App, path: &Path) -> String {

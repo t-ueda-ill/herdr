@@ -3476,6 +3476,40 @@
           ],
           "type": "object"
         },
+        "PaneDirectoryOpenFileWithParams": {
+          "description": "`pane.directory.open_file_with`: [`super::PaneOpenFileWithParams`] for a\nfile inside an ssh or container pane, run there.",
+          "properties": {
+            "argv": {
+              "description": "The program and its arguments, run in the pane's environment without\na shell of their own. `{file}` becomes the path, and `{line}` the line.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "line": {
+              "description": "1-based line that `{line}` stands for; 1 when absent.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "path": {
+              "description": "Absolute path of the file inside the pane's environment. Directories are rejected.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "path",
+            "argv"
+          ],
+          "type": "object"
+        },
         "PaneDownloadBeginParams": {
           "description": "Without `pane_id` the source is the server's own filesystem.",
           "properties": {
@@ -3895,6 +3929,50 @@
           },
           "required": [
             "path"
+          ],
+          "type": "object"
+        },
+        "PaneOpenFileWithParams": {
+          "description": "`pane.open_file_with`: a program the client names, run on a file in an\noverlay over the focused pane. Why not an `OpenFileMode`: that enum is\nappend-closed, and an older server would refuse or misread a new mode.",
+          "properties": {
+            "argv": {
+              "description": "The program and its arguments, run without a shell. `{file}` in an\nargument becomes the path, and `{line}` the line.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "line": {
+              "description": "1-based line that `{line}` stands for; 1 when absent.",
+              "format": "uint32",
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "pane_id": {
+              "description": "Pane the program overlays. It must be the focused pane of the active workspace.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "Absolute path of the file. Directories are rejected.",
+              "type": "string"
+            },
+            "workspace_id": {
+              "description": "Workspace whose focused pane is the target when `pane_id` is absent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "path",
+            "argv"
           ],
           "type": "object"
         },
@@ -8315,6 +8393,22 @@
         {
           "properties": {
             "method": {
+              "const": "pane.open_file_with",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneOpenFileWithParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "file.read",
               "type": "string"
             },
@@ -8400,6 +8494,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/PaneDirectoryOpenFileParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "pane.directory.open_file_with",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PaneDirectoryOpenFileWithParams"
             }
           },
           "required": [
