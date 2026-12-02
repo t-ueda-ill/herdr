@@ -291,27 +291,6 @@ impl App {
             return;
         }
 
-        #[cfg(windows)]
-        {
-            if !params.force
-                && crate::worktree::checkout_has_dirty_files(
-                    &space.checkout_path,
-                    params.trust_repository,
-                )
-                .unwrap_or(false)
-            {
-                Self::send_api_response(
-                    respond_to,
-                    encode_error(
-                        id,
-                        "dirty_worktree_requires_force",
-                        crate::worktree::worktree_dirty_remove_message(&space.checkout_path),
-                    ),
-                );
-                return;
-            }
-        }
-
         let workspace_internal_id = self.state.workspaces[ws_idx].id.clone();
         let checkout_key = crate::worktree::canonical_or_original(&space.checkout_path);
         if self
@@ -341,6 +320,30 @@ impl App {
                 ),
             );
             return;
+        }
+
+        // Why after the in-progress check: a remove already under way is
+        // deleting files, so the checkout reads as dirty and a duplicate
+        // request would be told to force instead of to wait.
+        #[cfg(windows)]
+        {
+            if !params.force
+                && crate::worktree::checkout_has_dirty_files(
+                    &space.checkout_path,
+                    params.trust_repository,
+                )
+                .unwrap_or(false)
+            {
+                Self::send_api_response(
+                    respond_to,
+                    encode_error(
+                        id,
+                        "dirty_worktree_requires_force",
+                        crate::worktree::worktree_dirty_remove_message(&space.checkout_path),
+                    ),
+                );
+                return;
+            }
         }
 
         let shutdown_panes =
