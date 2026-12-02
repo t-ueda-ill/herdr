@@ -209,7 +209,7 @@ impl HerdrApp {
                     opened: Some((path, previous)),
                     tree_root: self.model.files.root.clone(),
                     host: Some(host),
-                    reload: false,
+                    reload: None,
                 },
             );
         }
@@ -309,12 +309,14 @@ impl HerdrApp {
                     // a closed one would put its refusal on the status line
                     // every interval. A save or reload still reaches a moved
                     // one by its old id.
-                    requests::host_listed(snapshot, &host)
-                        .then(|| requests::read_file_at(&host, &path, Some(revision)))
+                    requests::host_listed(snapshot, &host).then(|| {
+                        let method = requests::read_file_at(&host, &path, Some(revision));
+                        (method, host)
+                    })
                 })
                 .collect::<Vec<_>>();
-            for method in methods {
-                self.request(method, Pending::Poll);
+            for (method, host) in methods {
+                self.request(method, Pending::Poll(host));
             }
         }
         self.refresh_files();
@@ -861,6 +863,10 @@ impl HerdrApp {
                                 let Some(host) = this.document_host(&path) else {
                                     return;
                                 };
+                                let asked = this
+                                    .model
+                                    .document(&path)
+                                    .map(|document| document.text.clone());
                                 let method = requests::read_file_at(&host, &path, None);
                                 this.request(
                                     method,
@@ -869,7 +875,7 @@ impl HerdrApp {
                                         opened: None,
                                         tree_root: None,
                                         host: None,
-                                        reload: true,
+                                        reload: asked,
                                     },
                                 );
                                 cx.notify();

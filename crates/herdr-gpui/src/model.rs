@@ -1547,6 +1547,31 @@ impl Model {
             .is_some_and(|recorded| recorded != host)
     }
 
+    /// A reload of `path` was read. `asked` is the text the reader chose to
+    /// drop; edits typed while the read ran are kept as a conflict instead.
+    pub fn apply_reload(&mut self, path: &str, text: String, revision: String, asked: &str) {
+        let Some(document) = self.document_mut(path) else {
+            return;
+        };
+        if document.text == asked {
+            document.apply_reload(text, revision);
+        } else {
+            document.apply_read(text, revision);
+        }
+    }
+
+    /// A background reread of `path` from `host` was read. A document closed
+    /// meanwhile stays closed, and one opened again from elsewhere is another
+    /// file.
+    pub fn apply_poll(&mut self, path: &str, text: String, revision: String, host: &FileHost) {
+        if self.read_is_stale(path, host) {
+            return;
+        }
+        if let Some(document) = self.document_mut(path) {
+            document.apply_read(text, revision);
+        }
+    }
+
     /// Records where `path` was read from, once.
     pub fn remember_host(&mut self, path: &str, host: FileHost) {
         if let Some(document) = self.document_mut(path) {
@@ -3248,6 +3273,43 @@ mod tests {
         assert_eq!(document.revision, "r2");
         assert!(!document.conflict);
         assert!(!document.dirty());
+    }
+
+    #[test]
+    fn a_reload_keeps_edits_typed_while_it_was_read() {
+        let mut model = Model::default();
+        model.apply_document("/a".into(), "disk".into(), "r1".into(), None);
+        model.document_mut("/a").unwrap().text = "asked away".into();
+        model.document_mut("/a").unwrap().text = "typed after".into();
+        model.apply_reload("/a", "theirs".into(), "r2".into(), "asked away");
+        let document = model.document("/a").unwrap();
+        assert_eq!(document.text, "typed after");
+        assert!(document.conflict);
+        model.apply_reload("/a", "theirs".into(), "r2".into(), "typed after");
+        let document = model.document("/a").unwrap();
+        assert_eq!(document.text, "theirs");
+        assert!(!document.conflict);
+    }
+
+    #[test]
+    fn a_poll_answer_applies_only_to_the_document_it_was_asked_for() {
+        let mut model = Model::default();
+        let container = FileHost::Pane("pc".into());
+        model.apply_poll("/srv/a", "x".into(), "r1".into(), &container);
+        assert!(
+            model.document("/srv/a").is_none(),
+            "a closed document stays closed"
+        );
+        model.apply_document("/srv/a".into(), "x".into(), "r1".into(), None);
+        model.remember_host("/srv/a", FileHost::Local);
+        model.apply_poll("/srv/a", "y".into(), "r2".into(), &container);
+        assert_eq!(
+            model.document("/srv/a").unwrap().text,
+            "x",
+            "another host's file"
+        );
+        model.apply_poll("/srv/a", "y".into(), "r2".into(), &FileHost::Local);
+        assert_eq!(model.document("/srv/a").unwrap().text, "y");
     }
 
     #[test]

@@ -269,11 +269,11 @@ enum Pending {
         /// Where a first read went, recorded on the document for its later
         /// requests.
         host: Option<crate::model::FileHost>,
-        /// The reader asked to drop unsaved edits for the disk's text.
-        reload: bool,
+        /// The text the reader asked to drop for the disk's, on a reload.
+        reload: Option<String>,
     },
-    /// A background reread of an open document.
-    Poll,
+    /// A background reread of an open document from where it was read.
+    Poll(crate::model::FileHost),
     Save {
         path: String,
         text: String,
@@ -838,10 +838,8 @@ impl HerdrApp {
                     {
                         return;
                     }
-                    if reload {
-                        if let Some(document) = self.model.document_mut(&path) {
-                            document.apply_reload(text, revision);
-                        }
+                    if let Some(asked) = reload {
+                        self.model.apply_reload(&path, text, revision, &asked);
                     } else {
                         self.model
                             .apply_document(path.clone(), text, revision, workspace);
@@ -853,10 +851,9 @@ impl HerdrApp {
                     self.sync_editor(&path, window, cx);
                 }
             }
-            Pending::Poll => {
+            Pending::Poll(host) => {
                 if let Some((path, Some(text), revision)) = requests::document(result) {
-                    self.model
-                        .apply_document(path.clone(), text, revision, None);
+                    self.model.apply_poll(&path, text, revision, &host);
                     self.sync_editor(&path, window, cx);
                 }
             }
