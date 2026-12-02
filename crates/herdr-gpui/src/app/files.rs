@@ -7,6 +7,10 @@ use gpui_kit_assets::IconName;
 /// on its own loopback, which a browser here cannot reach.
 pub(super) const PREVIEW_ELSEWHERE: &str = "preview needs the herdr server on this machine";
 
+/// What a save, reread or preview says when the pane its file was opened
+/// through has closed.
+const SOURCE_PANE_CLOSED: &str = "the pane this file was opened through has closed";
+
 impl HerdrApp {
     /// Opens `path` in `$EDITOR` in the space's pane, at `line` when given,
     /// and shows the terminals so the editor is in view.
@@ -200,13 +204,15 @@ impl HerdrApp {
             ) else {
                 return;
             };
-            let method = requests::read_file(snapshot, &workspace, &path, None);
+            let host = requests::file_host(snapshot, &workspace);
+            let method = requests::read_file_at(&host, &path, None);
             self.request(
                 method,
                 Pending::Read {
                     workspace: Some(workspace),
                     opened: Some((path, previous)),
                     tree_root: self.model.files.root.clone(),
+                    host: Some(host),
                 },
             );
         }
@@ -228,38 +234,29 @@ impl HerdrApp {
         then_preview: Option<Box<Method>>,
         cx: &mut Context<Self>,
     ) -> bool {
+        let host = match self.document_host(&path) {
+            Ok(host) => host,
+            Err(reason) => {
+                if let Some(reason) = reason {
+                    self.model.status = reason.into();
+                    cx.notify();
+                }
+                return false;
+            }
+        };
         let Some(document) = self.model.document(&path) else {
             return false;
         };
-        // The space the file came from, not the one shown now.
-        let Some(workspace) = document
-            .workspace_id
-            .clone()
-            .or_else(|| self.model.files.workspace_id.clone())
-        else {
-            return false;
-        };
-        let Some(snapshot) = self.model.snapshot.as_ref() else {
-            return false;
-        };
-        let off_host = requests::off_host_pane(snapshot, &workspace).is_some();
-        let method_name = if off_host {
-            "pane.file.write"
-        } else {
-            "files.replace"
+        let method_name = match host {
+            crate::model::FileHost::Pane(_) => "pane.file.write",
+            crate::model::FileHost::Local => "files.replace",
         };
         if !self.supports(method_name) {
             self.model.status = "this server cannot save files of this space".into();
             cx.notify();
             return false;
         }
-        let method = requests::save_file(
-            snapshot,
-            &workspace,
-            &path,
-            &document.revision,
-            &document.text,
-        );
+        let method = requests::save_file_at(&host, &path, &document.revision, &document.text);
         let text = document.text.clone();
         self.request(
             method,
@@ -315,14 +312,12 @@ impl HerdrApp {
                 .documents_to_poll()
                 .into_iter()
                 .filter(|(path, ..)| !crate::model::is_image(path))
-                .filter_map(|(path, revision, workspace)| {
+                .filter_map(|(path, revision, workspace, host)| {
                     let workspace = workspace.or_else(|| current.clone())?;
-                    Some(requests::read_file(
-                        snapshot,
-                        &workspace,
-                        &path,
-                        Some(revision),
-                    ))
+                    // Why skipped, not reported: the next save or reload
+                    // says the pane has closed.
+                    let host = requests::document_host(snapshot, host.as_ref(), &workspace)?;
+                    Some(requests::read_file_at(&host, &path, Some(revision)))
                 })
                 .collect::<Vec<_>>();
             for method in methods {
@@ -873,24 +868,21 @@ impl HerdrApp {
                                     document.conflict = false;
                                     document.revision.clear();
                                 }
-                                let workspace = this
-                                    .model
-                                    .document(&path)
-                                    .and_then(|document| document.workspace_id.clone())
-                                    .or_else(|| this.model.files.workspace_id.clone());
-                                if let (Some(snapshot), Some(workspace)) =
-                                    (this.model.snapshot.as_ref(), workspace)
-                                {
-                                    let method =
-                                        requests::read_file(snapshot, &workspace, &path, None);
-                                    this.request(
-                                        method,
-                                        Pending::Read {
-                                            workspace: Some(workspace),
-                                            opened: None,
-                                            tree_root: None,
-                                        },
-                                    );
+                                match this.document_host(&path) {
+                                    Ok(host) => {
+                                        let method = requests::read_file_at(&host, &path, None);
+                                        this.request(
+                                            method,
+                                            Pending::Read {
+                                                workspace: None,
+                                                opened: None,
+                                                tree_root: None,
+                                                host: None,
+                                            },
+                                        );
+                                    }
+                                    Err(Some(reason)) => this.model.status = reason.into(),
+                                    Err(None) => {}
                                 }
                                 if let Some(editor) = this.editors.get(&path) {
                                     let saved = this
@@ -997,17 +989,17 @@ impl HerdrApp {
         else {
             return;
         };
-        let workspace = self
-            .model
-            .document(&path)
-            .and_then(|document| document.workspace_id.clone())
-            .or_else(|| self.model.files.workspace_id.clone());
-        let pane = workspace.as_deref().and_then(|workspace| {
-            self.model
-                .snapshot
-                .as_ref()
-                .and_then(|snapshot| requests::off_host_pane(snapshot, workspace))
-        });
+        let pane = match self.document_host(&path) {
+            Ok(crate::model::FileHost::Pane(pane)) => Some(pane),
+            Ok(crate::model::FileHost::Local) => None,
+            Err(reason) => {
+                if let Some(reason) = reason {
+                    self.model.status = reason.into();
+                    cx.notify();
+                }
+                return;
+            }
+        };
         let Some(method) = requests::preview_start(&root, Some(&path), pane.as_deref()) else {
             return;
         };
@@ -1019,6 +1011,22 @@ impl HerdrApp {
         self.request(method, Pending::PreviewStarted);
         self.model.status = format!("serving {}…", self.shown_path(&path));
         cx.notify();
+    }
+
+    /// Where requests about the open document `path` go: where it was read
+    /// from, in the space it came from rather than the one shown now. `Err`
+    /// carries what to tell the reader, or `None` while there is no session
+    /// to ask.
+    fn document_host(&self, path: &str) -> Result<crate::model::FileHost, Option<&'static str>> {
+        let document = self.model.document(path).ok_or(None)?;
+        let workspace = document
+            .workspace_id
+            .as_deref()
+            .or(self.model.files.workspace_id.as_deref())
+            .ok_or(None)?;
+        let snapshot = self.model.snapshot.as_ref().ok_or(None)?;
+        requests::document_host(snapshot, document.host.as_ref(), workspace)
+            .ok_or(Some(SOURCE_PANE_CLOSED))
     }
 
     /// Reads an image's bytes: with `file.read_bytes` on the server's host,

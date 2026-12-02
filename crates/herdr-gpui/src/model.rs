@@ -445,6 +445,17 @@ pub struct Document {
     /// The files tree's root the file was opened under, which a browser
     /// preview serves so its relative links resolve, whatever space shows.
     pub tree_root: Option<String>,
+    /// Where the file was first read from. Saves, rereads and previews go
+    /// there even after the space's active pane changes.
+    pub host: Option<FileHost>,
+}
+
+/// Where a document's file lives: the server's host, or the ssh host or
+/// container behind the pane it was opened through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileHost {
+    Local,
+    Pane(String),
 }
 
 impl Document {
@@ -457,6 +468,7 @@ impl Document {
             conflict: false,
             workspace_id: None,
             tree_root: None,
+            host: None,
         }
     }
 
@@ -1476,6 +1488,13 @@ impl Model {
         self.documents.iter().find(|document| document.path == path)
     }
 
+    /// Records where `path` was read from, once.
+    pub fn remember_host(&mut self, path: &str, host: FileHost) {
+        if let Some(document) = self.document_mut(path) {
+            document.host.get_or_insert(host);
+        }
+    }
+
     /// Records the tree root `path` was opened under, once.
     pub fn remember_tree_root(&mut self, path: &str, root: Option<String>) {
         if let Some(document) = self.document_mut(path) {
@@ -1578,7 +1597,7 @@ impl Model {
 
     /// The documents to read again for changes made on disk: the unedited
     /// ones, with the revision each was read at.
-    pub fn documents_to_poll(&self) -> Vec<(String, String, Option<String>)> {
+    pub fn documents_to_poll(&self) -> Vec<(String, String, Option<String>, Option<FileHost>)> {
         self.documents
             .iter()
             .filter(|document| !document.revision.is_empty())
@@ -1587,6 +1606,7 @@ impl Model {
                     document.path.clone(),
                     document.revision.clone(),
                     document.workspace_id.clone(),
+                    document.host.clone(),
                 )
             })
             .collect()
@@ -2857,7 +2877,12 @@ mod tests {
         );
         assert_eq!(
             model.documents_to_poll(),
-            [("/srv/a".to_owned(), "r2".to_owned(), Some("b".to_owned()))]
+            [(
+                "/srv/a".to_owned(),
+                "r2".to_owned(),
+                Some("b".to_owned()),
+                None
+            )]
         );
     }
 
@@ -3111,7 +3136,23 @@ mod tests {
             .push(Document::new("/b".into(), String::new(), String::new()));
         assert_eq!(
             model.documents_to_poll(),
-            [("/a".to_owned(), "r1".to_owned(), None)]
+            [("/a".to_owned(), "r1".to_owned(), None, None)]
+        );
+    }
+
+    #[test]
+    fn a_document_remembers_the_first_host_it_was_read_from() {
+        let mut model = Model::default();
+        model.apply_document("/srv/a".into(), "x".into(), "r1".into(), Some("b".into()));
+        model.remember_host("/srv/a", FileHost::Pane("pc".into()));
+        model.remember_host("/srv/a", FileHost::Local);
+        assert_eq!(
+            model.document("/srv/a").and_then(|d| d.host.clone()),
+            Some(FileHost::Pane("pc".into()))
+        );
+        assert_eq!(
+            model.documents_to_poll()[0].3,
+            Some(FileHost::Pane("pc".into()))
         );
     }
 

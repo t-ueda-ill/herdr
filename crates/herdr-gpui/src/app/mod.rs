@@ -266,6 +266,9 @@ enum Pending {
         opened: Option<(String, Option<MainTab>)>,
         /// The files tree's root when the file was opened from it.
         tree_root: Option<String>,
+        /// Where a first read went, recorded on the document for its later
+        /// requests.
+        host: Option<crate::model::FileHost>,
     },
     /// A background reread of an open document.
     Poll,
@@ -817,12 +820,16 @@ impl HerdrApp {
             Pending::Read {
                 workspace,
                 tree_root,
+                host,
                 ..
             } => {
                 if let Some((path, Some(text), revision)) = requests::document(result) {
                     self.model
                         .apply_document(path.clone(), text, revision, workspace);
                     self.model.remember_tree_root(&path, tree_root);
+                    if let Some(host) = host {
+                        self.model.remember_host(&path, host);
+                    }
                     self.sync_editor(&path, window, cx);
                 }
             }

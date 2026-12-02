@@ -11,6 +11,8 @@ use herdr::api::schema::{
 };
 use herdr::protocol::{ClientShellSnapshot, PaneSurfacePane};
 
+use crate::model::FileHost;
+
 fn active_pane<'a>(
     snapshot: &'a ClientShellSnapshot,
     workspace_id: &str,
@@ -82,20 +84,40 @@ pub fn list_directory(
     }
 }
 
-pub fn read_file(
+/// Where a space's files are reached now: through its active pane when that
+/// runs in an ssh host or a container.
+pub fn file_host(snapshot: &ClientShellSnapshot, workspace_id: &str) -> FileHost {
+    off_host_pane(snapshot, workspace_id).map_or(FileHost::Local, FileHost::Pane)
+}
+
+/// Where a document's requests go: where it was read from, or the space's
+/// current host before that is recorded. `None` when its pane has closed.
+/// Why not the host instead: the same path there is another file.
+pub fn document_host(
     snapshot: &ClientShellSnapshot,
+    recorded: Option<&FileHost>,
     workspace_id: &str,
-    path: &str,
-    revision: Option<String>,
-) -> Method {
-    match off_host_pane(snapshot, workspace_id) {
-        Some(pane_id) => Method::PaneFileRead(PaneFileReadParams {
-            pane_id,
+) -> Option<FileHost> {
+    match recorded {
+        Some(FileHost::Pane(pane_id)) => snapshot
+            .panes
+            .iter()
+            .any(|pane| pane.pane_id == *pane_id)
+            .then(|| FileHost::Pane(pane_id.clone())),
+        Some(FileHost::Local) => Some(FileHost::Local),
+        None => Some(file_host(snapshot, workspace_id)),
+    }
+}
+
+pub fn read_file_at(host: &FileHost, path: &str, revision: Option<String>) -> Method {
+    match host {
+        FileHost::Pane(pane_id) => Method::PaneFileRead(PaneFileReadParams {
+            pane_id: pane_id.clone(),
             path: path.to_owned(),
             revision,
             poll: false,
         }),
-        None => Method::FileRead(FileReadParams {
+        FileHost::Local => Method::FileRead(FileReadParams {
             path: path.to_owned(),
             revision,
         }),
@@ -103,23 +125,17 @@ pub fn read_file(
 }
 
 /// Writes `text` over the revision it was edited from; the server refuses a
-/// file that changed since, so an agent's edit is never overwritten. An ssh
-/// or container space writes through its pane.
-pub fn save_file(
-    snapshot: &ClientShellSnapshot,
-    workspace_id: &str,
-    path: &str,
-    revision: &str,
-    text: &str,
-) -> Method {
-    match off_host_pane(snapshot, workspace_id) {
-        Some(pane_id) => Method::PaneFileWrite(PaneFileWriteParams {
-            pane_id,
+/// file that changed since, so an agent's edit is never overwritten. A file
+/// in an ssh host or a container is written through the pane at `host`.
+pub fn save_file_at(host: &FileHost, path: &str, revision: &str, text: &str) -> Method {
+    match host {
+        FileHost::Pane(pane_id) => Method::PaneFileWrite(PaneFileWriteParams {
+            pane_id: pane_id.clone(),
             path: path.to_owned(),
             revision: revision.to_owned(),
             text: text.to_owned(),
         }),
-        None => Method::FilesReplace(FilesReplaceParams {
+        FileHost::Local => Method::FilesReplace(FilesReplaceParams {
             changes: vec![FileChange {
                 path: path.to_owned(),
                 revision: revision.to_owned(),
@@ -1025,7 +1041,7 @@ mod tests {
             Method::PaneDirectoryList(params) if params.pane_id == "pa" && params.path.as_deref() == Some("/srv")
         ));
         assert!(matches!(
-            read_file(&snapshot, "a", "/srv/x", None),
+            read_file_at(&file_host(&snapshot, "a"), "/srv/x", None),
             Method::PaneFileRead(params) if params.pane_id == "pa"
         ));
     }
@@ -1057,18 +1073,71 @@ mod tests {
     #[test]
     fn a_save_names_the_revision_it_was_edited_from_and_goes_through_an_off_host_pane() {
         let mut snapshot = crate::model::tests_support::snapshot();
-        let Method::FilesReplace(params) = save_file(&snapshot, "a", "/r/a", "rev7", "text") else {
+        let Method::FilesReplace(params) =
+            save_file_at(&file_host(&snapshot, "a"), "/r/a", "rev7", "text")
+        else {
             panic!("a host save replaces the file");
         };
         assert_eq!(params.changes[0].revision, "rev7");
         snapshot.panes[0].container = Some("app".into());
         let Method::PaneFileWrite(params) =
-            save_file(&snapshot, "a", "/srv/a", "cksum:1:2", "text")
+            save_file_at(&file_host(&snapshot, "a"), "/srv/a", "cksum:1:2", "text")
         else {
             panic!("a container save writes through the pane");
         };
         assert_eq!(params.pane_id, "pa");
         assert_eq!(params.revision, "cksum:1:2");
+    }
+
+    #[test]
+    fn a_document_stays_with_the_pane_it_was_opened_through() {
+        use crate::model::FileHost;
+        let mut snapshot = crate::model::tests_support::snapshot();
+        let container = FileHost::Pane("pa".into());
+        assert_eq!(
+            document_host(&snapshot, Some(&container), "a"),
+            Some(container.clone()),
+            "the active pane being local does not move the file"
+        );
+        snapshot.panes[0].container = Some("app".into());
+        assert_eq!(
+            document_host(&snapshot, Some(&FileHost::Local), "a"),
+            Some(FileHost::Local),
+            "the active pane moving off-host does not move the file"
+        );
+        assert_eq!(
+            document_host(&snapshot, None, "a"),
+            Some(container.clone()),
+            "a document read before it was recorded follows the space"
+        );
+        snapshot.panes.clear();
+        assert_eq!(
+            document_host(&snapshot, Some(&container), "a"),
+            None,
+            "a closed pane is not replaced by the host"
+        );
+    }
+
+    #[test]
+    fn requests_go_to_the_host_they_are_given() {
+        use crate::model::FileHost;
+        let pane = FileHost::Pane("pc".into());
+        assert!(matches!(
+            read_file_at(&pane, "/srv/a", Some("r1".into())),
+            Method::PaneFileRead(params) if params.pane_id == "pc" && params.revision.as_deref() == Some("r1")
+        ));
+        assert!(matches!(
+            read_file_at(&FileHost::Local, "/r/a", None),
+            Method::FileRead(params) if params.path == "/r/a"
+        ));
+        assert!(matches!(
+            save_file_at(&pane, "/srv/a", "r1", "t"),
+            Method::PaneFileWrite(params) if params.pane_id == "pc"
+        ));
+        assert!(matches!(
+            save_file_at(&FileHost::Local, "/r/a", "r1", "t"),
+            Method::FilesReplace(_)
+        ));
     }
 
     #[test]
