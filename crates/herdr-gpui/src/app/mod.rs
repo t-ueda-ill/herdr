@@ -269,6 +269,8 @@ enum Pending {
         /// Where a first read went, recorded on the document for its later
         /// requests.
         host: Option<crate::model::FileHost>,
+        /// The reader asked to drop unsaved edits for the disk's text.
+        reload: bool,
     },
     /// A background reread of an open document.
     Poll,
@@ -824,14 +826,29 @@ impl HerdrApp {
                 workspace,
                 tree_root,
                 host,
+                reload,
                 ..
             } => {
                 if let Some((path, Some(text), revision)) = requests::document(result) {
-                    self.model
-                        .apply_document(path.clone(), text, revision, workspace);
-                    self.model.remember_tree_root(&path, tree_root);
-                    if let Some(host) = host {
-                        self.model.remember_host(&path, host);
+                    // Why dropped: the same path opened from two hosts at
+                    // once; the first read decided which file is shown.
+                    if host
+                        .as_ref()
+                        .is_some_and(|host| self.model.read_is_stale(&path, host))
+                    {
+                        return;
+                    }
+                    if reload {
+                        if let Some(document) = self.model.document_mut(&path) {
+                            document.apply_reload(text, revision);
+                        }
+                    } else {
+                        self.model
+                            .apply_document(path.clone(), text, revision, workspace);
+                        self.model.remember_tree_root(&path, tree_root);
+                        if let Some(host) = host {
+                            self.model.remember_host(&path, host);
+                        }
                     }
                     self.sync_editor(&path, window, cx);
                 }

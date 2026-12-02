@@ -865,6 +865,10 @@ impl Render for HerdrApp {
             Layer::Spaces => self.render_spaces(cx),
             Layer::Files => self.render_files(cx),
         };
+        // Why every frame: tabs close from several places, and a cached
+        // preview holds its whole source.
+        let previews = &self.model.previews;
+        self.preview_texts.retain(|open, _| previews.contains(open));
         let side = match self.model.main_tab() {
             MainTab::Terminals => None,
             MainTab::Document(path) => Some(self.render_document(&path, cx)),

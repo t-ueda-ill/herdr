@@ -209,6 +209,7 @@ impl HerdrApp {
                     opened: Some((path, previous)),
                     tree_root: self.model.files.root.clone(),
                     host: Some(host),
+                    reload: false,
                 },
             );
         }
@@ -854,17 +855,12 @@ impl HerdrApp {
                         .child("changed on disk · reload")
                         .on_click(cx.listener({
                             let path = path.to_owned();
-                            move |this, _, window, cx| {
-                                // Why resolved before anything is reset: with
-                                // nowhere to read from, the edits must stay.
+                            move |this, _, _, cx| {
+                                // Why the edits stay until the read lands: a
+                                // refused read must not have dropped them.
                                 let Some(host) = this.document_host(&path) else {
                                     return;
                                 };
-                                if let Some(document) = this.model.document_mut(&path) {
-                                    document.text = document.saved.clone();
-                                    document.conflict = false;
-                                    document.revision.clear();
-                                }
                                 let method = requests::read_file_at(&host, &path, None);
                                 this.request(
                                     method,
@@ -873,18 +869,9 @@ impl HerdrApp {
                                         opened: None,
                                         tree_root: None,
                                         host: None,
+                                        reload: true,
                                     },
                                 );
-                                if let Some(editor) = this.editors.get(&path) {
-                                    let saved = this
-                                        .model
-                                        .document(&path)
-                                        .map(|d| d.saved.clone())
-                                        .unwrap_or_default();
-                                    editor.update(cx, |editor, cx| {
-                                        editor.set_value(saved, window, cx)
-                                    });
-                                }
                                 cx.notify();
                             }
                         })),

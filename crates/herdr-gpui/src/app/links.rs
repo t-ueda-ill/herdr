@@ -302,6 +302,7 @@ impl HerdrApp {
         self.set_surface_active(index, true);
         self.model = self.model.for_another_machine();
         self.editors.clear();
+        self.preview_texts.clear();
         self.images.clear();
         self.image_errors.clear();
         self.downloads.clear();

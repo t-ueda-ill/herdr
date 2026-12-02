@@ -65,11 +65,8 @@ impl HerdrApp {
     }
 
     /// The text preview of `path`, from the document's text, which follows
-    /// the editor's unsaved edits. Built again only when that text changed;
-    /// previews whose tab has closed are dropped.
+    /// the editor's unsaved edits. Built again only when that text changed.
     fn preview_text(&mut self, path: &str) -> &PreviewText {
-        let previews = &self.model.previews;
-        self.preview_texts.retain(|open, _| previews.contains(open));
         let text = self
             .model
             .document(path)

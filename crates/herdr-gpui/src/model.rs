@@ -499,6 +499,15 @@ impl Document {
         self.conflict = false;
     }
 
+    /// A reload the reader asked for was read: the disk's text replaces
+    /// unsaved edits, which were kept until now in case the read failed.
+    pub fn apply_reload(&mut self, text: String, revision: String) {
+        self.saved = text.clone();
+        self.text = text;
+        self.revision = revision;
+        self.conflict = false;
+    }
+
     /// The write succeeded with `revision`.
     pub fn apply_saved(&mut self, text: String, revision: String) {
         self.saved = text;
@@ -1528,6 +1537,14 @@ impl Model {
 
     pub fn document(&self, path: &str) -> Option<&Document> {
         self.documents.iter().find(|document| document.path == path)
+    }
+
+    /// Whether a read of `path` from `host` is for another file than the
+    /// open document, which an earlier read from elsewhere opened.
+    pub fn read_is_stale(&self, path: &str, host: &FileHost) -> bool {
+        self.document(path)
+            .and_then(|document| document.host.as_ref())
+            .is_some_and(|recorded| recorded != host)
     }
 
     /// Records where `path` was read from, once.
@@ -3216,6 +3233,35 @@ mod tests {
             model.documents_to_poll(),
             [("/a".to_owned(), "r1".to_owned(), None, None)]
         );
+    }
+
+    #[test]
+    fn a_reload_replaces_unsaved_edits_only_once_it_is_read() {
+        let mut document = Document::new("/a".into(), "disk".into(), "r1".into());
+        document.text = "mine".into();
+        document.apply_read("theirs".into(), "r2".into());
+        assert!(document.conflict);
+        assert_eq!(document.text, "mine", "a conflict keeps the edits");
+        document.apply_reload("theirs".into(), "r2".into());
+        assert_eq!(document.text, "theirs");
+        assert_eq!(document.saved, "theirs");
+        assert_eq!(document.revision, "r2");
+        assert!(!document.conflict);
+        assert!(!document.dirty());
+    }
+
+    #[test]
+    fn a_read_from_another_host_than_the_document_s_is_stale() {
+        let mut model = Model::default();
+        let container = FileHost::Pane("pc".into());
+        assert!(
+            !model.read_is_stale("/srv/a", &FileHost::Local),
+            "not open yet"
+        );
+        model.apply_document("/srv/a".into(), "x".into(), "r1".into(), None);
+        model.remember_host("/srv/a", container.clone());
+        assert!(!model.read_is_stale("/srv/a", &container));
+        assert!(model.read_is_stale("/srv/a", &FileHost::Local));
     }
 
     #[test]
