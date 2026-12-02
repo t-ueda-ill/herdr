@@ -10,6 +10,7 @@ pub(super) mod diff;
 mod image;
 pub(super) mod json;
 mod markdown;
+pub(super) mod notebook;
 pub(super) mod table;
 
 impl HerdrApp {
@@ -58,6 +59,7 @@ impl HerdrApp {
             }
             Some(PreviewKind::Ansi) => self.render_ansi_preview(path, cx),
             Some(PreviewKind::Cast | PreviewKind::CastGz) => self.render_cast_preview(path, cx),
+            Some(PreviewKind::Notebook) => self.render_notebook_preview(path, cx),
             // Why not an error: no tab opens for HTML or unknown kinds, and
             // drawing the source keeps the match total without a dead branch.
             Some(PreviewKind::Markdown | PreviewKind::Html) | None => {
@@ -92,6 +94,7 @@ impl HerdrApp {
                 self.sync_json(path, kind == PreviewKind::JsonLines);
             }
             Some(PreviewKind::Ansi) => self.sync_ansi(path),
+            Some(PreviewKind::Notebook) => self.sync_notebook(path),
             Some(kind @ (PreviewKind::Cast | PreviewKind::CastGz)) => {
                 self.sync_cast(path, kind == PreviewKind::CastGz, window);
             }

@@ -53,35 +53,43 @@ impl HerdrApp {
             .bg(rgb(palette.background))
             .font(terminal.font())
             .text_sm()
-            .children(view.lines.iter().map(|line| {
-                div()
-                    .flex()
-                    .flex_row()
-                    .whitespace_nowrap()
-                    .min_h(px(16.))
-                    .children(line.iter().map(|span| {
-                        let style = span.style;
-                        let mut foreground =
-                            resolve(style.foreground, palette).unwrap_or(palette.foreground);
-                        let mut background = resolve(style.background, palette);
-                        if style.inverse {
-                            let swapped = background.unwrap_or(palette.background);
-                            background = Some(foreground);
-                            foreground = swapped;
-                        }
-                        div()
-                            .text_color(rgb(foreground))
-                            .when_some(background, |this, background| this.bg(rgb(background)))
-                            .when(style.bold, |this| this.font_weight(gpui::FontWeight::BOLD))
-                            .when(style.italic, |this| this.italic())
-                            .when(style.underline, |this| this.underline())
-                            .when(style.dim, |this| this.opacity(0.6))
-                            .child(span.text.replace('\t', "    "))
-                    }))
-            }))
+            .children(draw_lines(&view.lines, palette))
             .when(view.truncated, |this| this.child(truncated_note()))
             .into_any_element()
     }
+}
+
+/// One row per line, each span in its colours and weight.
+pub(super) fn draw_lines<'a>(
+    lines: &'a [Line],
+    palette: &'a Palette,
+) -> impl Iterator<Item = gpui::Div> + 'a {
+    lines.iter().map(move |line| {
+        div()
+            .flex()
+            .flex_row()
+            .whitespace_nowrap()
+            .min_h(px(16.))
+            .children(line.iter().map(|span| {
+                let style = span.style;
+                let mut foreground =
+                    resolve(style.foreground, palette).unwrap_or(palette.foreground);
+                let mut background = resolve(style.background, palette);
+                if style.inverse {
+                    let swapped = background.unwrap_or(palette.background);
+                    background = Some(foreground);
+                    foreground = swapped;
+                }
+                div()
+                    .text_color(rgb(foreground))
+                    .when_some(background, |this, background| this.bg(rgb(background)))
+                    .when(style.bold, |this| this.font_weight(gpui::FontWeight::BOLD))
+                    .when(style.italic, |this| this.italic())
+                    .when(style.underline, |this| this.underline())
+                    .when(style.dim, |this| this.opacity(0.6))
+                    .child(span.text.replace('\t', "    "))
+            }))
+    })
 }
 
 fn resolve(color: Color, palette: &Palette) -> Option<Rgb> {

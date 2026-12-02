@@ -418,6 +418,8 @@ pub struct HerdrApp {
     cast_bytes: HashMap<String, Arc<Vec<u8>>>,
     /// Recording players, by path.
     casts: HashMap<String, preview::cast::CastPlayer>,
+    /// Read notebooks, by path.
+    notebooks: HashMap<String, preview::notebook::NotebookView>,
     search_input: Entity<InputState>,
     replace_input: Entity<InputState>,
     palette_input: Entity<InputState>,
@@ -643,6 +645,7 @@ impl HerdrApp {
             ansi_views: HashMap::new(),
             cast_bytes: HashMap::new(),
             casts: HashMap::new(),
+            notebooks: HashMap::new(),
             search_input,
             replace_input,
             palette_input: palette_input.clone(),

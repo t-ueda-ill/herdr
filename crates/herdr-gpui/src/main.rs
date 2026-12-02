@@ -22,6 +22,7 @@ mod graphics;
 mod input;
 mod json_tree;
 mod model;
+mod notebook;
 mod requests;
 mod save;
 mod selection;
