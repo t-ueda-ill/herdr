@@ -558,11 +558,12 @@ pub fn preview_list() -> Option<Method> {
 }
 
 /// Serves `root` over HTTP for a browser, through a pane when it runs off
-/// the host.
-pub fn preview_start(root: &str, pane_id: Option<&str>) -> Option<Method> {
+/// the host. With `entry`, an absolute path under `root`, the returned URL
+/// opens that file instead of the root's index.
+pub fn preview_start(root: &str, entry: Option<&str>, pane_id: Option<&str>) -> Option<Method> {
     method(
         "preview.start",
-        serde_json::json!({ "root": root, "pane_id": pane_id }),
+        serde_json::json!({ "root": root, "entry": entry, "pane_id": pane_id }),
     )
 }
 
@@ -1189,7 +1190,10 @@ mod tests {
         );
         assert!(matches!(preview_list(), Some(Method::PreviewList(_))));
         assert!(
-            matches!(preview_start("/r/site", None), Some(Method::PreviewStart(p)) if p.root == "/r/site")
+            matches!(preview_start("/r/site", None, None), Some(Method::PreviewStart(p)) if p.root == "/r/site" && p.entry.is_none())
+        );
+        assert!(
+            matches!(preview_start("/r", Some("/r/site/index.html"), Some("p1")), Some(Method::PreviewStart(p)) if p.root == "/r" && p.entry.as_deref() == Some("/r/site/index.html") && p.pane_id.as_deref() == Some("p1"))
         );
         assert!(
             matches!(preview_stop("pv1"), Some(Method::PreviewStop(p)) if p.preview_id == "pv1")
