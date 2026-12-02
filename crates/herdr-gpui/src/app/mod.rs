@@ -269,8 +269,9 @@ enum Pending {
         /// Where a first read went, recorded on the document for its later
         /// requests.
         host: Option<crate::model::FileHost>,
-        /// The text the reader asked to drop for the disk's, on a reload.
-        reload: Option<String>,
+        /// On a reload, the text the reader asked to drop for the disk's and
+        /// where it is read from.
+        reload: Option<(String, crate::model::FileHost)>,
     },
     /// A background reread of an open document from where it was read.
     Poll(crate::model::FileHost),
@@ -838,8 +839,9 @@ impl HerdrApp {
                     {
                         return;
                     }
-                    if let Some(asked) = reload {
-                        self.model.apply_reload(&path, text, revision, &asked);
+                    if let Some((asked, from)) = reload {
+                        self.model
+                            .apply_reload(&path, text, revision, &asked, &from);
                     } else {
                         self.model
                             .apply_document(path.clone(), text, revision, workspace);

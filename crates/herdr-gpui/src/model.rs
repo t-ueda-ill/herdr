@@ -1547,9 +1547,21 @@ impl Model {
             .is_some_and(|recorded| recorded != host)
     }
 
-    /// A reload of `path` was read. `asked` is the text the reader chose to
-    /// drop; edits typed while the read ran are kept as a conflict instead.
-    pub fn apply_reload(&mut self, path: &str, text: String, revision: String, asked: &str) {
+    /// A reload of `path` from `host` was read. `asked` is the text the
+    /// reader chose to drop; edits typed while the read ran are kept as a
+    /// conflict instead, and a document opened again from elsewhere is
+    /// another file.
+    pub fn apply_reload(
+        &mut self,
+        path: &str,
+        text: String,
+        revision: String,
+        asked: &str,
+        host: &FileHost,
+    ) {
+        if self.read_is_stale(path, host) {
+            return;
+        }
         let Some(document) = self.document_mut(path) else {
             return;
         };
@@ -3281,14 +3293,36 @@ mod tests {
         model.apply_document("/a".into(), "disk".into(), "r1".into(), None);
         model.document_mut("/a").unwrap().text = "asked away".into();
         model.document_mut("/a").unwrap().text = "typed after".into();
-        model.apply_reload("/a", "theirs".into(), "r2".into(), "asked away");
+        model.apply_reload(
+            "/a",
+            "theirs".into(),
+            "r2".into(),
+            "asked away",
+            &FileHost::Local,
+        );
         let document = model.document("/a").unwrap();
         assert_eq!(document.text, "typed after");
         assert!(document.conflict);
-        model.apply_reload("/a", "theirs".into(), "r2".into(), "typed after");
+        model.apply_reload(
+            "/a",
+            "theirs".into(),
+            "r2".into(),
+            "typed after",
+            &FileHost::Local,
+        );
         let document = model.document("/a").unwrap();
         assert_eq!(document.text, "theirs");
         assert!(!document.conflict);
+    }
+
+    #[test]
+    fn a_reload_from_another_host_than_the_reopened_document_s_is_dropped() {
+        let mut model = Model::default();
+        model.apply_document("/srv/a".into(), "x".into(), "r1".into(), None);
+        model.remember_host("/srv/a", FileHost::Local);
+        let container = FileHost::Pane("pc".into());
+        model.apply_reload("/srv/a", "theirs".into(), "r2".into(), "x", &container);
+        assert_eq!(model.document("/srv/a").unwrap().text, "x");
     }
 
     #[test]

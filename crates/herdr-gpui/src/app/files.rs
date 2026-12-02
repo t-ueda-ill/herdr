@@ -875,7 +875,7 @@ impl HerdrApp {
                                         opened: None,
                                         tree_root: None,
                                         host: None,
-                                        reload: asked,
+                                        reload: asked.map(|asked| (asked, host)),
                                     },
                                 );
                                 cx.notify();
