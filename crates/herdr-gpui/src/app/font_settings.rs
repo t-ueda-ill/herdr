@@ -40,7 +40,7 @@ pub(super) fn usable_font(
         fallbacks: crate::fonts::installed_names(&request.fallbacks, installed),
         ..request
     };
-    crate::fonts::pick(request, |family| {
+    crate::fonts::pick(request, installed, |family| {
         crate::fonts::check(family, installed, |found| advances(text_system, found))
     })
 }

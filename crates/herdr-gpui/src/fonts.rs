@@ -89,10 +89,13 @@ pub fn choose(overrides: &FontOverrides, settings: &crate::settings::Settings) -
 
 /// The first of `request`'s families that `verdict` passes, under the
 /// name `verdict` gives it, and what was wrong with each one passed over.
-/// When none passes, the platform's own family is used anyway: nothing
-/// else is left, and a failed one must not draw the grid.
+/// When none passes, the first of `spares` that does is used: a failed
+/// family must not draw the grid, since the platform would swap in a
+/// proportional one. Only when no spare passes either is the platform's
+/// own name used, as nothing better is left.
 pub fn pick(
     request: FontRequest,
+    spares: &[String],
     mut verdict: impl FnMut(&str) -> Result<String, FontProblem>,
 ) -> (FontChoice, Option<String>) {
     let mut skipped = Vec::new();
@@ -108,7 +111,9 @@ pub fn pick(
             Err(problem) => skipped.push(problem.describe(name)),
         }
     }
-    let family = family.unwrap_or_else(|| default_family().to_owned());
+    let family = family
+        .or_else(|| spares.iter().find_map(|name| verdict(name).ok()))
+        .unwrap_or_else(|| default_family().to_owned());
     let message = (!skipped.is_empty()).then(|| format!("{}; using {family}", skipped.join("; ")));
     let choice = FontChoice {
         family,
@@ -424,7 +429,7 @@ mod tests {
             "Segoe UI" => Some((3.0, 11.0)),
             _ => Some((7.0, 7.0)),
         };
-        let (choice, message) = pick(request, |name| check(name, &installed(), widths));
+        let (choice, message) = pick(request, &[], |name| check(name, &installed(), widths));
         assert_eq!(choice.family, "Consolas");
         assert_eq!(
             message.as_deref(),
@@ -439,7 +444,7 @@ mod tests {
             size: 14.0,
             fallbacks: Vec::new(),
         };
-        let (choice, message) = pick(request, |name| check(name, &[], |_| None));
+        let (choice, message) = pick(request, &[], |name| check(name, &[], |_| None));
         assert_eq!(choice.family, default_family());
         assert_eq!(
             message,
@@ -459,10 +464,32 @@ mod tests {
             size: 14.0,
             fallbacks: Vec::new(),
         };
-        let (choice, _) = pick(request, |name| {
+        let (choice, _) = pick(request, &[], |name| {
             check(name, &installed(), |_| Some((3.0, 11.0)))
         });
         assert_eq!(choice.family, default_family());
+    }
+
+    #[test]
+    fn when_no_family_asked_for_can_be_used_an_installed_monospaced_one_is() {
+        // Neither the user's family nor the platform's own is installed.
+        let request = FontRequest {
+            families: names(&["Nope", default_family()]),
+            size: 14.0,
+            fallbacks: Vec::new(),
+        };
+        let widths = |name: &str| match name {
+            "Consolas" => Some((7.0, 7.0)),
+            _ => Some((3.0, 11.0)),
+        };
+        let (choice, message) = pick(request, &names(&["Segoe UI", "Consolas"]), |name| {
+            check(name, &installed(), widths)
+        });
+        assert_eq!(choice.family, "Consolas");
+        assert_eq!(
+            message.as_deref(),
+            Some("font \"Nope\" is not installed; using Consolas")
+        );
     }
 
     #[test]
@@ -473,7 +500,7 @@ mod tests {
             fallbacks: Vec::new(),
         };
         let measure = |name: &str| (name == "Consolas").then_some((7.0, 7.0));
-        let (choice, message) = pick(request, |name| check(name, &installed(), measure));
+        let (choice, message) = pick(request, &[], |name| check(name, &installed(), measure));
         assert_eq!(choice.family, "Consolas");
         assert_eq!(
             message.as_deref(),
