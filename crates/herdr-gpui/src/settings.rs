@@ -46,6 +46,23 @@ pub struct Settings {
     pub skipped_update: Option<String>,
     /// The notes of the update just installed, shown once it runs.
     pub update_notes: Option<UpdateNotes>,
+    /// How files open, as rules read by `open_with::rules`. Kept as written
+    /// so one bad rule does not throw away the others or the rest of the
+    /// preferences.
+    #[serde(deserialize_with = "any_list", skip_serializing_if = "Vec::is_empty")]
+    pub open_with: Vec<serde_json::Value>,
+}
+
+/// A list, or nothing when the value is not one.
+fn any_list<'de, D>(deserializer: D) -> Result<Vec<serde_json::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Array(items) => items,
+        _ => Vec::new(),
+    })
 }
 
 /// Release notes kept across the restart that installs them.
@@ -69,6 +86,7 @@ impl Default for Settings {
             update_check: true,
             skipped_update: None,
             update_notes: None,
+            open_with: Vec::new(),
         }
     }
 }
@@ -137,6 +155,7 @@ mod tests {
                 version: "0.9.518".into(),
                 body: "notes".into(),
             }),
+            open_with: vec![serde_json::json!({"pattern": "*.pdf", "open": "app"})],
         };
         save_to(&file, &changed).unwrap();
         assert_eq!(load_from(&file), changed);
@@ -146,6 +165,14 @@ mod tests {
         assert!(partial.bell_tint, "a missing field takes its default");
         assert!(partial.vim_mode, "the editor starts in vim mode");
         assert!(partial.update_check, "updates are looked for by default");
+        std::fs::write(&file, r#"{"theme":"light","open_with":{"x":1}}"#).unwrap();
+        let odd = load_from(&file);
+        assert_eq!(
+            odd.theme,
+            Theme::Light,
+            "a malformed open_with keeps the rest"
+        );
+        assert!(odd.open_with.is_empty());
         std::fs::write(&file, "not json").unwrap();
         assert_eq!(load_from(&file), Settings::default());
         std::fs::remove_dir_all(dir).unwrap();
