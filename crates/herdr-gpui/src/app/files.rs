@@ -229,6 +229,52 @@ impl HerdrApp {
         cx: &mut Context<Self>,
     ) {
         use crate::open_with::Opener;
+        let outside = matches!(
+            opener,
+            Opener::Browser | Opener::App(_) | Opener::Terminal(_)
+        );
+        if outside && self.model.document(&path).is_some_and(|d| d.dirty()) {
+            self.overlay = Some(overlay::Overlay::UnsavedOpen { path, opener, line });
+            cx.notify();
+            return;
+        }
+        self.open_outside(path, opener, line, window, cx);
+    }
+
+    /// Answers the question about unsaved changes before opening `path`
+    /// outside the built-in editor: `Some(true)` saves first, `Some(false)`
+    /// opens what is on disk, `None` does not open it.
+    pub(super) fn answer_unsaved_open(
+        &mut self,
+        save: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(overlay::Overlay::UnsavedOpen { path, opener, line }) = self.overlay.take() else {
+            return;
+        };
+        match save {
+            Some(true) => {
+                if self.save_path(path.clone(), cx) {
+                    self.open_after_save = Some((path, opener, line));
+                }
+            }
+            Some(false) => self.open_outside(path, opener, line, window, cx),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// Opens `path` with `opener`, with no question about unsaved changes.
+    pub(super) fn open_outside(
+        &mut self,
+        path: String,
+        opener: crate::open_with::Opener,
+        line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::open_with::Opener;
         match opener {
             Opener::Editor => self.open_file(path, cx),
             Opener::Preview => {
@@ -246,7 +292,7 @@ impl HerdrApp {
                 {
                     self.model.files.selected = Some(path.clone());
                     self.refresh_details();
-                    self.open_in_browser(path, window, cx);
+                    self.open_in_browser(path, false, window, cx);
                 } else {
                     self.model.status =
                         "this server cannot serve a browser preview; opened in the editor".into();
@@ -293,8 +339,13 @@ impl HerdrApp {
         let MainTab::Document(path) = self.model.main_tab() else {
             return;
         };
+        self.save_path(path, cx);
+    }
+
+    /// Saves the open document at `path`; false when no save went out.
+    pub(super) fn save_path(&mut self, path: String, cx: &mut Context<Self>) -> bool {
         let Some(document) = self.model.document(&path) else {
-            return;
+            return false;
         };
         // The space the file came from, not the one shown now.
         let Some(workspace) = document
@@ -302,10 +353,10 @@ impl HerdrApp {
             .clone()
             .or_else(|| self.model.files.workspace_id.clone())
         else {
-            return;
+            return false;
         };
         let Some(snapshot) = self.model.snapshot.as_ref() else {
-            return;
+            return false;
         };
         let off_host = requests::off_host_pane(snapshot, &workspace).is_some();
         let method_name = if off_host {
@@ -316,7 +367,7 @@ impl HerdrApp {
         if !self.supports(method_name) {
             self.model.status = "this server cannot save files of this space".into();
             cx.notify();
-            return;
+            return false;
         }
         let method = requests::save_file(
             snapshot,
@@ -329,6 +380,7 @@ impl HerdrApp {
         self.request(method, Pending::Save { path, text });
         self.model.status = "saving…".into();
         cx.notify();
+        true
     }
 
     /// Reads open documents, the tree and its Git state again every
@@ -1010,7 +1062,7 @@ impl HerdrApp {
                         .text_color(rgb(color::accent()))
                         .child("preview")
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_in_browser(path.clone(), window, cx);
+                            this.open_in_browser(path.clone(), true, window, cx);
                         })),
                 )
             })
@@ -1042,12 +1094,13 @@ impl HerdrApp {
     }
 
     /// Serves the files tree's root to a browser and opens `path` there,
-    /// saving unsaved edits first so the page shows them; the preview's file
-    /// watch reloads the page once the save lands. Starting the same root
-    /// again reuses the running preview.
+    /// with `save_first` saving unsaved edits first so the page shows them;
+    /// the preview's file watch reloads the page once the save lands.
+    /// Starting the same root again reuses the running preview.
     pub(super) fn open_in_browser(
         &mut self,
         path: String,
+        save_first: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1067,7 +1120,8 @@ impl HerdrApp {
                 .as_ref()
                 .and_then(|snapshot| requests::off_host_pane(snapshot, workspace))
         });
-        if self.model.document(&path).is_some_and(|d| d.dirty())
+        if save_first
+            && self.model.document(&path).is_some_and(|d| d.dirty())
             && matches!(self.model.main_tab(), MainTab::Document(ref shown) if *shown == path)
         {
             self.save(&SaveFile, window, cx);

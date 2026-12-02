@@ -472,6 +472,8 @@ pub struct HerdrApp {
     /// Files opened in desktop apps through copies on this desktop.
     copies: Vec<external::ExternalCopy>,
     next_copy: u64,
+    /// A file to open outside the built-in editor once its save lands.
+    open_after_save: Option<(String, crate::open_with::Opener, Option<usize>)>,
     /// The download being saved on this machine: its id, next part and
     /// where it writes.
     saving: Option<(String, u64, crate::save::TreeSaver)>,
@@ -619,6 +621,7 @@ impl HerdrApp {
             open_rules: open_rules.0,
             copies: Vec::new(),
             next_copy: 0,
+            open_after_save: None,
             settings,
             bell_until: None,
             overlay: None,
@@ -772,6 +775,13 @@ impl HerdrApp {
                     return;
                 }
                 if let Pending::Save { path, .. } = &pending {
+                    if self
+                        .open_after_save
+                        .as_ref()
+                        .is_some_and(|(p, ..)| p == path)
+                    {
+                        self.open_after_save = None;
+                    }
                     if let Some(document) = self.model.document_mut(path) {
                         document.conflict = true;
                     }
@@ -818,8 +828,20 @@ impl HerdrApp {
                         self.editors.remove(&path);
                     }
                     self.request_git_status();
+                    if let Some((after, opener, line)) =
+                        self.open_after_save.take_if(|(after, ..)| *after == path)
+                    {
+                        self.open_outside(after, opener, line, window, cx);
+                    }
                 }
                 Err(error) => {
+                    if self
+                        .open_after_save
+                        .as_ref()
+                        .is_some_and(|(p, ..)| *p == path)
+                    {
+                        self.open_after_save = None;
+                    }
                     if let Some(document) = self.model.document_mut(&path) {
                         document.conflict = true;
                     }
