@@ -362,6 +362,7 @@ impl HerdrApp {
     }
 
     pub(super) fn poll(&mut self, cx: &mut Context<Self>) {
+        self.poll_copies();
         if self.toasts.expire(std::time::Instant::now()) {
             cx.notify();
         }
@@ -901,6 +902,10 @@ impl HerdrApp {
             .children(upload_choice)
             .child(tree)
             .children(self.render_details())
+            .children(
+                self.render_copies(cx)
+                    .map(|copies| div().px_3().child(copies)),
+            )
             .into_any_element()
     }
 

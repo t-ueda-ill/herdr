@@ -15,6 +15,7 @@ mod app;
 mod cast;
 mod cells;
 mod connection;
+mod copies;
 mod details;
 mod download;
 mod fonts;

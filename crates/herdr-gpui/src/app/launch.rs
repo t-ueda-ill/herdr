@@ -65,19 +65,19 @@ impl HerdrApp {
                 })
                 .detach();
             }
-            Handoff::Copy => {
-                self.model.status = format!(
-                    "{} is not reachable from this desktop; opening a copy comes in a later update",
-                    self.shown_path(&path)
-                );
-                cx.notify();
-            }
+            Handoff::Copy => match workspace {
+                Some(workspace) => self.open_copy(path, app, line, workspace, off_host, cx),
+                None => {
+                    self.model.status = "no space to copy the file from".into();
+                    cx.notify();
+                }
+            },
         }
     }
 
     /// Starts `app` on `file`, the desktop's path of `path`, and reports a
     /// start that fails or ends badly at once.
-    fn launch(
+    pub(super) fn launch(
         &mut self,
         path: String,
         file: String,

@@ -23,6 +23,8 @@ pub(super) enum Overlay {
     /// A machine whose herdr has a newer release or does not match this
     /// window.
     ServerUpdate(ServerUpdate),
+    /// A copy open in a desktop app was saved after its original changed.
+    CopyConflict(u64),
 }
 
 /// The card offering to update one machine's herdr.
@@ -600,6 +602,13 @@ impl HerdrApp {
                     }))
                     .into_any_element(),
             ),
+            Overlay::CopyConflict(id) => (
+                format!("{} changed on both sides", self.copy_name(*id)),
+                muted(
+                    "The original changed after the copy was opened, and the copy was saved too. Overwrite the original with the copy, keep both (the copy goes beside it under a conflict name and its saves stop going back), or discard the copy's changes and fetch the original."
+                        .into(),
+                ),
+            ),
             Overlay::Help => (
                 "Actions and keys".into(),
                 div()
@@ -718,6 +727,20 @@ impl HerdrApp {
                     ServerUpdateRun::Done(Err(_)) => vec![close("Close"), run("Update again")],
                     _ => vec![close("Close")],
                 }
+            }
+            Overlay::CopyConflict(id) => {
+                let id = *id;
+                let settle = |key, label, how| {
+                    button(key, label)
+                        .on_click(cx.listener(move |this, _, _, cx| this.settle_copy(id, how, cx)))
+                        .into_any_element()
+                };
+                vec![
+                    close("Later"),
+                    settle("copy-discard", "Discard", external::Settle::Discard),
+                    settle("copy-keep-both", "Keep both", external::Settle::KeepBoth),
+                    settle("copy-overwrite", "Overwrite", external::Settle::Overwrite),
+                ]
             }
             _ => vec![close("Close")],
         }
