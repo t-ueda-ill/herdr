@@ -408,6 +408,8 @@ pub struct HerdrApp {
     /// Text previews built for the open preview tabs, by path.
     preview_texts: HashMap<String, crate::model::PreviewText>,
     images: HashMap<String, Arc<gpui::Image>>,
+    /// Tables of the CSV and TSV previews, by path.
+    tables: HashMap<String, Entity<gpui_component::table::TableState<preview::table::TableView>>>,
     search_input: Entity<InputState>,
     replace_input: Entity<InputState>,
     palette_input: Entity<InputState>,
@@ -628,6 +630,7 @@ impl HerdrApp {
             editors: HashMap::new(),
             preview_texts: HashMap::new(),
             images: HashMap::new(),
+            tables: HashMap::new(),
             search_input,
             replace_input,
             palette_input: palette_input.clone(),

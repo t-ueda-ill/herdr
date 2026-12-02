@@ -7,6 +7,7 @@ use gpui::{Div, Font};
 pub(super) mod diff;
 mod image;
 mod markdown;
+pub(super) mod table;
 
 impl HerdrApp {
     /// A preview tab. Text kinds draw the text the document holds now, so
@@ -48,6 +49,7 @@ impl HerdrApp {
                 let font = self.terminal.read(cx).font();
                 diff::render(path, self.preview_text(path), font)
             }
+            Some(PreviewKind::Csv | PreviewKind::Tsv) => self.render_table_preview(path, cx),
             // Why not an error: no tab opens for HTML or unknown kinds, and
             // drawing the source keeps the match total without a dead branch.
             Some(PreviewKind::Markdown | PreviewKind::Html) | None => {
