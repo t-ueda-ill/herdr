@@ -658,7 +658,7 @@ pub struct PreviewText {
     source: String,
     pub shown: gpui::SharedString,
     pub lines: std::sync::Arc<[std::ops::Range<usize>]>,
-    /// The line with the most characters, which sets a row's width.
+    /// The line taking the most columns, which sets a row's width.
     pub widest: usize,
     pub truncated: bool,
 }
@@ -669,7 +669,7 @@ impl PreviewText {
         let widest = lines
             .iter()
             .enumerate()
-            .max_by_key(|(_, line)| text[(*line).clone()].chars().count())
+            .max_by_key(|(_, line)| unicode_width::UnicodeWidthStr::width(&text[(*line).clone()]))
             .map_or(0, |(index, _)| index);
         let (shown, _) = preview_text(text);
         Self {
@@ -3346,6 +3346,8 @@ mod tests {
         let small = PreviewText::new("a\nlongest\nb");
         assert!(!small.truncated);
         assert_eq!(small.widest, 1);
+        let wide = PreviewText::new("abcdefgh\n日本語の行");
+        assert_eq!(wide.widest, 1, "full-width characters take two columns");
         assert_eq!(small.shown.as_ref(), "a\nlongest\nb");
         assert_eq!(&small.shown[small.lines[2].clone()], "b");
     }

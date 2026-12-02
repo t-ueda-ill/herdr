@@ -91,21 +91,25 @@ pub fn file_host(snapshot: &ClientShellSnapshot, workspace_id: &str) -> FileHost
 }
 
 /// Where a document's requests go: where it was read from, or the space's
-/// current host before that is recorded. `None` when its pane has closed.
-/// Why not the host instead: the same path there is another file.
+/// current host before that is recorded. Why a recorded pane is kept even
+/// when the snapshot no longer lists it: a pane moved to another space
+/// answers to its old id, and the server refuses a closed one, where the
+/// host would serve another file at the same path.
 pub fn document_host(
     snapshot: &ClientShellSnapshot,
     recorded: Option<&FileHost>,
     workspace_id: &str,
-) -> Option<FileHost> {
-    match recorded {
-        Some(FileHost::Pane(pane_id)) => snapshot
-            .panes
-            .iter()
-            .any(|pane| pane.pane_id == *pane_id)
-            .then(|| FileHost::Pane(pane_id.clone())),
-        Some(FileHost::Local) => Some(FileHost::Local),
-        None => Some(file_host(snapshot, workspace_id)),
+) -> FileHost {
+    recorded
+        .cloned()
+        .unwrap_or_else(|| file_host(snapshot, workspace_id))
+}
+
+/// Whether the snapshot lists `host`'s pane under the id it was recorded by.
+pub fn host_listed(snapshot: &ClientShellSnapshot, host: &FileHost) -> bool {
+    match host {
+        FileHost::Pane(pane_id) => snapshot.panes.iter().any(|pane| pane.pane_id == *pane_id),
+        FileHost::Local => true,
     }
 }
 
@@ -1096,26 +1100,31 @@ mod tests {
         let container = FileHost::Pane("pa".into());
         assert_eq!(
             document_host(&snapshot, Some(&container), "a"),
-            Some(container.clone()),
+            container,
             "the active pane being local does not move the file"
         );
         snapshot.panes[0].container = Some("app".into());
         assert_eq!(
             document_host(&snapshot, Some(&FileHost::Local), "a"),
-            Some(FileHost::Local),
+            FileHost::Local,
             "the active pane moving off-host does not move the file"
         );
         assert_eq!(
             document_host(&snapshot, None, "a"),
-            Some(container.clone()),
+            container,
             "a document read before it was recorded follows the space"
         );
+        assert!(host_listed(&snapshot, &container));
+        assert!(host_listed(&snapshot, &FileHost::Local));
         snapshot.panes.clear();
         assert_eq!(
             document_host(&snapshot, Some(&container), "a"),
-            None,
-            "a closed pane is not replaced by the host"
+            container,
+            "a pane gone from the snapshot is asked for still: one moved to \
+             another space answers to its old id, and a closed one is refused \
+             by the server rather than replaced by the host"
         );
+        assert!(!host_listed(&snapshot, &container));
     }
 
     #[test]
