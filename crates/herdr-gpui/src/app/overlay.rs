@@ -25,6 +25,13 @@ pub(super) enum Overlay {
     ServerUpdate(ServerUpdate),
     /// A copy open in a desktop app was saved after its original changed.
     CopyConflict(u64),
+    /// A file with unsaved changes is about to open outside the built-in
+    /// editor, which would not see them.
+    UnsavedOpen {
+        path: String,
+        opener: crate::open_with::Opener,
+        line: Option<usize>,
+    },
 }
 
 /// The card offering to update one machine's herdr.
@@ -609,6 +616,13 @@ impl HerdrApp {
                         .into(),
                 ),
             ),
+            Overlay::UnsavedOpen { path, .. } => (
+                format!("{} has unsaved changes", self.shown_path(path)),
+                muted(
+                    "It opens outside the built-in editor, which reads the file on disk. Save first to open it with your changes."
+                        .into(),
+                ),
+            ),
             Overlay::Help => (
                 "Actions and keys".into(),
                 div()
@@ -727,6 +741,20 @@ impl HerdrApp {
                     ServerUpdateRun::Done(Err(_)) => vec![close("Close"), run("Update again")],
                     _ => vec![close("Close")],
                 }
+            }
+            Overlay::UnsavedOpen { .. } => {
+                let answer = |key, label, save: Option<bool>| {
+                    button(key, label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.answer_unsaved_open(save, window, cx)
+                        }))
+                        .into_any_element()
+                };
+                vec![
+                    answer("unsaved-cancel", "Cancel", None),
+                    answer("unsaved-open", "Open without saving", Some(false)),
+                    answer("unsaved-save", "Save and open", Some(true)),
+                ]
             }
             Overlay::CopyConflict(id) => {
                 let id = *id;

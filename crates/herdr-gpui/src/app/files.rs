@@ -233,6 +233,52 @@ impl HerdrApp {
         cx: &mut Context<Self>,
     ) {
         use crate::open_with::Opener;
+        let outside = matches!(
+            opener,
+            Opener::Browser | Opener::App(_) | Opener::Terminal(_)
+        );
+        if outside && self.model.document(&path).is_some_and(|d| d.dirty()) {
+            self.overlay = Some(overlay::Overlay::UnsavedOpen { path, opener, line });
+            cx.notify();
+            return;
+        }
+        self.open_outside(path, opener, line, window, cx);
+    }
+
+    /// Answers the question about unsaved changes before opening `path`
+    /// outside the built-in editor: `Some(true)` saves first, `Some(false)`
+    /// opens what is on disk, `None` does not open it.
+    pub(super) fn answer_unsaved_open(
+        &mut self,
+        save: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(overlay::Overlay::UnsavedOpen { path, opener, line }) = self.overlay.take() else {
+            return;
+        };
+        match save {
+            Some(true) => {
+                if self.save_document(path.clone(), None, cx) {
+                    self.open_after_save = Some((path, opener, line));
+                }
+            }
+            Some(false) => self.open_outside(path, opener, line, window, cx),
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// Opens `path` with `opener`, with no question about unsaved changes.
+    pub(super) fn open_outside(
+        &mut self,
+        path: String,
+        opener: crate::open_with::Opener,
+        line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::open_with::Opener;
         match opener {
             Opener::Editor => self.open_file(path, cx),
             Opener::Preview => {
@@ -251,7 +297,7 @@ impl HerdrApp {
                 {
                     self.model.files.selected = Some(path.clone());
                     self.refresh_details();
-                    self.open_in_browser(path, cx);
+                    self.open_in_browser(path, false, cx);
                 } else {
                     self.model.status =
                         "this server cannot serve a browser preview; opened in the editor".into();
@@ -1014,7 +1060,7 @@ impl HerdrApp {
                         .text_color(rgb(color::accent()))
                         .child("preview")
                         .on_click(cx.listener(move |this, _, _window, cx| {
-                            this.open_in_browser(path.clone(), cx);
+                            this.open_in_browser(path.clone(), true, cx);
                         })),
                 )
             })
@@ -1046,10 +1092,16 @@ impl HerdrApp {
     }
 
     /// Serves the tree root `path` was opened under to a browser and opens
-    /// `path` there. Unsaved edits are saved first and the preview starts
-    /// only once the save lands, so a refused save never shows the old
-    /// file. Starting the same root again reuses the running preview.
-    pub(super) fn open_in_browser(&mut self, path: String, cx: &mut Context<Self>) {
+    /// `path` there. With `save_first`, unsaved edits are saved first and
+    /// the preview starts only once the save lands, so a refused save never
+    /// shows the old file; without it the caller has already asked about
+    /// them. Starting the same root again reuses the running preview.
+    pub(super) fn open_in_browser(
+        &mut self,
+        path: String,
+        save_first: bool,
+        cx: &mut Context<Self>,
+    ) {
         if !self.link().target.serves_previews_here() {
             self.model.status = PREVIEW_ELSEWHERE.into();
             cx.notify();
@@ -1068,7 +1120,7 @@ impl HerdrApp {
         let Some(method) = requests::preview_start(&root, Some(&path), pane.as_deref()) else {
             return;
         };
-        if self.model.document(&path).is_some_and(|d| d.dirty()) {
+        if save_first && self.model.document(&path).is_some_and(|d| d.dirty()) {
             // The save says why when it is refused or fails.
             self.save_document(path, Some(Box::new(method)), cx);
             return;
