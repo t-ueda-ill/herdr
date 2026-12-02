@@ -109,12 +109,12 @@ fn style_of(cell: &CellData, palette: &Palette) -> (Rgb, Option<Rgb>, u16) {
 fn is_other_half(wide: &CellData, cell: &CellData) -> bool {
     match cell.symbol.as_str() {
         "" => true,
-        // Why an emoji with its presentation selector is held to its own
-        // style: the terminal may give it one cell, as it does `⚠️`, and the
-        // blank after it is then a cell of its own that may be coloured.
-        " " if wide.symbol.contains('\u{fe0f}') => {
-            cell.bg == wide.bg && cell.modifier == wide.modifier
-        }
+        // Why not after an emoji with its presentation selector: the
+        // terminal gives `⚠️` one cell unless grapheme clustering is on, so
+        // the blank after it is a cell of its own. With clustering on, a
+        // server that sends the other half as " " gets the emoji drawn in
+        // one cell, a smaller fault than eating a real cell.
+        " " if wide.symbol.contains('\u{fe0f}') => false,
         " " => true,
         _ => false,
     }
@@ -319,19 +319,21 @@ mod tests {
     }
 
     #[test]
-    fn a_blank_styled_unlike_the_character_before_it_keeps_its_own_cell() {
-        // A narrow emoji the font draws two wide, then a highlighted space:
-        // the space is a cell of its own, not the emoji's other half.
+    fn a_blank_after_an_emoji_with_its_presentation_selector_keeps_its_own_cell() {
+        // The terminal gives `⚠️` one cell, so the blank after it is a cell
+        // of its own, styled like it or not.
         let themed = 0x02_10_10_10;
         let frame = FrameData {
             cells: vec![
                 cell("⚠️", 0, themed, 0),
                 cell(" ", 0, 0x02_aa_00_00, 0),
+                cell("⚠️", 0, themed, 0),
+                cell(" ", 0, themed, 0),
                 cell("漢", 0, themed, 0),
                 // A server with a theme's background sends the half in it.
                 cell(" ", 0, themed, 0),
             ],
-            width: 4,
+            width: 6,
             height: 1,
             cursor: None,
             hyperlinks: Vec::new(),
@@ -347,7 +349,9 @@ mod tests {
             vec![
                 (0, 1, "⚠️", Some(0x101010)),
                 (1, 1, " ", Some(0xaa0000)),
-                (2, 2, "漢", Some(0x101010)),
+                (2, 1, "⚠️", Some(0x101010)),
+                (3, 1, " ", Some(0x101010)),
+                (4, 2, "漢", Some(0x101010)),
             ]
         );
     }
