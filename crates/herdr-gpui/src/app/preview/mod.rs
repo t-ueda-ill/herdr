@@ -5,6 +5,7 @@ use crate::model::PreviewKind;
 use gpui::Div;
 
 pub(super) mod ansi;
+pub(super) mod cast;
 pub(super) mod diff;
 mod image;
 pub(super) mod json;
@@ -14,7 +15,7 @@ pub(super) mod table;
 impl HerdrApp {
     /// A preview tab. Text kinds draw the text the document holds now, so
     /// edits show before they are saved; images draw their bytes.
-    pub(super) fn render_preview(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_preview(&mut self, path: &str, cx: &mut Context<Self>) -> AnyElement {
         let kind = crate::model::preview_kind(path);
         let edit_path = path.to_owned();
         let header = div()
@@ -56,6 +57,7 @@ impl HerdrApp {
                 self.render_json_preview(path, self.terminal.read(cx).font(), cx)
             }
             Some(PreviewKind::Ansi) => self.render_ansi_preview(path, cx),
+            Some(PreviewKind::Cast | PreviewKind::CastGz) => self.render_cast_preview(path, cx),
             Some(PreviewKind::Markdown) | None => {
                 markdown::render(path, self.preview_source(path, cx))
             }
@@ -88,6 +90,9 @@ impl HerdrApp {
                 self.sync_json(path, kind == PreviewKind::JsonLines, cx);
             }
             Some(PreviewKind::Ansi) => self.sync_ansi(path, cx),
+            Some(kind @ (PreviewKind::Cast | PreviewKind::CastGz)) => {
+                self.sync_cast(path, kind == PreviewKind::CastGz, window, cx);
+            }
             _ => {}
         }
     }

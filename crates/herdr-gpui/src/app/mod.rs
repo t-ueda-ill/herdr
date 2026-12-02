@@ -400,6 +400,10 @@ pub struct HerdrApp {
     json_views: HashMap<String, preview::json::JsonView>,
     /// Parsed ANSI logs, by path.
     ansi_views: HashMap<String, preview::ansi::AnsiView>,
+    /// Bytes of compressed recordings, by path.
+    cast_bytes: HashMap<String, Arc<Vec<u8>>>,
+    /// Recording players, by path.
+    casts: HashMap<String, preview::cast::CastPlayer>,
     search_input: Entity<InputState>,
     replace_input: Entity<InputState>,
     palette_input: Entity<InputState>,
@@ -556,6 +560,8 @@ impl HerdrApp {
             tables: HashMap::new(),
             json_views: HashMap::new(),
             ansi_views: HashMap::new(),
+            cast_bytes: HashMap::new(),
+            casts: HashMap::new(),
             search_input,
             replace_input,
             palette_input: palette_input.clone(),
@@ -798,11 +804,7 @@ impl HerdrApp {
                 if let ResponseResult::FileBytes { data, .. } = result {
                     use base64::Engine as _;
                     match base64::engine::general_purpose::STANDARD.decode(data) {
-                        Ok(bytes) => {
-                            let format = image_format(&path);
-                            self.images
-                                .insert(path, Arc::new(gpui::Image::from_bytes(format, bytes)));
-                        }
+                        Ok(bytes) => self.bytes_loaded(path, bytes),
                         Err(error) => self.fail_image(path, format!("bad image data: {error}")),
                     }
                 }

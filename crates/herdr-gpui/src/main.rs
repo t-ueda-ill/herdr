@@ -12,6 +12,7 @@
 
 mod ansi;
 mod app;
+mod cast;
 mod cells;
 mod connection;
 mod details;
