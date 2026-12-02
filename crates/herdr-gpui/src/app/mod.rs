@@ -29,6 +29,7 @@ use crate::model::{
 use crate::requests;
 use crate::terminal::{TerminalEvent, TerminalPane};
 
+mod external;
 mod files;
 mod launch;
 mod layout;
@@ -350,6 +351,8 @@ enum Pending {
     UploadBegin(Box<crate::upload::Plan>),
     UploadWrite,
     UploadFinish,
+    /// A step of a copy kept for a desktop app.
+    Copy(u64, external::CopyStep),
     Ignore,
 }
 
@@ -463,6 +466,9 @@ pub struct HerdrApp {
     settings: crate::settings::Settings,
     /// The `open_with` rules read from the preferences.
     open_rules: Vec<crate::open_with::Rule>,
+    /// Files opened in desktop apps through copies on this desktop.
+    copies: Vec<external::ExternalCopy>,
+    next_copy: u64,
     /// The download being saved on this machine: its id, next part and
     /// where it writes.
     saving: Option<(String, u64, crate::save::TreeSaver)>,
@@ -507,6 +513,10 @@ impl HerdrApp {
         let palette_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Type a command, agent or space"));
         let mut subscriptions = vec![cx.subscribe_in(&terminal, window, Self::on_terminal)];
+        subscriptions.push(cx.on_app_quit(|this, _| {
+            this.clean_copies();
+            async {}
+        }));
         subscriptions.push(cx.subscribe_in(
             &palette_input,
             window,
@@ -604,6 +614,8 @@ impl HerdrApp {
             clear_card_input: false,
             closed_notices: overlay::closed_from_seen(&settings.seen_release_notes),
             open_rules: open_rules.0,
+            copies: Vec::new(),
+            next_copy: 0,
             settings,
             bell_until: None,
             overlay: None,
@@ -685,6 +697,10 @@ impl HerdrApp {
                 // reread every two seconds would cover every other message.
                 if let Pending::GitStatus(root) = pending {
                     self.not_git = Some(root);
+                    return;
+                }
+                if let Pending::Copy(id, step) = pending {
+                    self.copy_answer(id, step, Err(error), cx);
                     return;
                 }
                 if let Pending::SaveStream = pending {
@@ -883,6 +899,7 @@ impl HerdrApp {
                 }
             }
             Pending::UploadWrite => self.continue_upload(),
+            Pending::Copy(id, step) => self.copy_answer(id, step, Ok(result), cx),
             Pending::SplitRatio => self.send_split_ratio(),
             Pending::PickerList => self.on_picker_list(result),
             Pending::SaveStream => self.continue_save(result),
