@@ -181,6 +181,57 @@ impl HerdrApp {
         }
     }
 
+    /// Opens `path` the way the user's `open_with` rules, or the defaults,
+    /// say. This is for the user's own opens (a click, Enter, the palette);
+    /// links that name a place, such as a preview's "edit", call
+    /// `open_file` or the preview directly.
+    pub(super) fn open_by_rules(
+        &mut self,
+        path: String,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::open_with::Opener;
+        let relative = self.model.files.root.as_deref().and_then(|root| {
+            path.strip_prefix(root.trim_end_matches(['/', '\\']))
+                .filter(|rest| rest.starts_with(['/', '\\']))
+                .map(|rest| rest.trim_start_matches(['/', '\\']).to_owned())
+        });
+        match crate::open_with::choose(&self.open_rules, &path, relative.as_deref()) {
+            Opener::Editor => self.open_file(path, cx),
+            Opener::Preview => {
+                let direct =
+                    crate::model::preview_kind(&path).is_some_and(|kind| kind.opens_directly());
+                self.open_file(path.clone(), cx);
+                if !direct && crate::model::preview_kind(&path).is_some() {
+                    self.model.open_preview(&path);
+                }
+            }
+            Opener::Browser => {
+                if crate::model::browser_preview_root(self.model.preview_tree_root(&path), &path)
+                    .is_some()
+                    && self.supports("preview.start")
+                    && self.link().target.serves_previews_here()
+                {
+                    self.model.files.selected = Some(path.clone());
+                    self.refresh_details();
+                    self.open_in_browser(path, cx);
+                } else {
+                    self.model.status =
+                        "this server cannot serve a browser preview; opened in the editor".into();
+                    self.open_file(path, cx);
+                }
+            }
+            Opener::Terminal(_) | Opener::App(_) => {
+                self.model.status = format!(
+                    "opening {} outside herdr comes in a later update",
+                    self.shown_path(&path)
+                );
+                cx.notify();
+            }
+        }
+    }
+
     pub(super) fn open_file(&mut self, path: String, cx: &mut Context<Self>) {
         self.model.files.selected = Some(path.clone());
         self.refresh_details();
@@ -767,7 +818,7 @@ impl HerdrApp {
                             },
                         ))
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if directory {
                             this.model.files.selected = Some(path.clone());
                             this.refresh_details();
@@ -778,7 +829,7 @@ impl HerdrApp {
                             }
                             cx.notify();
                         } else {
-                            this.open_file(path.clone(), cx);
+                            this.open_by_rules(path.clone(), window, cx);
                         }
                     }))
             }));

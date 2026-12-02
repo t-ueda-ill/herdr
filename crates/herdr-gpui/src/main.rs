@@ -23,6 +23,7 @@ mod input;
 mod json_tree;
 mod model;
 mod notebook;
+mod open_with;
 mod requests;
 mod save;
 mod selection;

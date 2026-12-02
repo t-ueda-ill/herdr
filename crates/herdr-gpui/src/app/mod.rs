@@ -484,6 +484,8 @@ pub struct HerdrApp {
     font_suggestions: Option<font_settings::FontSuggestions>,
     /// Rewrites the size field with the size kept on the next frame.
     normalize_font_size: bool,
+    /// The `open_with` rules read from the preferences.
+    open_rules: Vec<crate::open_with::Rule>,
     /// The download being saved on this machine: its id, next part and
     /// where it writes.
     saving: Option<(String, u64, crate::save::TreeSaver)>,
@@ -626,6 +628,7 @@ impl HerdrApp {
                 },
             ));
         }
+        let open_rules = crate::open_with::rules(&settings.open_with);
         let links = machines
             .into_iter()
             .map(|machine| links::Link::new(machine.target, machine.session, machine.label))
@@ -676,6 +679,7 @@ impl HerdrApp {
             picker_focus: cx.focus_handle(),
             clear_card_input: false,
             closed_notices: overlay::closed_from_seen(&settings.seen_release_notes),
+            open_rules: open_rules.0,
             settings,
             font_overrides,
             font_input,
@@ -702,6 +706,15 @@ impl HerdrApp {
             update: Default::default(),
             server_updates: Default::default(),
         };
+        if !open_rules.1.is_empty() {
+            app.toasts.push(crate::model::Toast {
+                title: "some open_with rules were skipped".into(),
+                body: Some(open_rules.1.join("\n")),
+                machine: app.active,
+                pane_id: None,
+                at: std::time::Instant::now(),
+            });
+        }
         app.model.layer = startup.layer;
         app.startup = Some(startup);
         app.model.status = format!("connecting to {}…", app.link().label);
@@ -1157,7 +1170,7 @@ impl HerdrApp {
                                 }
                             }
                         } else if key == "enter" {
-                            self.open_file(row.path, cx);
+                            self.open_by_rules(row.path, window, cx);
                             if let Some(editor) = self
                                 .editors
                                 .get(&self.model.files.selected.clone().unwrap_or_default())

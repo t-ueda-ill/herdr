@@ -3080,6 +3080,7 @@ dependencies = [
  "env_logger",
  "flate2",
  "ghostty-vt",
+ "globset",
  "gpui-component",
  "gpui-kit-assets",
  "gpui-pre",
