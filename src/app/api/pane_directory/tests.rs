@@ -321,6 +321,7 @@ fn probed(
             path: "/work/a.rs".into(),
             line: None,
             mode: crate::api::schema::OpenFileMode::Editor,
+            run: None,
             environment,
             cwd: Some("/work".into()),
             probe,

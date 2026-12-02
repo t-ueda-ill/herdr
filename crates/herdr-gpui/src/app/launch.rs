@@ -148,10 +148,53 @@ impl HerdrApp {
         .detach();
     }
 
+    /// Runs `argv` on `path` where the file is, over the space's pane, as
+    /// the terminal's editor opens.
+    pub(super) fn open_in_terminal(
+        &mut self,
+        path: String,
+        argv: Vec<String>,
+        line: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
+        let request = self
+            .model
+            .files
+            .workspace_id
+            .as_deref()
+            .and_then(|workspace| {
+                self.model.snapshot.as_ref().and_then(|snapshot| {
+                    requests::open_file_with(snapshot, workspace, &path, line, &argv)
+                })
+            });
+        match request {
+            Some((name, method)) if self.supports(name) => {
+                self.model.main = Some(MainTab::Terminals);
+                self.request(method, Pending::OpenedWith(path, argv.join(" ")));
+            }
+            Some(_) => {
+                self.open_failed(
+                    &path,
+                    &argv.join(" "),
+                    "this server cannot run a command on a file; update herdr there",
+                    cx,
+                );
+            }
+            None => self.model.status = "no pane to run the command in".into(),
+        }
+        cx.notify();
+    }
+
     /// Tells that `path` did not open with `command`, with a way to open it
     /// in the built-in editor instead. Why not switch by itself: the user
     /// asked for that application, and a silent switch would hide the fault.
-    fn open_failed(&mut self, path: &str, command: &str, error: &str, cx: &mut Context<Self>) {
+    pub(super) fn open_failed(
+        &mut self,
+        path: &str,
+        command: &str,
+        error: &str,
+        cx: &mut Context<Self>,
+    ) {
         self.model.status = format!("could not open {}", self.shown_path(path));
         self.toasts.push(crate::model::Toast {
             title: format!("could not open {}", self.shown_path(path)),

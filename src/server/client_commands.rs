@@ -53,6 +53,11 @@ const FILE_INSIGHT_METHODS: [&str; 3] = ["file.diff", "file.read_bytes", "files.
 /// from `OFFHOST_FILE_VIEWER_METHODS`.
 const OFFHOST_WRITE_METHODS: [&str; 1] = ["pane.file.write"];
 
+/// A client's program on a file: the host method with the file viewer, the
+/// pane one with the off-host file viewer.
+const OPEN_FILE_WITH_METHOD: &str = "pane.open_file_with";
+const OFFHOST_OPEN_FILE_WITH_METHOD: &str = "pane.directory.open_file_with";
+
 /// What the endpoint welcome advertises. Why not shrink
 /// `supported_client_shell_method_names` instead: method shapes are frozen on
 /// every platform. A client treats an unadvertised method as missing and
@@ -78,13 +83,16 @@ fn advertised_method_names(
         .copied()
         .filter(|method| {
             file_viewer_supported
-                || !(FILE_VIEWER_METHODS.contains(method) || FILE_INSIGHT_METHODS.contains(method))
+                || !(FILE_VIEWER_METHODS.contains(method)
+                    || FILE_INSIGHT_METHODS.contains(method)
+                    || *method == OPEN_FILE_WITH_METHOD)
         })
         .filter(|method| {
             offhost_supported
                 || !(OFFHOST_FILE_VIEWER_METHODS.contains(method)
                     || OFFHOST_DETAILS_METHODS.contains(method)
-                    || OFFHOST_WRITE_METHODS.contains(method))
+                    || OFFHOST_WRITE_METHODS.contains(method)
+                    || *method == OFFHOST_OPEN_FILE_WITH_METHOD)
         })
         .filter(|method| open_at_line_supported || !FILE_OPEN_AT_LINE_METHODS.contains(method))
         .collect()
@@ -390,6 +398,19 @@ mod tests {
             );
         }
         assert_eq!(details_actual, details, "files details method shapes");
+        let open_with: BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-method-shapes-open-with.json"
+        )))
+        .expect("open with endpoint method shape fixture");
+        let mut open_with_actual = BTreeMap::new();
+        for method in [OFFHOST_OPEN_FILE_WITH_METHOD, OPEN_FILE_WITH_METHOD] {
+            open_with_actual.insert(
+                method.to_owned(),
+                actual.remove(method).expect("open with method"),
+            );
+        }
+        assert_eq!(open_with_actual, open_with, "open with method shapes");
 
         let file_viewer: BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -614,7 +635,8 @@ mod tests {
                 "files.replace",
                 "files.search",
                 "files.stat",
-                "pane.open_editor"
+                "pane.open_editor",
+                "pane.open_file_with"
             ]
         );
     }
@@ -637,6 +659,7 @@ mod tests {
                 "pane.directory.list",
                 "pane.directory.open_editor",
                 "pane.directory.open_file",
+                "pane.directory.open_file_with",
                 "pane.file.read",
                 "pane.file.stat",
                 "pane.file.write"

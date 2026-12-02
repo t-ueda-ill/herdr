@@ -351,6 +351,9 @@ enum Pending {
     UploadBegin(Box<crate::upload::Plan>),
     UploadWrite,
     UploadFinish,
+    /// A command run on a file over a pane: the file, and the command for a
+    /// failure's notice.
+    OpenedWith(String, String),
     /// A step of a copy kept for a desktop app.
     Copy(u64, external::CopyStep),
     Ignore,
@@ -699,6 +702,10 @@ impl HerdrApp {
                     self.not_git = Some(root);
                     return;
                 }
+                if let Pending::OpenedWith(path, command) = &pending {
+                    self.open_failed(path, command, &error, cx);
+                    return;
+                }
                 if let Pending::Copy(id, step) = pending {
                     self.copy_answer(id, step, Err(error), cx);
                     return;
@@ -900,6 +907,7 @@ impl HerdrApp {
             }
             Pending::UploadWrite => self.continue_upload(),
             Pending::Copy(id, step) => self.copy_answer(id, step, Ok(result), cx),
+            Pending::OpenedWith(..) => {}
             Pending::SplitRatio => self.send_split_ratio(),
             Pending::PickerList => self.on_picker_list(result),
             Pending::SaveStream => self.continue_save(result),

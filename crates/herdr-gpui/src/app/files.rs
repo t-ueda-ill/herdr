@@ -254,13 +254,7 @@ impl HerdrApp {
                 }
             }
             Opener::App(app) => self.open_in_app(path, app, line, window, cx),
-            Opener::Terminal(_) => {
-                self.model.status = format!(
-                    "opening {} in a terminal command comes in a later update",
-                    self.shown_path(&path)
-                );
-                cx.notify();
-            }
+            Opener::Terminal(argv) => self.open_in_terminal(path, argv, line, cx),
         }
     }
 

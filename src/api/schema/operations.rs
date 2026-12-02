@@ -201,6 +201,7 @@ mod tests {
             "pane.edit_scrollback",
             "pane.open_editor",
             "pane.open_file",
+            "pane.open_file_with",
             "pane.focus",
             "pane.input.set",
             "pane.rename",

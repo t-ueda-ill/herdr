@@ -206,10 +206,24 @@ impl App {
                 );
             }
             Method::PaneDirectoryOpenEditor(params) => {
-                self.start_pane_editor_probe(id, params.into(), respond_to);
+                self.start_pane_editor_probe(id, params.into(), None, respond_to);
             }
             Method::PaneDirectoryOpenFile(params) => {
-                self.start_pane_editor_probe(id, params, respond_to);
+                self.start_pane_editor_probe(id, params, None, respond_to);
+            }
+            Method::PaneDirectoryOpenFileWith(params) => {
+                if params.argv.first().is_none_or(String::is_empty) {
+                    let _ =
+                        respond_to.send(encode_error(id, "invalid_params", "argv needs a program"));
+                    return true;
+                }
+                let open = PaneDirectoryOpenFileParams {
+                    pane_id: params.pane_id,
+                    path: params.path,
+                    line: params.line,
+                    mode: OpenFileMode::Editor,
+                };
+                self.start_pane_editor_probe(id, open, Some(params.argv), respond_to);
             }
             _ => return false,
         }
@@ -328,6 +342,7 @@ impl App {
         &mut self,
         id: String,
         params: PaneDirectoryOpenFileParams,
+        run: Option<Vec<String>>,
         respond_to: Sender<String>,
     ) {
         let captured = ensure_platform_supported()
@@ -350,6 +365,7 @@ impl App {
             path: params.path,
             line: params.line,
             mode: params.mode,
+            run,
             target,
             respond_to,
             _permit: permit,
@@ -370,6 +386,7 @@ impl App {
                         path: job.path,
                         line: job.line,
                         mode: job.mode,
+                        run: job.run,
                         environment: job.target.environment,
                         cwd: job.target.cwd,
                         probe,
@@ -452,6 +469,7 @@ impl App {
             path,
             line,
             mode,
+            run,
             environment,
             cwd,
             probe,
@@ -470,7 +488,10 @@ impl App {
             let environment = environment.prepared_for_spawn();
             // Why not always `open_argv`: `pane.directory.open_editor` keeps
             // the exact command it has always run.
-            let mut argv = if line.is_none() && mode == OpenFileMode::Editor {
+            let mut argv = if let Some(run) = &run {
+                let run = crate::api::schema::file_with_argv(run, &path, line);
+                crate::offhost::editor::run_argv(&environment, cwd.as_deref(), login, &run)
+            } else if line.is_none() && mode == OpenFileMode::Editor {
                 crate::offhost::editor::editor_argv(&environment, cwd.as_deref(), login, &path)
             } else {
                 crate::offhost::editor::open_argv(
@@ -511,6 +532,7 @@ struct EditorProbeJob {
     path: String,
     line: Option<std::num::NonZeroU32>,
     mode: OpenFileMode,
+    run: Option<Vec<String>>,
     target: PaneTarget,
     respond_to: Sender<String>,
     _permit: tokio::sync::OwnedSemaphorePermit,

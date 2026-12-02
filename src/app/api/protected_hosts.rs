@@ -451,6 +451,9 @@ pub(crate) fn api_refs(method: &Method) -> Vec<ApiRef<'_>> {
         Method::PaneOpenFile(params) => {
             directory_refs(params.workspace_id.as_deref(), params.pane_id.as_deref())
         }
+        Method::PaneOpenFileWith(params) => {
+            directory_refs(params.workspace_id.as_deref(), params.pane_id.as_deref())
+        }
         // An explicit pane wins, then the focused pane of the named or the
         // focused workspace, as `directory_target` resolves it.
         Method::DirectoryList(params) => {
@@ -464,6 +467,7 @@ pub(crate) fn api_refs(method: &Method) -> Vec<ApiRef<'_>> {
         Method::PaneDirectoryOpenEditor(params) => vec![Pane(&params.pane_id)],
         Method::PaneFileRead(params) => vec![Pane(&params.pane_id)],
         Method::PaneDirectoryOpenFile(params) => vec![Pane(&params.pane_id)],
+        Method::PaneDirectoryOpenFileWith(params) => vec![Pane(&params.pane_id)],
         Method::PaneFileStat(params) => vec![Pane(&params.pane_id)],
         Method::PaneFileWrite(params) => vec![Pane(&params.pane_id)],
         // Without a pane or terminal the transfer stays on the server's disk.

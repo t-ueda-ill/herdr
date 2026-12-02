@@ -188,12 +188,14 @@ operations::define_operations! {
     DirectoryIndex(DirectoryIndexParams) => "directory.index", false, true;
     PaneOpenEditor(PaneOpenEditorParams) => "pane.open_editor", true, true;
     PaneOpenFile(PaneOpenFileParams) => "pane.open_file", true, true;
+    PaneOpenFileWith(PaneOpenFileWithParams) => "pane.open_file_with", true, true;
     FileRead(FileReadParams) => "file.read", false, true;
     PaneDirectoryList(PaneDirectoryListParams) => "pane.directory.list", false, true;
     PaneDirectoryIndex(PaneDirectoryIndexParams) => "pane.directory.index", false, true;
     PaneDirectoryOpenEditor(PaneDirectoryOpenEditorParams) => "pane.directory.open_editor", false, true;
     PaneFileRead(PaneFileReadParams) => "pane.file.read", false, true;
     PaneDirectoryOpenFile(PaneDirectoryOpenFileParams) => "pane.directory.open_file", false, true;
+    PaneDirectoryOpenFileWith(PaneDirectoryOpenFileWithParams) => "pane.directory.open_file_with", false, true;
     PaneFileStat(PaneFileStatParams) => "pane.file.stat", false, true;
     FileStat(FileStatParams) => "files.stat", false, true;
     FilesGitStatus(FilesGitStatusParams) => "files.git_status", false, true;

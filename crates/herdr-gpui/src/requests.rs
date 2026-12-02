@@ -715,6 +715,28 @@ pub fn open_in_editor(
     method(name, params)
 }
 
+/// `argv` run on `path` over the space's pane, with `{file}` and `{line}`
+/// filled in by the server, and the method's name to check it is offered.
+pub fn open_file_with(
+    snapshot: &ClientShellSnapshot,
+    workspace_id: &str,
+    path: &str,
+    line: Option<usize>,
+    argv: &[String],
+) -> Option<(&'static str, Method)> {
+    let pane_id = space_pane(snapshot, workspace_id)?;
+    let mut params = serde_json::json!({ "pane_id": pane_id, "path": path, "argv": argv });
+    if let Some(line) = line.filter(|line| *line > 0) {
+        params["line"] = serde_json::json!(line);
+    }
+    let name = if off_host_pane(snapshot, workspace_id).is_some() {
+        "pane.directory.open_file_with"
+    } else {
+        "pane.open_file_with"
+    };
+    Some((name, method(name, params)?))
+}
+
 /// A new space in `cwd`, focused.
 pub fn new_space(cwd: &str) -> Option<Method> {
     method(
@@ -1283,6 +1305,29 @@ mod tests {
         assert_eq!(params.pane_id, "pa");
         assert_eq!(params.line, None);
         assert!(open_in_editor(&snapshot, "missing", "/a", None).is_none());
+    }
+
+    #[test]
+    fn a_command_runs_on_a_file_through_the_host_or_its_pane() {
+        let mut snapshot = crate::model::tests_support::snapshot();
+        let argv = vec!["vd".to_owned(), "{file}".to_owned()];
+        let Some(("pane.open_file_with", Method::PaneOpenFileWith(params))) =
+            open_file_with(&snapshot, "a", "/repo/a.tsv", Some(3), &argv)
+        else {
+            panic!("a host space runs through pane.open_file_with");
+        };
+        assert_eq!(params.pane_id.as_deref(), Some("pa"));
+        assert_eq!(params.line.map(|line| line.get()), Some(3));
+        assert_eq!(params.argv, argv);
+
+        snapshot.panes[0].ssh_host = Some("buildbox".into());
+        let Some(("pane.directory.open_file_with", Method::PaneDirectoryOpenFileWith(params))) =
+            open_file_with(&snapshot, "a", "/srv/a.tsv", None, &argv)
+        else {
+            panic!("an ssh space runs through its pane");
+        };
+        assert_eq!(params.pane_id, "pa");
+        assert_eq!(params.line, None);
     }
 
     #[test]

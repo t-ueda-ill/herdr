@@ -137,6 +137,31 @@ if [ -n "$reported" ]; then PAGER=$reported; export PAGER; fi
 exec sh -c "$0" sh "$3" "$4" "$5"
 "#;
 
+/// Runs its arguments as the program and its arguments, as data: for
+/// `pane.directory.open_file_with`.
+const RUN_SCRIPT: &str = r#"exec "$@""#;
+
+/// [`RUN_SCRIPT`] after entering the directory in `$1`.
+const SSH_RUN_INNER_SCRIPT: &str = "[ -n \"$1\" ] && cd -- \"$1\" 2>/dev/null; shift\nexec \"$@\"";
+
+/// [`SSH_WRAPPER`] for [`SSH_RUN_INNER_SCRIPT`]: any number of arguments.
+/// Why the login shell for sh-family accounts: the program is often in a
+/// directory only the profile adds to `PATH` (`~/.local/bin`).
+const SSH_RUN_WRAPPER: &str = r#"
+case "${SHELL##*/}" in
+  sh|bash|zsh|dash|ash|ksh|mksh|yash)
+    exec "$SHELL" -l -c "$0" sh "$@" ;;
+esac
+exec sh -c "$0" sh "$@"
+"#;
+
+/// [`CONTAINER_FALLBACK_WRAPPER`] for [`RUN_SCRIPT`]: the shell (`$1`) and
+/// login mode (`$2`) are not needed, since nothing is read from them.
+const CONTAINER_RUN_FALLBACK_WRAPPER: &str = r#"
+shift 2
+exec sh -c "$0" sh "$@"
+"#;
+
 /// The scripts one kind of overlay runs, by transport.
 struct Opener<'a> {
     script: &'a str,
@@ -206,6 +231,28 @@ pub(crate) fn open_argv(
             ssh_wrapper: SSH_OPEN_WRAPPER,
             container_wrapper: CONTAINER_OPEN_FALLBACK_WRAPPER,
             args: vec![path, &line, mode],
+        },
+    )
+}
+
+/// Like [`editor_argv`], running `argv` (the program first) instead of an
+/// editor.
+pub(crate) fn run_argv(
+    env: &PaneEnvironment,
+    cwd: Option<&str>,
+    login: bool,
+    argv: &[String],
+) -> Vec<String> {
+    overlay_argv(
+        env,
+        cwd,
+        login,
+        Opener {
+            script: RUN_SCRIPT,
+            ssh_inner: SSH_RUN_INNER_SCRIPT,
+            ssh_wrapper: SSH_RUN_WRAPPER,
+            container_wrapper: CONTAINER_RUN_FALLBACK_WRAPPER,
+            args: argv.iter().map(String::as_str).collect(),
         },
     )
 }
@@ -672,6 +719,53 @@ mod tests {
         assert_eq!(editor, "vim|+9|/a b/$(id)'x|");
         assert_eq!(pager, "less|-+F|/a b/$(id)'x|");
         assert_eq!(unknown, "ED|/a b/$(id)'x|");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ssh_run_passes_every_argument_as_data_in_the_pane_directory() {
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let argv = run_argv(
+            &PaneEnvironment::Ssh(ssh()),
+            dir.to_str(),
+            false,
+            &[
+                "sh".into(),
+                "-c".into(),
+                "pwd -P; printf '%s|' \"$@\"".into(),
+                "x".into(),
+                "/a b/$(id)'x".into(),
+                "+3".into(),
+            ],
+        );
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(argv.last().unwrap())
+            .env("SHELL", "/bin/sh")
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&output.stdout);
+
+        assert_eq!(out, format!("{}\n/a b/$(id)'x|+3|", dir.display()));
+    }
+
+    #[test]
+    fn container_run_keeps_the_arguments_after_the_script() {
+        let argv = run_argv(
+            &container(ContainerShell::BashOrSh, None),
+            Some("/srv"),
+            true,
+            &["vd".into(), "/srv/a.tsv".into()],
+        );
+
+        assert_eq!(
+            &argv[..8],
+            ["docker", "exec", "-it", "-u", "dev", "-w", "/srv", "cid"]
+        );
+        assert_eq!(
+            &argv[argv.len() - 4..],
+            ["exec \"$@\"", "sh", "vd", "/srv/a.tsv"]
+        );
     }
 
     #[cfg(unix)]
