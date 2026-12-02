@@ -528,6 +528,7 @@ impl HerdrApp {
         for (index, document) in self.model.documents.iter().enumerate() {
             let path = document.path.clone();
             let close_path = document.path.clone();
+            let menu_tab = crate::model::FileTab::Document(document.path.clone());
             let active = main == MainTab::Document(document.path.clone());
             tabs.push(
                 tab(
@@ -556,12 +557,20 @@ impl HerdrApp {
                     this.model.main = Some(MainTab::Document(path.clone()));
                     cx.notify();
                 }))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        let items = this.file_tab_menu(&menu_tab);
+                        this.open_menu(event.position, items, cx);
+                    }),
+                )
                 .into_any_element(),
             );
         }
         for (index, path) in self.model.previews.iter().enumerate() {
             let show = path.clone();
             let close = path.clone();
+            let menu_tab = crate::model::FileTab::Preview(path.clone());
             tabs.push(
                 tab(
                     format!("preview-{index}").into(),
@@ -586,6 +595,13 @@ impl HerdrApp {
                     this.model.main = Some(MainTab::Preview(show.clone()));
                     cx.notify();
                 }))
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        let items = this.file_tab_menu(&menu_tab);
+                        this.open_menu(event.position, items, cx);
+                    }),
+                )
                 .into_any_element(),
             );
         }
@@ -988,6 +1004,6 @@ impl Render for HerdrApp {
             .children(self.render_overlay(cx))
             .children(self.render_picker(cx))
             .children(self.render_palette(cx))
-            .children(self.render_menu(cx))
+            .children(self.render_menu(window, cx))
     }
 }

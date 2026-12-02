@@ -156,7 +156,10 @@ the mouse; hold `Shift` to select over such a program. Drag the line between
 two panes to resize them. Double-click a terminal tab to rename it; the `×`
 on the shown tab closes it on a second click within two seconds. Pointing at
 a space shows `✎` to rename it and `×` to close it, which also asks for a
-second click, since closing ends its terminals.
+second click, since closing ends its terminals. Right click a document or
+preview tab to close it, the other document and preview tabs, or those to
+its right; documents with unsaved edits stay open and the status bar names
+them, and a kept preview keeps the document it shows.
 
 While the server shows the agent view, the Spaces layer lists its agents in
 the view's order under the view's name instead of grouping them by space.

@@ -46,6 +46,27 @@ impl HerdrApp {
         }
     }
 
+    /// Closes the file tabs `scope` names around `keep`, keeping the
+    /// documents with unsaved edits open and saying so.
+    pub(super) fn close_file_tabs(
+        &mut self,
+        keep: &crate::model::FileTab,
+        scope: crate::model::CloseScope,
+    ) {
+        let closed = self.model.close_file_tabs(keep, scope);
+        for path in &closed.documents {
+            self.editors.remove(path);
+        }
+        if !closed.unsaved.is_empty() {
+            let names: Vec<&str> = closed
+                .unsaved
+                .iter()
+                .map(|path| path.rsplit('/').next().unwrap_or(path))
+                .collect();
+            self.model.status = format!("{} left open: unsaved changes", names.join(", "));
+        }
+    }
+
     pub(super) fn close_tab(&mut self, _: &CloseTab, _window: &mut Window, cx: &mut Context<Self>) {
         match self.model.main_tab() {
             MainTab::Document(path) => self.close_document(&path),

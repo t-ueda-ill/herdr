@@ -392,6 +392,11 @@ impl HerdrApp {
             C::SwitchMachine(machine) => {
                 self.switch_machine(machine, cx);
             }
+            C::CloseFileTab(crate::model::FileTab::Document(path)) => self.close_document(&path),
+            C::CloseFileTab(crate::model::FileTab::Preview(path)) => {
+                self.model.close_preview(&path)
+            }
+            C::CloseFileTabs(keep, scope) => self.close_file_tabs(&keep, scope),
             C::FocusAgentOn(machine, pane_id) => {
                 if self.switch_machine(machine, cx) {
                     self.model.main = Some(MainTab::Terminals);
