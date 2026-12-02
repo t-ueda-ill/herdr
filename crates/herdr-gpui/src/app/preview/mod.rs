@@ -4,6 +4,7 @@ use super::*;
 use crate::model::PreviewKind;
 use gpui::Div;
 
+pub(super) mod ansi;
 pub(super) mod diff;
 mod image;
 pub(super) mod json;
@@ -54,6 +55,7 @@ impl HerdrApp {
             Some(PreviewKind::Json | PreviewKind::JsonLines) => {
                 self.render_json_preview(path, self.terminal.read(cx).font(), cx)
             }
+            Some(PreviewKind::Ansi) => self.render_ansi_preview(path, cx),
             Some(PreviewKind::Markdown) | None => {
                 markdown::render(path, self.preview_source(path, cx))
             }
@@ -85,6 +87,7 @@ impl HerdrApp {
             Some(kind @ (PreviewKind::Json | PreviewKind::JsonLines)) => {
                 self.sync_json(path, kind == PreviewKind::JsonLines, cx);
             }
+            Some(PreviewKind::Ansi) => self.sync_ansi(path, cx),
             _ => {}
         }
     }

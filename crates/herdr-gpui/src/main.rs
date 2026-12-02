@@ -10,6 +10,7 @@
 // program opens a terminal window beside the app, which this app replaces.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod ansi;
 mod app;
 mod cells;
 mod connection;

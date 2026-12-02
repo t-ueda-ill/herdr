@@ -360,6 +360,11 @@ impl TerminalPane {
             .map(Selection::read_params)
     }
 
+    /// The colors terminal output draws with.
+    pub fn palette(&self) -> &Palette {
+        &self.palette
+    }
+
     pub fn font(&self) -> Font {
         self.font.clone()
     }
