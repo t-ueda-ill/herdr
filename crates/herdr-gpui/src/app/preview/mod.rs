@@ -4,6 +4,7 @@ use super::*;
 use crate::model::{PreviewKind, PreviewText};
 use gpui::{Div, Font};
 
+pub(super) mod ansi;
 pub(super) mod diff;
 mod image;
 pub(super) mod json;
@@ -54,6 +55,7 @@ impl HerdrApp {
             Some(PreviewKind::Json | PreviewKind::JsonLines) => {
                 self.render_json_preview(path, self.terminal.read(cx).font(), cx)
             }
+            Some(PreviewKind::Ansi) => self.render_ansi_preview(path, cx),
             // Why not an error: no tab opens for HTML or unknown kinds, and
             // drawing the source keeps the match total without a dead branch.
             Some(PreviewKind::Markdown | PreviewKind::Html) | None => {
@@ -87,6 +89,7 @@ impl HerdrApp {
             Some(kind @ (PreviewKind::Json | PreviewKind::JsonLines)) => {
                 self.sync_json(path, kind == PreviewKind::JsonLines);
             }
+            Some(PreviewKind::Ansi) => self.sync_ansi(path),
             _ => {}
         }
     }

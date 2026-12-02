@@ -39,7 +39,7 @@ pub const HIDDEN: u16 = 1 << 7;
 pub const CROSSED_OUT: u16 = 1 << 8;
 
 /// The xterm 256-color table entry `index`.
-fn indexed(index: u8, palette: &Palette) -> Rgb {
+pub fn indexed(index: u8, palette: &Palette) -> Rgb {
     match index {
         0..=15 => palette.ansi[usize::from(index)],
         16..=231 => {

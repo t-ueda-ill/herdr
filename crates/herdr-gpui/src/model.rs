@@ -587,6 +587,8 @@ pub enum PreviewKind {
     Json,
     /// JSON Lines: one value per line, each a tree.
     JsonLines,
+    /// Logs and captured output, with ANSI colours drawn.
+    Ansi,
 }
 
 impl PreviewKind {
@@ -630,6 +632,7 @@ pub fn preview_kind(path: &str) -> Option<PreviewKind> {
         "tsv" => Some(PreviewKind::Tsv),
         "json" => Some(PreviewKind::Json),
         "jsonl" | "ndjson" => Some(PreviewKind::JsonLines),
+        "log" | "ansi" | "out" => Some(PreviewKind::Ansi),
         _ => None,
     }
 }
@@ -3486,6 +3489,9 @@ mod tests {
         assert_eq!(preview_kind("/r/package.json"), Some(PreviewKind::Json));
         assert_eq!(preview_kind("/r/log.JSONL"), Some(PreviewKind::JsonLines));
         assert_eq!(preview_kind("/r/log.ndjson"), Some(PreviewKind::JsonLines));
+        assert_eq!(preview_kind("/r/build.log"), Some(PreviewKind::Ansi));
+        assert_eq!(preview_kind("/r/test.OUT"), Some(PreviewKind::Ansi));
+        assert_eq!(preview_kind("/r/run.ansi"), Some(PreviewKind::Ansi));
         assert!(PreviewKind::Image.opens_directly());
         assert!(!PreviewKind::Markdown.opens_directly());
         assert!(!PreviewKind::Diff.opens_directly());
