@@ -186,7 +186,7 @@ impl HerdrApp {
         self.refresh_details();
         if crate::model::preview_kind(&path).is_some_and(|kind| kind.opens_directly()) {
             self.model.open_preview(&path);
-            if !self.images.contains_key(&path) {
+            if !self.images.contains_key(&path) && !self.cast_bytes.contains_key(&path) {
                 self.load_image(path);
             }
             cx.notify();
@@ -1174,12 +1174,22 @@ impl HerdrApp {
             }
             Ok(crate::download::Step::Done(bytes)) => {
                 self.downloads.remove(&path);
-                let format = image_format(&path);
-                self.images
-                    .insert(path, Arc::new(gpui::Image::from_bytes(format, bytes)));
+                self.bytes_loaded(path, bytes);
             }
             Err(error) => self.fail_image(path, error),
         }
+    }
+
+    /// Keeps the bytes of a file that opens straight into the preview: a
+    /// recording for the player, otherwise an image.
+    pub(super) fn bytes_loaded(&mut self, path: String, bytes: Vec<u8>) {
+        if crate::model::preview_kind(&path) == Some(crate::model::PreviewKind::CastGz) {
+            self.cast_bytes.insert(path, Arc::new(bytes));
+            return;
+        }
+        let format = image_format(&path);
+        self.images
+            .insert(path, Arc::new(gpui::Image::from_bytes(format, bytes)));
     }
 
     /// Shows why an image is not shown, ending its download if one runs.

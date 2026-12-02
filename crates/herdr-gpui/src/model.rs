@@ -589,13 +589,17 @@ pub enum PreviewKind {
     JsonLines,
     /// Logs and captured output, with ANSI colours drawn.
     Ansi,
+    /// An asciicast recording, replayed in a player.
+    Cast,
+    /// A gzip-compressed recording as `herdr --log` writes it, read as bytes.
+    CastGz,
 }
 
 impl PreviewKind {
     /// Whether the file opens straight into the preview rather than in the
     /// editor, because it is not text.
     pub fn opens_directly(self) -> bool {
-        matches!(self, Self::Image)
+        matches!(self, Self::Image | Self::CastGz)
     }
 
     /// Whether the editor's preview tab draws the file, rather than a
@@ -622,6 +626,9 @@ pub fn preview_kind(path: &str) -> Option<PreviewKind> {
         .next()
         .unwrap_or(path)
         .to_ascii_lowercase();
+    if name.ends_with(".cast.gz") {
+        return Some(PreviewKind::CastGz);
+    }
     let (_, extension) = name.rsplit_once('.')?;
     match extension {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg" => Some(PreviewKind::Image),
@@ -633,6 +640,7 @@ pub fn preview_kind(path: &str) -> Option<PreviewKind> {
         "json" => Some(PreviewKind::Json),
         "jsonl" | "ndjson" => Some(PreviewKind::JsonLines),
         "log" | "ansi" | "out" => Some(PreviewKind::Ansi),
+        "cast" => Some(PreviewKind::Cast),
         _ => None,
     }
 }
@@ -3492,6 +3500,14 @@ mod tests {
         assert_eq!(preview_kind("/r/build.log"), Some(PreviewKind::Ansi));
         assert_eq!(preview_kind("/r/test.OUT"), Some(PreviewKind::Ansi));
         assert_eq!(preview_kind("/r/run.ansi"), Some(PreviewKind::Ansi));
+        assert_eq!(preview_kind("/r/pane.cast"), Some(PreviewKind::Cast));
+        assert_eq!(
+            preview_kind("/r/pane.1000.cast.gz"),
+            Some(PreviewKind::CastGz)
+        );
+        assert_eq!(preview_kind("/r/a.gz"), None);
+        assert!(PreviewKind::CastGz.opens_directly());
+        assert!(!PreviewKind::Cast.opens_directly());
         assert!(PreviewKind::Image.opens_directly());
         assert!(!PreviewKind::Markdown.opens_directly());
         assert!(!PreviewKind::Diff.opens_directly());
