@@ -337,7 +337,7 @@ impl HerdrApp {
                             .as_ref()
                             .and_then(|snapshot| requests::off_host_pane(snapshot, workspace))
                     });
-                if let Some(method) = requests::preview_start(&root, pane.as_deref()) {
+                if let Some(method) = requests::preview_start(&root, None, pane.as_deref()) {
                     self.request(method, Pending::PreviewStarted);
                     self.model.status = format!("serving {}…", self.shown_path(&root));
                 }

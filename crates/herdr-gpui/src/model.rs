@@ -636,6 +636,39 @@ pub fn preview_text(text: &str) -> (&str, bool) {
     (text, false)
 }
 
+/// Whether a file opens in a browser preview rather than in the editor's
+/// preview tab, which cannot draw CSS or run scripts.
+pub fn is_html(path: &str) -> bool {
+    matches!(
+        path.rsplit('.')
+            .next()
+            .map(str::to_ascii_lowercase)
+            .as_deref(),
+        Some("html" | "htm")
+    )
+}
+
+/// The folder a browser preview of `path` serves: the files tree's root when
+/// the file is under it, so relative stylesheets, images and links resolve,
+/// otherwise the file's own folder.
+pub fn browser_preview_root(tree_root: Option<&str>, path: &str) -> Option<String> {
+    let is_separator = |c: char| c == '/' || c == '\\';
+    if let Some(root) = tree_root {
+        let trimmed = root.trim_end_matches(is_separator);
+        if let Some(rest) = path.strip_prefix(trimmed) {
+            if rest.starts_with(is_separator) && rest.len() > 1 {
+                return Some(root.to_owned());
+            }
+        }
+    }
+    let parent = path.rfind(is_separator)?;
+    Some(if parent == 0 {
+        path[..1].to_owned()
+    } else {
+        path[..parent].to_owned()
+    })
+}
+
 /// Content search across the files of the current space.
 #[derive(Clone, Debug, Default)]
 pub struct Search {
@@ -3025,6 +3058,10 @@ mod tests {
         assert!(is_image("/r/a.svg"));
         assert!(!is_image("/r/main.rs"));
         assert!(!is_image("/r/png"));
+        assert!(is_html("/r/site/index.html"));
+        assert!(is_html("/r/site/PAGE.HTM"));
+        assert!(!is_html("/r/site/notes.md"));
+        assert!(!is_html("/r/site/html"));
     }
 
     #[test]
@@ -3104,5 +3141,31 @@ mod tests {
         assert!(shown.ends_with('\n'));
         let long = format!("{}\nrest", "y".repeat(PREVIEW_MAX_BYTES));
         assert_eq!(preview_text(&long), ("", true));
+    }
+
+    #[test]
+    fn browser_preview_root_serves_the_tree_root_or_the_file_folder() {
+        assert_eq!(
+            browser_preview_root(Some("/r"), "/r/site/index.html").as_deref(),
+            Some("/r")
+        );
+        assert_eq!(
+            browser_preview_root(Some("/r/"), "/r/index.html").as_deref(),
+            Some("/r/")
+        );
+        assert_eq!(
+            browser_preview_root(Some("/r"), "/rx/index.html").as_deref(),
+            Some("/rx")
+        );
+        assert_eq!(
+            browser_preview_root(None, "/tmp/a.html").as_deref(),
+            Some("/tmp")
+        );
+        assert_eq!(browser_preview_root(None, "/a.html").as_deref(), Some("/"));
+        assert_eq!(
+            browser_preview_root(Some(r"C:\work"), r"C:\work\site\a.html").as_deref(),
+            Some(r"C:\work")
+        );
+        assert_eq!(browser_preview_root(None, "a.html"), None);
     }
 }
