@@ -477,6 +477,7 @@ pub(super) enum ClientSettingsSection {
     Indicators,
     Sound,
     Toast,
+    Sidebar,
     Integrations,
 }
 
@@ -486,6 +487,7 @@ impl ClientSettingsSection {
         Self::Indicators,
         Self::Sound,
         Self::Toast,
+        Self::Sidebar,
         Self::Integrations,
     ];
 
@@ -495,6 +497,7 @@ impl ClientSettingsSection {
             Self::Indicators => "indicators",
             Self::Sound => "sound",
             Self::Toast => "toasts",
+            Self::Sidebar => "sidebar",
             Self::Integrations => "integrations",
         }
     }

@@ -464,7 +464,7 @@ These settings are read by the client, like the other `[ui]` presentation settin
 
 ### Sidebar row layouts
 
-The expanded desktop sidebar lists each agent under the space it runs in. Set `layout = "panel"` under `[ui.sidebar.agents]` to list agents in a separate panel below the spaces instead. While an agent view is active, the sidebar uses the panel so the view's order across spaces is kept. The collapsed sidebar keeps its numbered spaces and agents in two sections.
+The expanded desktop sidebar lists each agent under the space it runs in. Set `layout = "panel"` under `[ui.sidebar.agents]` to list agents in a separate panel below the spaces instead. While an agent view is active, the sidebar uses the panel so the view's order across spaces is kept. The collapsed sidebar keeps its numbered spaces and agents in two sections. The `sidebar` section of settings (`prefix+s`) switches between the two and saves the choice there.
 
 The expanded desktop sidebar renders each inner array in `rows` as one line. A nested agent uses `nested_rows`, and an agent in the panel uses `rows`; `rows_by_agent` replaces either for matching agents. These are the complete default layouts:
 

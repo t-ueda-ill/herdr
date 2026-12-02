@@ -639,12 +639,14 @@ pub fn remove_section_key(content: &str, section: &str, key: &str) -> String {
     let mut result = Vec::new();
     let mut i = 0;
     let mut in_section = false;
+    let mut scan = HeaderScan::default();
 
     while i < lines.len() {
         let line = lines[i];
         let trimmed = line.trim();
+        let at_depth_zero = scan.depth == 0;
 
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+        if scan.is_header(trimmed) {
             in_section = trimmed == header;
             result.push(line.to_string());
             i += 1;
@@ -652,6 +654,7 @@ pub fn remove_section_key(content: &str, section: &str, key: &str) -> String {
         }
 
         if in_section
+            && at_depth_zero
             && (trimmed.starts_with(&format!("{key} ")) || trimmed.starts_with(&format!("{key}=")))
         {
             i += 1;
@@ -717,6 +720,50 @@ fn is_top_level_keys_assignment(trimmed: &str) -> bool {
     trimmed.starts_with("keys ") || trimmed.starts_with("keys=") || trimmed.starts_with("keys.")
 }
 
+/// Tells table headers from the rows of a multiline array value, which
+/// also start with `[` and end with `]`. Why depth and not the line's shape:
+/// `["cwd"]` is both a valid header and a valid array row.
+#[derive(Default)]
+struct HeaderScan {
+    depth: i32,
+}
+
+impl HeaderScan {
+    /// Whether `trimmed` is a table header, then steps past the line.
+    fn is_header(&mut self, trimmed: &str) -> bool {
+        let header = self.depth == 0 && trimmed.starts_with('[') && trimmed.ends_with(']');
+        if !header {
+            self.depth = (self.depth + array_bracket_delta(trimmed)).max(0);
+        }
+        header
+    }
+}
+
+/// `[` minus `]` on a line, outside strings and comments. Why not multiline
+/// strings: the config's values do not use them, and a wrong guess only
+/// stops a header from being seen until the brackets balance again.
+fn array_bracket_delta(line: &str) -> i32 {
+    let mut delta = 0;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in line.chars() {
+        match quote {
+            Some('"') if escaped => escaped = false,
+            Some('"') if ch == '\\' => escaped = true,
+            Some(open) if ch == open => quote = None,
+            Some(_) => {}
+            None => match ch {
+                '"' | '\'' => quote = Some(ch),
+                '#' => break,
+                '[' => delta += 1,
+                ']' => delta -= 1,
+                _ => {}
+            },
+        }
+    }
+    delta
+}
+
 fn upsert_section_raw(content: &str, section: &str, key: &str, value: &str) -> String {
     let header = format!("[{section}]");
     let assignment = format!("{key} = {value}");
@@ -725,12 +772,13 @@ fn upsert_section_raw(content: &str, section: &str, key: &str, value: &str) -> S
     let mut i = 0;
     let mut found_section = false;
     let mut inserted = false;
+    let mut scan = HeaderScan::default();
 
     while i < lines.len() {
         let line = lines[i];
         let trimmed = line.trim();
 
-        if trimmed == header {
+        if scan.is_header(trimmed) && trimmed == header {
             found_section = true;
             result.push(line.to_string());
             i += 1;
@@ -738,7 +786,8 @@ fn upsert_section_raw(content: &str, section: &str, key: &str, value: &str) -> S
             while i < lines.len() {
                 let current = lines[i];
                 let current_trimmed = current.trim();
-                if current_trimmed.starts_with('[') && current_trimmed.ends_with(']') {
+                let at_depth_zero = scan.depth == 0;
+                if scan.is_header(current_trimmed) {
                     if !inserted {
                         result.push(assignment.clone());
                         inserted = true;
@@ -746,8 +795,9 @@ fn upsert_section_raw(content: &str, section: &str, key: &str, value: &str) -> S
                     break;
                 }
 
-                if current_trimmed.starts_with(&format!("{key} "))
-                    || current_trimmed.starts_with(&format!("{key}="))
+                if at_depth_zero
+                    && (current_trimmed.starts_with(&format!("{key} "))
+                        || current_trimmed.starts_with(&format!("{key}=")))
                 {
                     result.push(assignment.clone());
                     inserted = true;
@@ -780,6 +830,30 @@ fn upsert_section_raw(content: &str, section: &str, key: &str, value: &str) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const MULTILINE_ROWS: &str = "[ui.sidebar.agents]\nrows = [\n  [\"state_icon\", \"name\"],\n  [\"cwd\"]\n]\n\n[ui]\nsound.enabled = true\n";
+
+    #[test]
+    fn a_row_of_a_multiline_array_is_not_taken_for_a_section_header() {
+        let edited =
+            upsert_section_value(MULTILINE_ROWS, "ui.sidebar.agents", "layout", "\"panel\"");
+        let value: toml::Value = toml::from_str(&edited).unwrap();
+        assert_eq!(
+            value["ui"]["sidebar"]["agents"]["layout"].as_str(),
+            Some("panel")
+        );
+        assert_eq!(
+            value["ui"]["sidebar"]["agents"]["rows"]
+                .as_array()
+                .map(Vec::len),
+            Some(2)
+        );
+
+        let removed = remove_section_key(&edited, "ui.sidebar.agents", "layout");
+        let value: toml::Value = toml::from_str(&removed).unwrap();
+        assert!(value["ui"]["sidebar"]["agents"].get("layout").is_none());
+        assert!(value["ui"]["sound"]["enabled"].as_bool().unwrap());
+    }
 
     #[test]
     fn upsert_top_level_bool_replaces_existing_value() {

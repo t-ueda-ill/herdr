@@ -51,6 +51,9 @@ impl ClientShellState {
             ClientSettingsSection::Indicators => indicator_index(self.config.status_indicators),
             ClientSettingsSection::Sound => usize::from(!self.config.sound_enabled),
             ClientSettingsSection::Toast => toast_index(self.config.toast_delivery),
+            ClientSettingsSection::Sidebar => {
+                usize::from(self.config.agents.layout == crate::config::AgentsSidebarLayout::Panel)
+            }
             ClientSettingsSection::Integrations => 0,
         }
     }
@@ -97,7 +100,9 @@ impl ClientShellState {
         match self.overlay.as_ref() {
             Some(ClientShellOverlay::Settings(settings)) => match settings.section {
                 ClientSettingsSection::Theme => crate::config::THEME_NAMES.len(),
-                ClientSettingsSection::Indicators | ClientSettingsSection::Sound => 2,
+                ClientSettingsSection::Indicators
+                | ClientSettingsSection::Sound
+                | ClientSettingsSection::Sidebar => 2,
                 ClientSettingsSection::Toast => 4,
                 ClientSettingsSection::Integrations => settings.integrations.len(),
             },
@@ -170,6 +175,10 @@ impl ClientShellState {
             return false;
         }
         self.reload_client_config();
+        if !edit.reloads_server() {
+            outcome.repaint = true;
+            return true;
+        }
         self.push_endpoint_method_with_kind(
             crate::api::schema::Method::ServerReloadConfig(
                 crate::api::schema::EmptyParams::default(),
@@ -221,6 +230,14 @@ impl ClientShellState {
                     crate::config::ConfigEdit::ToastDelivery(delivery),
                     outcome,
                 );
+            }
+            ClientSettingsSection::Sidebar => {
+                let layout = if selected == 0 {
+                    crate::config::AgentsSidebarLayout::Nested
+                } else {
+                    crate::config::AgentsSidebarLayout::Panel
+                };
+                self.save_settings_edit(crate::config::ConfigEdit::AgentsLayout(layout), outcome);
             }
             ClientSettingsSection::Integrations => self.install_recommended_integrations(outcome),
         }
