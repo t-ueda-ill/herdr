@@ -263,12 +263,17 @@ enum Pending {
     Read {
         workspace: Option<String>,
         opened: Option<(String, Option<MainTab>)>,
+        /// The files tree's root when the file was opened from it.
+        tree_root: Option<String>,
     },
     /// A background reread of an open document.
     Poll,
     Save {
         path: String,
         text: String,
+        /// A preview to start once the save lands, so it never shows what
+        /// a refused save left on disk.
+        then_preview: Option<Box<Method>>,
     },
     Search(u64),
     Operate,
@@ -808,10 +813,15 @@ impl HerdrApp {
                     self.run_startup(&root, window, cx);
                 }
             }
-            Pending::Read { workspace, .. } => {
+            Pending::Read {
+                workspace,
+                tree_root,
+                ..
+            } => {
                 if let Some((path, Some(text), revision)) = requests::document(result) {
                     self.model
                         .apply_document(path.clone(), text, revision, workspace);
+                    self.model.remember_tree_root(&path, tree_root);
                     self.sync_editor(&path, window, cx);
                 }
             }
@@ -822,12 +832,20 @@ impl HerdrApp {
                     self.sync_editor(&path, window, cx);
                 }
             }
-            Pending::Save { path, text } => match requests::saved_revision(&path, result) {
+            Pending::Save {
+                path,
+                text,
+                then_preview,
+            } => match requests::saved_revision(&path, result) {
                 Ok(revision) => {
                     if let Some(document) = self.model.document_mut(&path) {
                         document.apply_saved(text, revision);
                     }
                     self.model.status = format!("saved {}", self.shown_path(&path));
+                    if let Some(method) = then_preview {
+                        self.request(*method, Pending::PreviewStarted);
+                        self.model.status = format!("serving {}…", self.shown_path(&path));
+                    }
                     if self.model.saved_closes(&path) {
                         self.editors.remove(&path);
                     }

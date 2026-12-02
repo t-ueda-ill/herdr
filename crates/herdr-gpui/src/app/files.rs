@@ -3,6 +3,10 @@
 use super::*;
 use gpui_kit_assets::IconName;
 
+/// What a preview says when the server is not on this machine: it serves
+/// on its own loopback, which a browser here cannot reach.
+pub(super) const PREVIEW_ELSEWHERE: &str = "preview needs the herdr server on this machine";
+
 impl HerdrApp {
     /// Opens `path` in `$EDITOR` in the space's pane, at `line` when given,
     /// and shows the terminals so the editor is in view.
@@ -202,6 +206,7 @@ impl HerdrApp {
                 Pending::Read {
                     workspace: Some(workspace),
                     opened: Some((path, previous)),
+                    tree_root: self.model.files.root.clone(),
                 },
             );
         }
@@ -212,8 +217,19 @@ impl HerdrApp {
         let MainTab::Document(path) = self.model.main_tab() else {
             return;
         };
+        self.save_document(path, None, cx);
+    }
+
+    /// Saves `path` and, once it lands, sends `then_preview`. Returns
+    /// whether the save was asked for.
+    fn save_document(
+        &mut self,
+        path: String,
+        then_preview: Option<Box<Method>>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(document) = self.model.document(&path) else {
-            return;
+            return false;
         };
         // The space the file came from, not the one shown now.
         let Some(workspace) = document
@@ -221,10 +237,10 @@ impl HerdrApp {
             .clone()
             .or_else(|| self.model.files.workspace_id.clone())
         else {
-            return;
+            return false;
         };
         let Some(snapshot) = self.model.snapshot.as_ref() else {
-            return;
+            return false;
         };
         let off_host = requests::off_host_pane(snapshot, &workspace).is_some();
         let method_name = if off_host {
@@ -235,7 +251,7 @@ impl HerdrApp {
         if !self.supports(method_name) {
             self.model.status = "this server cannot save files of this space".into();
             cx.notify();
-            return;
+            return false;
         }
         let method = requests::save_file(
             snapshot,
@@ -245,9 +261,17 @@ impl HerdrApp {
             &document.text,
         );
         let text = document.text.clone();
-        self.request(method, Pending::Save { path, text });
+        self.request(
+            method,
+            Pending::Save {
+                path,
+                text,
+                then_preview,
+            },
+        );
         self.model.status = "saving…".into();
         cx.notify();
+        true
     }
 
     /// Reads open documents, the tree and its Git state again every
@@ -863,6 +887,7 @@ impl HerdrApp {
                                         Pending::Read {
                                             workspace: Some(workspace),
                                             opened: None,
+                                            tree_root: None,
                                         },
                                     );
                                 }
@@ -914,7 +939,9 @@ impl HerdrApp {
                         })),
                 )
             })
-            .when(html && self.supports("preview.start"), |this| {
+            // Why advertised, not supported: an empty method list counts as
+            // everything, and an old server would refuse after a save.
+            .when(html && self.link().advertises("preview.start"), |this| {
                 let path = path.to_owned();
                 this.child(
                     div()
@@ -922,8 +949,8 @@ impl HerdrApp {
                         .cursor_pointer()
                         .text_color(rgb(color::accent()))
                         .child("preview")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_in_browser(path.clone(), window, cx);
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.open_in_browser(path.clone(), cx);
                         })),
                 )
             })
@@ -954,18 +981,18 @@ impl HerdrApp {
             .into_any_element()
     }
 
-    /// Serves the files tree's root to a browser and opens `path` there,
-    /// saving unsaved edits first so the page shows them; the preview's file
-    /// watch reloads the page once the save lands. Starting the same root
-    /// again reuses the running preview.
-    pub(super) fn open_in_browser(
-        &mut self,
-        path: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    /// Serves the tree root `path` was opened under to a browser and opens
+    /// `path` there. Unsaved edits are saved first and the preview starts
+    /// only once the save lands, so a refused save never shows the old
+    /// file. Starting the same root again reuses the running preview.
+    pub(super) fn open_in_browser(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.link().target.serves_previews_here() {
+            self.model.status = PREVIEW_ELSEWHERE.into();
+            cx.notify();
+            return;
+        }
         let Some(root) =
-            crate::model::browser_preview_root(self.model.files.root.as_deref(), &path)
+            crate::model::browser_preview_root(self.model.preview_tree_root(&path), &path)
         else {
             return;
         };
@@ -980,15 +1007,16 @@ impl HerdrApp {
                 .as_ref()
                 .and_then(|snapshot| requests::off_host_pane(snapshot, workspace))
         });
-        if self.model.document(&path).is_some_and(|d| d.dirty())
-            && matches!(self.model.main_tab(), MainTab::Document(ref shown) if *shown == path)
-        {
-            self.save(&SaveFile, window, cx);
+        let Some(method) = requests::preview_start(&root, Some(&path), pane.as_deref()) else {
+            return;
+        };
+        if self.model.document(&path).is_some_and(|d| d.dirty()) {
+            // The save says why when it is refused or fails.
+            self.save_document(path, Some(Box::new(method)), cx);
+            return;
         }
-        if let Some(method) = requests::preview_start(&root, Some(&path), pane.as_deref()) {
-            self.request(method, Pending::PreviewStarted);
-            self.model.status = format!("serving {}…", self.shown_path(&path));
-        }
+        self.request(method, Pending::PreviewStarted);
+        self.model.status = format!("serving {}…", self.shown_path(&path));
         cx.notify();
     }
 

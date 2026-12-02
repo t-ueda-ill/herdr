@@ -30,6 +30,14 @@ pub enum Target {
 }
 
 impl Target {
+    /// Whether a browser on this desktop reaches the server's loopback,
+    /// where a preview listens. Why not over ssh: the bridge forwards the
+    /// endpoint only, so the URL would reach this desktop instead. WSL
+    /// forwards its loopback to Windows.
+    pub fn serves_previews_here(&self) -> bool {
+        !matches!(self, Self::Ssh { .. })
+    }
+
     /// Reads a target the way `herdr --remote` writes it: `wsl:<name>`,
     /// an ssh destination, or `local` for this machine.
     pub fn parse(value: &str, local_program: &str) -> Result<Self, String> {
@@ -579,6 +587,19 @@ fn framing(error: herdr::protocol::FramingError) -> io::Error {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn previews_open_here_for_this_machine_and_wsl_but_not_an_ssh_host() {
+        let local = Target::Local {
+            program: "herdr".into(),
+        };
+        assert!(local.serves_previews_here());
+        assert!(Target::Wsl { distribution: None }.serves_previews_here());
+        let ssh = Target::Ssh {
+            destination: "devbox".into(),
+        };
+        assert!(!ssh.serves_previews_here());
+    }
+
     use super::*;
 
     fn args(command: &Command) -> Vec<String> {

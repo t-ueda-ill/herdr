@@ -326,6 +326,11 @@ impl HerdrApp {
             }
             C::Previews => self.open_picker(pickers::Picker::Previews(None), cx),
             C::StartPreviewAt(root) => {
+                if !self.link().target.serves_previews_here() {
+                    self.model.status = super::files::PREVIEW_ELSEWHERE.into();
+                    cx.notify();
+                    return;
+                }
                 let pane = self
                     .model
                     .files
