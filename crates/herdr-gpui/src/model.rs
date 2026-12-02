@@ -563,6 +563,37 @@ pub struct Search {
     pub generation: u64,
 }
 
+/// A tab of an opened file in the bar: its document or its preview.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileTab {
+    Document(String),
+    Preview(String),
+}
+
+impl FileTab {
+    fn main_tab(&self) -> MainTab {
+        match self {
+            Self::Document(path) => MainTab::Document(path.clone()),
+            Self::Preview(path) => MainTab::Preview(path.clone()),
+        }
+    }
+}
+
+/// Which file tabs a bulk close takes, around the one clicked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseScope {
+    Others,
+    Right,
+}
+
+/// What a bulk close did with documents.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ClosedTabs {
+    pub documents: Vec<String>,
+    /// Documents left open because closing would drop their edits.
+    pub unsaved: Vec<String>,
+}
+
 /// What a command palette entry does when chosen.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaletteCommand {
@@ -638,6 +669,9 @@ pub enum PaletteCommand {
     CopyText(String),
     /// Show another machine.
     SwitchMachine(usize),
+    CloseFileTab(FileTab),
+    /// Closes the file tabs `CloseScope` names around this one.
+    CloseFileTabs(FileTab, CloseScope),
     /// Show another machine and focus one of its agents.
     FocusAgentOn(usize, String),
     PreviousTab,
@@ -1425,6 +1459,55 @@ impl Model {
                 )
             })
             .collect()
+    }
+
+    /// The file tabs in bar order: documents, then previews.
+    pub fn file_tabs(&self) -> Vec<FileTab> {
+        self.documents
+            .iter()
+            .map(|document| FileTab::Document(document.path.clone()))
+            .chain(self.previews.iter().cloned().map(FileTab::Preview))
+            .collect()
+    }
+
+    /// Closes the file tabs `scope` names around `keep` and shows `keep`.
+    /// Documents with unsaved edits stay open: one close for many tabs is
+    /// too easy to give by mistake to drop edits without a second press.
+    /// A kept preview keeps its own document too, since the preview draws
+    /// that document's text.
+    pub fn close_file_tabs(&mut self, keep: &FileTab, scope: CloseScope) -> ClosedTabs {
+        let tabs = self.file_tabs();
+        let Some(index) = tabs.iter().position(|tab| tab == keep) else {
+            return ClosedTabs::default();
+        };
+        let mut closed = ClosedTabs::default();
+        for (position, tab) in tabs.iter().enumerate() {
+            let source_of_keep = matches!(
+                (keep, tab),
+                (FileTab::Preview(shown), FileTab::Document(path)) if shown == path
+            );
+            let taken = !source_of_keep
+                && match scope {
+                    CloseScope::Others => position != index,
+                    CloseScope::Right => position > index,
+                };
+            if !taken {
+                continue;
+            }
+            match tab {
+                FileTab::Document(path) => {
+                    if self.document(path).is_some_and(Document::dirty) {
+                        closed.unsaved.push(path.clone());
+                    } else {
+                        self.documents.retain(|document| &document.path != path);
+                        closed.documents.push(path.clone());
+                    }
+                }
+                FileTab::Preview(path) => self.previews.retain(|open| open != path),
+            }
+        }
+        self.main = Some(keep.main_tab());
+        closed
     }
 
     /// Closes a document tab and shows its neighbour.
@@ -2310,6 +2393,99 @@ mod tests {
         assert_eq!(labels("SPACE"), ["Space split-work", "New space"]);
         assert_eq!(labels("").len(), 3);
         assert!(labels("zzz").is_empty());
+    }
+
+    fn opened(model: &mut Model, documents: &[&str], previews: &[&str]) {
+        for path in documents {
+            model
+                .documents
+                .push(Document::new((*path).into(), String::new(), String::new()));
+        }
+        for path in previews {
+            model.open_preview(path);
+        }
+    }
+
+    #[test]
+    fn file_tabs_follow_the_bar_documents_first_then_previews() {
+        let mut model = Model::default();
+        opened(&mut model, &["/r/a.rs", "/r/b.rs"], &["/r/c.md"]);
+        assert_eq!(
+            model.file_tabs(),
+            [
+                FileTab::Document("/r/a.rs".into()),
+                FileTab::Document("/r/b.rs".into()),
+                FileTab::Preview("/r/c.md".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn closing_the_others_keeps_only_the_clicked_tab_and_shows_it() {
+        let mut model = Model::default();
+        opened(
+            &mut model,
+            &["/r/a.rs", "/r/b.rs"],
+            &["/r/c.md", "/r/d.png"],
+        );
+        model.main = Some(MainTab::Terminals);
+        let closed = model.close_file_tabs(&FileTab::Preview("/r/c.md".into()), CloseScope::Others);
+        assert_eq!(closed.documents, ["/r/a.rs", "/r/b.rs"]);
+        assert!(closed.unsaved.is_empty());
+        assert_eq!(model.file_tabs(), [FileTab::Preview("/r/c.md".into())]);
+        assert_eq!(model.main_tab(), MainTab::Preview("/r/c.md".into()));
+    }
+
+    #[test]
+    fn closing_to_the_right_spans_documents_and_previews_in_bar_order() {
+        let mut model = Model::default();
+        opened(&mut model, &["/r/a.rs", "/r/b.rs", "/r/c.rs"], &["/r/d.md"]);
+        let closed = model.close_file_tabs(&FileTab::Document("/r/b.rs".into()), CloseScope::Right);
+        assert_eq!(closed.documents, ["/r/c.rs"]);
+        assert_eq!(
+            model.file_tabs(),
+            [
+                FileTab::Document("/r/a.rs".into()),
+                FileTab::Document("/r/b.rs".into()),
+            ]
+        );
+        assert_eq!(model.main_tab(), MainTab::Document("/r/b.rs".into()));
+    }
+
+    #[test]
+    fn closing_many_tabs_keeps_documents_with_unsaved_edits() {
+        let mut model = Model::default();
+        opened(&mut model, &["/r/a.rs", "/r/b.rs"], &["/r/c.md"]);
+        model.documents[1].text = "edited".into();
+        let closed = model.close_file_tabs(&FileTab::Document("/r/a.rs".into()), CloseScope::Right);
+        assert_eq!(closed.unsaved, ["/r/b.rs"]);
+        assert!(closed.documents.is_empty());
+        assert_eq!(
+            model.file_tabs(),
+            [
+                FileTab::Document("/r/a.rs".into()),
+                FileTab::Document("/r/b.rs".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn closing_others_from_a_preview_keeps_the_document_it_shows() {
+        let mut model = Model::default();
+        opened(&mut model, &["/r/a.md", "/r/b.rs"], &["/r/a.md"]);
+        let closed = model.close_file_tabs(&FileTab::Preview("/r/a.md".into()), CloseScope::Others);
+        assert_eq!(closed.documents, ["/r/b.rs"]);
+        assert!(model.document("/r/a.md").is_some());
+        assert_eq!(model.main_tab(), MainTab::Preview("/r/a.md".into()));
+    }
+
+    #[test]
+    fn closing_around_a_tab_that_is_gone_changes_nothing() {
+        let mut model = Model::default();
+        opened(&mut model, &["/r/a.rs"], &["/r/c.md"]);
+        let closed = model.close_file_tabs(&FileTab::Preview("/r/x.md".into()), CloseScope::Others);
+        assert!(closed.documents.is_empty() && closed.unsaved.is_empty());
+        assert_eq!(model.file_tabs().len(), 2);
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //! window's settings and the first-run card.
 
 use super::*;
-use crate::model::PaletteCommand;
+use crate::model::{CloseScope, FileTab, PaletteCommand};
 use herdr::api::schema::{
     AssistInfo, AssistProductInfo, ContainerInfoDto, PreviewInfo, SshHostInfoDto, WorktreeInfo,
 };
@@ -62,6 +62,30 @@ pub(super) enum Picker {
 pub(super) struct Menu {
     pub(super) at: gpui::Point<Pixels>,
     pub(super) items: Vec<(String, PaletteCommand)>,
+}
+
+/// The menu's least width, as `render_menu` draws it.
+pub(super) const MENU_WIDTH: f32 = 220.;
+
+/// About how tall a menu of `items` entries draws: a `text_sm` row with
+/// `py_1`, inside `p_1` and a border. Why an estimate: the menu is placed
+/// before it is laid out, and a few pixels off still keeps it on screen.
+pub(super) fn menu_height(items: usize) -> f32 {
+    items as f32 * 28. + 10.
+}
+
+/// Where a menu opened at `at` draws so it stays inside `viewport`.
+pub(super) fn menu_origin(
+    at: gpui::Point<Pixels>,
+    items: usize,
+    viewport: gpui::Size<Pixels>,
+) -> gpui::Point<Pixels> {
+    let fit =
+        |at: Pixels, size: f32, room: Pixels| px(f32::from(at).min(f32::from(room) - size).max(0.));
+    gpui::point(
+        fit(at.x, MENU_WIDTH, viewport.width),
+        fit(at.y, menu_height(items), viewport.height),
+    )
 }
 
 /// The Go to rows: every machine's agents, most urgent first.
@@ -452,6 +476,27 @@ impl HerdrApp {
         items
     }
 
+    /// The menu of an opened file's tab: close it, the others, or those
+    /// after it in the bar.
+    pub(super) fn file_tab_menu(&self, tab: &FileTab) -> Vec<(String, PaletteCommand)> {
+        let tabs = self.model.file_tabs();
+        let index = tabs.iter().position(|open| open == tab);
+        let mut items = vec![("Close".into(), PaletteCommand::CloseFileTab(tab.clone()))];
+        if tabs.len() > 1 {
+            items.push((
+                "Close others".into(),
+                PaletteCommand::CloseFileTabs(tab.clone(), CloseScope::Others),
+            ));
+        }
+        if index.is_some_and(|index| index + 1 < tabs.len()) {
+            items.push((
+                "Close to the right".into(),
+                PaletteCommand::CloseFileTabs(tab.clone(), CloseScope::Right),
+            ));
+        }
+        items
+    }
+
     pub(super) fn space_menu(&self) -> Vec<(String, PaletteCommand)> {
         vec![
             ("Rename".into(), PaletteCommand::RenameSpace),
@@ -522,8 +567,13 @@ impl HerdrApp {
         ]
     }
 
-    pub(super) fn render_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+    pub(super) fn render_menu(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
         let menu = self.menu.as_ref()?;
+        let origin = menu_origin(menu.at, menu.items.len(), window.viewport_size());
         Some(
             div()
                 .id("menu-backdrop")
@@ -541,9 +591,9 @@ impl HerdrApp {
                 .child(
                     div()
                         .absolute()
-                        .left(menu.at.x)
-                        .top(menu.at.y)
-                        .min_w(px(220.))
+                        .left(origin.x)
+                        .top(origin.y)
+                        .min_w(px(MENU_WIDTH))
                         .flex()
                         .flex_col()
                         .p_1()
@@ -1116,6 +1166,26 @@ fn picker_title(picker: &Picker) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_menu_near_the_window_edge_moves_inside_it() {
+        let viewport = gpui::size(px(800.), px(600.));
+        let inside = menu_origin(gpui::point(px(100.), px(50.)), 3, viewport);
+        assert_eq!(inside, gpui::point(px(100.), px(50.)));
+        let corner = menu_origin(gpui::point(px(790.), px(590.)), 3, viewport);
+        assert!(f32::from(corner.x) + MENU_WIDTH <= 800., "{corner:?}");
+        assert!(f32::from(corner.y) + menu_height(3) <= 600., "{corner:?}");
+        let tiny = menu_origin(
+            gpui::point(px(10.), px(10.)),
+            30,
+            gpui::size(px(100.), px(100.)),
+        );
+        assert_eq!(
+            tiny,
+            gpui::point(px(0.), px(0.)),
+            "never above or left of the window"
+        );
+    }
 
     fn task(id: &str, pane: Option<&str>, created: u64) -> herdr::api::schema::TaskInfo {
         serde_json::from_value(serde_json::json!({
