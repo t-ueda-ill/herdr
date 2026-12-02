@@ -146,6 +146,94 @@ pub fn choose(rules: &[Rule], path: &str, relative: Option<&str>) -> Opener {
         .map_or_else(|| default_opener(path), |rule| rule.opener.clone())
 }
 
+/// The ways offered for a one-off open of `path`: the built-in ones that
+/// can show it, then each application and command the rules name, once.
+pub fn choices(rules: &[Rule], path: &str, browser: bool) -> Vec<(String, Opener)> {
+    let mut choices = vec![("Editor".to_owned(), Opener::Editor)];
+    if preview_kind(path).is_some() {
+        choices.push(("Preview".to_owned(), Opener::Preview));
+    }
+    if browser {
+        choices.push(("Browser preview".to_owned(), Opener::Browser));
+    }
+    for rule in rules {
+        let label = match &rule.opener {
+            Opener::Editor | Opener::Preview | Opener::Browser => continue,
+            Opener::App(App::System) => "The system's app".to_owned(),
+            Opener::App(App::Command(argv)) => program_name(argv),
+            Opener::Terminal(argv) => format!("{} in the terminal", program_name(argv)),
+        };
+        if !choices.iter().any(|(_, opener)| *opener == rule.opener) {
+            choices.push((label, rule.opener.clone()));
+        }
+    }
+    choices
+}
+
+/// What a command runs, as a person would name it: `code` for
+/// `["cmd", "/c", "code", …]`, `EXCEL` for `C:/…/EXCEL.EXE`.
+fn program_name(argv: &[String]) -> String {
+    let mut args = argv.iter().map(String::as_str);
+    let mut program = args.next().unwrap_or_default();
+    let base = |p: &str| -> String {
+        let name = p.rsplit(['/', '\\']).next().unwrap_or(p);
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".exe") || lower.ends_with(".cmd") || lower.ends_with(".bat") {
+            name[..name.len() - 4].to_owned()
+        } else {
+            name.to_owned()
+        }
+    };
+    if base(program).eq_ignore_ascii_case("cmd") {
+        let mut rest = args.skip_while(|arg| arg.starts_with('/'));
+        if let Some(next) = rest.next() {
+            program = next;
+        }
+    }
+    base(program)
+}
+
+/// The pattern an "always open this kind" rule gets: `*.csv`, `*.cast.gz`
+/// for a compressed file, or the whole name for one without an extension
+/// (`Makefile`, `.bashrc`).
+pub fn kind_pattern(path: &str) -> String {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let parts: Vec<&str> = name.split('.').collect();
+    let has_stem = parts.first().is_some_and(|stem| !stem.is_empty());
+    match parts.len() {
+        0 | 1 => name.to_owned(),
+        2 if !has_stem => name.to_owned(),
+        len => {
+            let last = parts[len - 1];
+            let compressed = matches!(
+                last.to_ascii_lowercase().as_str(),
+                "gz" | "bz2" | "xz" | "zst"
+            );
+            if compressed && len > 2 && (has_stem || len > 3) {
+                format!("*.{}.{last}", parts[len - 2])
+            } else {
+                format!("*.{last}")
+            }
+        }
+    }
+}
+
+/// A rule as it is written in `settings.json`.
+pub fn rule_value(pattern: &str, opener: &Opener) -> Value {
+    let mut rule = serde_json::Map::new();
+    rule.insert("match".into(), Value::from(pattern));
+    let (key, value) = match opener {
+        Opener::Editor => ("open", Value::from("editor")),
+        Opener::Preview => ("open", Value::from("preview")),
+        Opener::Browser => ("open", Value::from("browser")),
+        Opener::App(App::System) => ("app", Value::from("system")),
+        Opener::App(App::Command(argv)) => ("app", Value::from(argv.clone())),
+        Opener::Terminal(argv) => ("terminal", Value::from(argv.clone())),
+    };
+    rule.insert(key.into(), value);
+    Value::Object(rule)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +317,59 @@ mod tests {
             choose(&rules, r"C:\r\src\a.rs", Some(r"src\a.rs")),
             Opener::Browser
         );
+    }
+
+    #[test]
+    fn offers_the_built_ins_then_each_named_program_once() {
+        let (rules, _) = read(
+            r#"[
+                {"match": "*.csv", "app": ["C:/Office/EXCEL.EXE", "{file}"]},
+                {"match": "*.tsv", "app": ["C:/Office/EXCEL.EXE", "{file}"]},
+                {"match": "*.ts", "app": ["cmd", "/c", "code", "{file}"]},
+                {"match": "*.log", "terminal": ["less", "{file}"]},
+                {"match": "*.pdf", "app": "system"},
+                {"match": "*.md", "open": "browser"}
+            ]"#,
+        );
+        let labels: Vec<String> = choices(&rules, "/r/a.csv", false)
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Editor",
+                "Preview",
+                "EXCEL",
+                "code",
+                "less in the terminal",
+                "The system's app"
+            ]
+        );
+        let plain = choices(&[], "/r/a.rs", true);
+        assert_eq!(plain[1], ("Browser preview".to_owned(), Opener::Browser));
+        assert_eq!(plain.len(), 2);
+    }
+
+    #[test]
+    fn an_always_rule_names_the_kind_and_reads_back() {
+        assert_eq!(kind_pattern("/r/data.backup.csv"), "*.csv");
+        assert_eq!(kind_pattern("/r/run.cast.gz"), "*.cast.gz");
+        assert_eq!(kind_pattern("/r/a.gz"), "*.gz");
+        assert_eq!(kind_pattern("/r/Makefile"), "Makefile");
+        assert_eq!(kind_pattern("/r/.bashrc"), ".bashrc");
+        assert_eq!(kind_pattern(r"C:\r\.env.local"), "*.local");
+        for opener in [
+            Opener::Editor,
+            Opener::Preview,
+            Opener::Browser,
+            Opener::App(App::System),
+            Opener::App(App::Command(vec!["code".into(), "{file}".into()])),
+            Opener::Terminal(vec!["vd".into(), "{file}".into()]),
+        ] {
+            let (read, problems) = rules(&[rule_value("*.csv", &opener)]);
+            assert!(problems.is_empty(), "{problems:?}");
+            assert_eq!(choose(&read, "/r/a.csv", None), opener);
+        }
     }
 }

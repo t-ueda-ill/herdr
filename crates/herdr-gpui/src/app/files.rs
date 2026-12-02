@@ -187,13 +187,47 @@ impl HerdrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        use crate::open_with::Opener;
-        let relative = self.model.files.root.as_deref().and_then(|root| {
+        let relative = self.relative_path(&path);
+        let opener = crate::open_with::choose(&self.open_rules, &path, relative.as_deref());
+        self.open_as(path, opener, window, cx);
+    }
+
+    /// The path under the files tree's root, when `path` is under it.
+    fn relative_path(&self, path: &str) -> Option<String> {
+        self.model.files.root.as_deref().and_then(|root| {
             path.strip_prefix(root.trim_end_matches(['/', '\\']))
                 .filter(|rest| rest.starts_with(['/', '\\']))
                 .map(|rest| rest.trim_start_matches(['/', '\\']).to_owned())
-        });
-        match crate::open_with::choose(&self.open_rules, &path, relative.as_deref()) {
+        })
+    }
+
+    /// Adds a rule that opens `path`'s kind with `opener`, after the
+    /// others, and saves it.
+    pub(super) fn keep_opener(&mut self, path: &str, opener: &crate::open_with::Opener) {
+        let pattern = crate::open_with::kind_pattern(path);
+        self.settings
+            .open_with
+            .push(crate::open_with::rule_value(&pattern, opener));
+        self.save_settings();
+        self.open_rules = crate::open_with::rules(&self.settings.open_with).0;
+        let relative = self.relative_path(path);
+        if crate::open_with::choose(&self.open_rules, path, relative.as_deref()) != *opener {
+            self.model.status = format!(
+                "kept for {pattern}, but an earlier open_with rule in settings.json still wins"
+            );
+        }
+    }
+
+    /// Opens `path` with `opener`.
+    pub(super) fn open_as(
+        &mut self,
+        path: String,
+        opener: crate::open_with::Opener,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::open_with::Opener;
+        match opener {
             Opener::Editor => self.open_file(path, cx),
             Opener::Preview => {
                 let direct =

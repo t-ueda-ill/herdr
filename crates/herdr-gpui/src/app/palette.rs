@@ -364,6 +364,20 @@ impl HerdrApp {
                 }
             }
             C::FileOpen(path) => self.open_by_rules(path, window, cx),
+            C::FileOpenWith { path, always } => {
+                let items = self.open_with_menu(&path, always);
+                self.open_menu(self.menu_at, items, cx);
+            }
+            C::FileOpenAs {
+                path,
+                opener,
+                always,
+            } => {
+                if always {
+                    self.keep_opener(&path, &opener);
+                }
+                self.open_as(path, opener, window, cx);
+            }
             C::FileEditor(path) => self.open_in_editor(&path, None, cx),
             C::FilePreview(path) => {
                 if crate::model::preview_kind(&path).is_some_and(|kind| kind.opens_directly()) {
@@ -476,6 +490,12 @@ impl HerdrApp {
                         }))
                         .children(matches.into_iter().take(14).enumerate().map(
                             |(index, entry)| {
+                                let file = match &entry.command {
+                                    crate::model::PaletteCommand::FileOpen(path) => {
+                                        Some(path.clone())
+                                    }
+                                    _ => None,
+                                };
                                 div()
                                     .id(("palette", index))
                                     .flex()
@@ -500,6 +520,19 @@ impl HerdrApp {
                                         this.palette = Some(index);
                                         this.run_palette(window, cx);
                                     }))
+                                    .when_some(file, |this, path| {
+                                        this.on_mouse_down(
+                                            gpui::MouseButton::Right,
+                                            cx.listener(
+                                                move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                                    this.palette = None;
+                                                    this.file_palette = None;
+                                                    let items = this.file_menu(&path, false);
+                                                    this.open_menu(event.position, items, cx);
+                                                },
+                                            ),
+                                        )
+                                    })
                             },
                         )),
                 ),

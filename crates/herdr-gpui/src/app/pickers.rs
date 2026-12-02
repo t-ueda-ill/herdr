@@ -427,8 +427,45 @@ impl HerdrApp {
     ) {
         if !items.is_empty() {
             self.menu = Some(Menu { at, items });
+            self.menu_at = at;
         }
         cx.notify();
+    }
+
+    /// The ways to open `path`, as menu entries; with `always`, choosing one
+    /// also keeps it for the file's kind.
+    pub(super) fn open_with_menu(&self, path: &str, always: bool) -> Vec<(String, PaletteCommand)> {
+        let browser = self.supports("preview.start")
+            && crate::model::browser_preview_root(self.model.files.root.as_deref(), path).is_some();
+        let pattern = crate::open_with::kind_pattern(path);
+        let mut items: Vec<_> = crate::open_with::choices(&self.open_rules, path, browser)
+            .into_iter()
+            .map(|(label, opener)| {
+                let label = if always {
+                    format!("Always open {pattern} with {label}")
+                } else {
+                    label
+                };
+                let command = PaletteCommand::FileOpenAs {
+                    path: path.to_owned(),
+                    opener,
+                    always,
+                };
+                (label, command)
+            })
+            .collect();
+        items.push((
+            if always {
+                "Just this once…".into()
+            } else {
+                format!("Always open {pattern} with…")
+            },
+            PaletteCommand::FileOpenWith {
+                path: path.to_owned(),
+                always: !always,
+            },
+        ));
+        items
     }
 
     pub(super) fn file_menu(&self, path: &str, directory: bool) -> Vec<(String, PaletteCommand)> {
@@ -436,6 +473,13 @@ impl HerdrApp {
         let host_only = !current_space_off_host(&self.model);
         if !directory {
             items.push(("Open".into(), PaletteCommand::FileOpen(path.to_owned())));
+            items.push((
+                "Open with…".into(),
+                PaletteCommand::FileOpenWith {
+                    path: path.to_owned(),
+                    always: false,
+                },
+            ));
             items.push((
                 "Open in the terminal's editor".into(),
                 PaletteCommand::FileEditor(path.to_owned()),
