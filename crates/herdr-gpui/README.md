@@ -45,6 +45,7 @@ herdr-gpui --diff src/main.rs             # open with a file's changes shown
 herdr-gpui --search TODO --replace DONE   # preview a replacement
 herdr-gpui --upload ./report.pdf          # send a file into the space's root
 herdr-gpui --machine devbox --machine wsl:Ubuntu#work   # more machines beside this one
+herdr-gpui --font "HackGen Console" --font-size 15   # the terminal's font for this run
 ```
 
 Besides the target, the window connects to each `--machine`
@@ -147,8 +148,17 @@ main menu, and `+ New space` asks where the space runs: here, in a worktree
 of the shown space, in a container, or on an ssh host. Cards list worktrees
 to open, create or remove, previews to open in the browser or stop, assisting
 agents to ask about a pane, ssh hosts and containers to open spaces in, and
-the window's settings: light or dark, where notifications show, and what a
-bell does. The settings are kept in `herdr-gpui/settings.json` under the
+the window's settings: light or dark, where notifications show, what a
+bell does, and the terminal's fonts. `Font` takes families separated by
+commas, tried in order: the first one installed and monospaced is used,
+then the platform's own, and a notification names those passed over and
+installed families close to what was typed. `Fallback fonts` are tried
+first for characters the font lacks, such as Japanese
+(`BIZ UDGothic, MS Gothic`). Typing a name in either lists the installed
+families that match it, only monospaced ones for `Font`; clicking one puts
+it in the list. The fonts apply on `Enter`, on a picked name or when the
+card closes, and win over `--font` (which takes the same list) and
+`--font-size` for the rest of the run. The settings are kept in `herdr-gpui/settings.json` under the
 user's configuration folder. A first-run card explains the layout once.
 
 Dragging in a terminal selects its text, unless the program there takes

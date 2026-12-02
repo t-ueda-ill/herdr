@@ -15,6 +15,7 @@ mod cells;
 mod connection;
 mod details;
 mod download;
+mod fonts;
 mod graphics;
 mod input;
 mod model;
@@ -33,8 +34,8 @@ struct Options {
     target: String,
     session: String,
     herdr: String,
-    font_family: String,
-    font_size: f32,
+    /// Fonts given on the command line; the saved ones fill the rest.
+    fonts: fonts::FontOverrides,
     startup: app::Startup,
     /// More machines, as `<target>` or `<target>#<session>`.
     machines: Vec<String>,
@@ -83,17 +84,7 @@ fn machine_specs(
     Ok(specs)
 }
 
-fn default_font_family() -> &'static str {
-    if cfg!(windows) {
-        "Cascadia Mono"
-    } else if cfg!(target_os = "macos") {
-        "Menlo"
-    } else {
-        "DejaVu Sans Mono"
-    }
-}
-
-const USAGE: &str = "usage: herdr-gpui [--target local|wsl:<distribution>|<ssh destination>] [--session <name>] [--herdr <program>] [--machine <target>[#<session>]]... [--no-saved-machines] [--layer spaces|files] [--open <path>]... [--diff <path>] [--search <text> [--replace <text>]] [--upload <local path>]... [--font <family>] [--font-size <px>]";
+const USAGE: &str = "usage: herdr-gpui [--target local|wsl:<distribution>|<ssh destination>] [--session <name>] [--herdr <program>] [--machine <target>[#<session>]]... [--no-saved-machines] [--layer spaces|files] [--open <path>]... [--diff <path>] [--search <text> [--replace <text>]] [--upload <local path>]... [--font <family>[,<family>...]] [--font-size <px>]";
 
 fn parse_options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut options = Options {
@@ -106,8 +97,7 @@ fn parse_options(mut args: impl Iterator<Item = String>) -> Result<Options, Stri
         },
         session: "default".into(),
         herdr: std::env::var("HERDR_GPUI_HERDR").unwrap_or_else(|_| "herdr".into()),
-        font_family: default_font_family().into(),
-        font_size: 14.0,
+        fonts: fonts::FontOverrides::default(),
         startup: app::Startup::default(),
         machines: Vec::new(),
         saved_machines: true,
@@ -123,11 +113,13 @@ fn parse_options(mut args: impl Iterator<Item = String>) -> Result<Options, Stri
             "--herdr" => options.herdr = value("--herdr")?,
             "--machine" => options.machines.push(value("--machine")?),
             "--no-saved-machines" => options.saved_machines = false,
-            "--font" => options.font_family = value("--font")?,
+            "--font" => options.fonts.family = Some(value("--font")?),
             "--font-size" => {
-                options.font_size = value("--font-size")?
-                    .parse()
-                    .map_err(|_| "--font-size takes a number".to_owned())?
+                options.fonts.size = Some(
+                    value("--font-size")?
+                        .parse()
+                        .map_err(|_| "--font-size takes a number".to_owned())?,
+                )
             }
             "--layer" => {
                 options.startup.layer = match value("--layer")?.as_str() {
@@ -182,16 +174,9 @@ fn main() {
             gpui_component::init(cx);
             gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
             app::bind_keys(cx);
-            let mut font = gpui::font(options.font_family.clone());
-            font.fallbacks = Some(gpui::FontFallbacks::from_fonts(vec![
-                "Noto Sans CJK JP".into(),
-                "IPAGothic".into(),
-                "Yu Gothic UI".into(),
-                "MS Gothic".into(),
-            ]));
+            let fonts = options.fonts.clone();
             let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
             let title = title.clone();
-            let font_size = px(options.font_size);
             let startup = options.startup.clone();
             let opened = cx.open_window(
                 WindowOptions {
@@ -209,8 +194,7 @@ fn main() {
                     let app = cx.new(|cx| {
                         app::HerdrApp::new(
                             std::mem::take(&mut machines),
-                            font,
-                            font_size,
+                            fonts,
                             startup,
                             window,
                             cx,
@@ -238,7 +222,7 @@ mod tests {
     fn options_default_to_the_default_session() {
         let options = parse(&[]).unwrap();
         assert_eq!(options.session, "default");
-        assert_eq!(options.font_size, 14.0);
+        assert_eq!(options.fonts, fonts::FontOverrides::default());
     }
 
     #[test]
@@ -248,13 +232,16 @@ mod tests {
             "wsl:Ubuntu",
             "--session",
             "work",
+            "--font",
+            "HackGen Console",
             "--font-size",
             "16",
         ])
         .unwrap();
         assert_eq!(options.target, "wsl:Ubuntu");
         assert_eq!(options.session, "work");
-        assert_eq!(options.font_size, 16.0);
+        assert_eq!(options.fonts.family.as_deref(), Some("HackGen Console"));
+        assert_eq!(options.fonts.size, Some(16.0));
     }
 
     #[test]

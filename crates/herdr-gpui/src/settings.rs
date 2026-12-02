@@ -19,7 +19,7 @@ pub enum Corner {
     BottomRight,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     pub theme: Theme,
@@ -46,6 +46,11 @@ pub struct Settings {
     pub skipped_update: Option<String>,
     /// The notes of the update just installed, shown once it runs.
     pub update_notes: Option<UpdateNotes>,
+    /// Families tried in order for the terminal, before the platform's own.
+    pub font_families: Vec<String>,
+    pub font_size: Option<f32>,
+    /// Fonts tried first for characters the terminal's font lacks.
+    pub fallback_fonts: Vec<String>,
 }
 
 /// Release notes kept across the restart that installs them.
@@ -69,6 +74,9 @@ impl Default for Settings {
             update_check: true,
             skipped_update: None,
             update_notes: None,
+            font_families: Vec::new(),
+            font_size: None,
+            fallback_fonts: Vec::new(),
         }
     }
 }
@@ -137,6 +145,9 @@ mod tests {
                 version: "0.9.518".into(),
                 body: "notes".into(),
             }),
+            font_families: vec!["HackGen Console".into(), "Consolas".into()],
+            font_size: Some(15.5),
+            fallback_fonts: vec!["BIZ UDGothic".into()],
         };
         save_to(&file, &changed).unwrap();
         assert_eq!(load_from(&file), changed);

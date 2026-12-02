@@ -832,7 +832,16 @@ impl Render for HerdrApp {
                     .is_focused(window))
             || (!matches!(self.picker, Some(pickers::Picker::Worktrees(_)))
                 && self.card_input.read(cx).focus_handle(cx).is_focused(window))
+            || (!matches!(self.picker, Some(pickers::Picker::Settings))
+                && [
+                    &self.font_input,
+                    &self.font_size_input,
+                    &self.fallback_input,
+                ]
+                .iter()
+                .any(|input| input.read(cx).focus_handle(cx).is_focused(window)))
             || window.focused(cx).is_none();
+        self.normalize_font_size_field(window, cx);
         if std::mem::take(&mut self.clear_card_input) {
             self.card_input
                 .update(cx, |input, cx| input.set_value("", window, cx));
