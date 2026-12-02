@@ -1,8 +1,11 @@
 name: CI
 
+# Draft pull requests in a stack wait for ready_for_review, so only the
+# pull request about to merge spends runners. converted_to_draft starts a
+# run that skips every job, so the concurrency group cancels the old one.
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   push:
     branches: [master, windows]
 
@@ -29,7 +32,7 @@ concurrency:
 jobs:
   changes:
     name: detect version bump
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -48,7 +51,7 @@ jobs:
         run: echo "version_only=$(python3 scripts/version_bump_only.py HEAD^1 HEAD)" >> "$GITHUB_OUTPUT"
 
   conventional-commits:
-    if: github.event_name != 'push' || github.ref_name == 'master'
+    if: (github.event_name != 'push' || github.ref_name == 'master') && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -73,7 +76,7 @@ jobs:
     # Not plain `needs`: a failed detection must not skip the checks. Pushes
     # still run so master saves the caches keyed on the new Cargo.lock.
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.version_only != 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || needs.changes.outputs.version_only != 'true') }}
     strategy:
       fail-fast: false
       matrix:
@@ -255,7 +258,7 @@ jobs:
     # Not plain `needs`: a failed detection must not skip the checks. Pushes
     # still run so master saves the caches keyed on the new Cargo.lock.
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.version_only != 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || needs.changes.outputs.version_only != 'true') }}
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
@@ -328,7 +331,7 @@ jobs:
     # Not plain `needs`: a failed detection must not skip the checks. Pushes
     # still run so master saves the caches keyed on the new Cargo.lock.
     needs: changes
-    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.version_only != 'true') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'pull_request' || needs.changes.outputs.version_only != 'true') }}
     runs-on: windows-2022
     timeout-minutes: 25
     steps:

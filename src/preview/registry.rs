@@ -4,6 +4,9 @@ use crate::api::schema::{PaneLocation, PreviewInfo};
 
 use super::server::{ListingSwitch, PreviewServer};
 
+/// How many previews may run at once. Starting one more stops the oldest.
+pub(crate) const MAX_PREVIEWS: usize = 5;
+
 struct Entry {
     id: String,
     root: String,
@@ -134,6 +137,13 @@ impl PreviewRegistry {
         };
         let info = added.info(entry);
         self.entries.push(added);
+        // Why after the new one starts: stopping first would lose a running
+        // preview whenever the new server fails to start.
+        while self.entries.len() > MAX_PREVIEWS {
+            let oldest = self.entries.remove(0);
+            tracing::info!(preview_id = %oldest.id, "preview stopped to stay within the limit");
+            oldest.server.stop();
+        }
         info
     }
 

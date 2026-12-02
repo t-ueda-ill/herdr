@@ -83,3 +83,43 @@ fn stopping_removes_the_preview_from_the_list() {
         .collect();
     assert_eq!(listed, vec![second.preview_id]);
 }
+
+#[test]
+fn a_sixth_preview_stops_the_oldest_one() {
+    let mut registry = PreviewRegistry::default();
+    let started: Vec<PreviewInfo> = (0..MAX_PREVIEWS)
+        .map(|index| registry.insert(&format!("/site{index}"), None, server(), ""))
+        .collect();
+    let newest = registry.insert("/newest", None, server(), "");
+    let listed: Vec<_> = registry
+        .list()
+        .into_iter()
+        .map(|info| info.preview_id)
+        .collect();
+    let mut expected: Vec<_> = started[1..]
+        .iter()
+        .map(|info| info.preview_id.clone())
+        .collect();
+    expected.push(newest.preview_id);
+    assert_eq!(listed, expected);
+    assert!(registry.find("/site0", None, "").is_none());
+    let oldest = format!("127.0.0.1:{}", started[0].port);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::net::TcpStream::connect(&oldest).is_ok() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the oldest still listens"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn finding_a_running_preview_again_stops_nothing() {
+    let mut registry = PreviewRegistry::default();
+    for index in 0..MAX_PREVIEWS {
+        registry.insert(&format!("/site{index}"), None, server(), "");
+    }
+    assert!(registry.find("/site0", None, "").is_some());
+    assert_eq!(registry.list().len(), MAX_PREVIEWS);
+}

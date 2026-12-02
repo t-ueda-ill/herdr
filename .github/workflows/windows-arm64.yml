@@ -1,8 +1,11 @@
 name: Windows ARM64 installer
 
+# Draft pull requests in a stack wait for ready_for_review, so only the
+# pull request about to merge spends runners. converted_to_draft starts a
+# run that skips every job, so the concurrency group cancels the old one.
 on:
   pull_request:
-    types: [opened, synchronize, reopened]
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
     paths:
       - ".github/workflows/windows-arm64.yml"
       - "scripts/windows_arm64_installer_test.ps1"
@@ -24,6 +27,7 @@ concurrency:
 jobs:
   installer:
     name: installer
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: windows-11-arm
     timeout-minutes: 10
     steps:
