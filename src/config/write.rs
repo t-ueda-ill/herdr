@@ -4,6 +4,7 @@ pub(crate) enum ConfigEdit<'a> {
     StatusIndicators(super::StatusIndicatorStyle),
     Sound(bool),
     ToastDelivery(super::ToastDelivery),
+    AgentsLayout(super::AgentsSidebarLayout),
 }
 
 impl ConfigEdit<'_> {
@@ -13,7 +14,14 @@ impl ConfigEdit<'_> {
             Self::StatusIndicators(_) => "status indicators",
             Self::Sound(_) => "sound setting",
             Self::ToastDelivery(_) => "toast setting",
+            Self::AgentsLayout(_) => "agents layout",
         }
+    }
+
+    /// Whether the server reads this setting, so saving it must reload the
+    /// server's config too. The agents layout is drawn by the client only.
+    pub(crate) fn reloads_server(self) -> bool {
+        !matches!(self, Self::AgentsLayout(_))
     }
 
     pub(crate) fn apply(self, content: &str) -> String {
@@ -42,6 +50,13 @@ impl ConfigEdit<'_> {
                 let content = super::upsert_section_value(content, "ui.toast", "delivery", value);
                 super::remove_section_key(&content, "ui.toast", "enabled")
             }
+            Self::AgentsLayout(layout) => {
+                let value = match layout {
+                    super::AgentsSidebarLayout::Nested => "\"nested\"",
+                    super::AgentsSidebarLayout::Panel => "\"panel\"",
+                };
+                super::upsert_section_value(content, "ui.sidebar.agents", "layout", value)
+            }
         }
     }
 }
@@ -69,14 +84,84 @@ pub(crate) fn update_file_at(
 }
 
 pub(crate) fn write_edit(edit: ConfigEdit<'_>) -> Result<(), String> {
-    update_file_at(&super::config_path(), edit.description(), |content| {
-        edit.apply(content)
-    })
+    let path = super::config_path();
+    if let Ok(Some(content)) = super::io::read_optional_config(&path) {
+        checked_edit(edit, &content)?;
+    }
+    update_file_at(&path, edit.description(), |content| edit.apply(content))
+}
+
+/// `edit` applied to `content`, refused when it would turn valid TOML into
+/// invalid TOML. Why: the edits work line by line, and overwriting a config
+/// the server could read with one it cannot is worse than not saving.
+fn checked_edit(edit: ConfigEdit<'_>, content: &str) -> Result<String, String> {
+    let edited = edit.apply(content);
+    let was_valid = toml::from_str::<toml::Value>(content).is_ok();
+    if was_valid && toml::from_str::<toml::Value>(&edited).is_err() {
+        return Err(format!(
+            "could not save {}: editing config.toml would make it invalid; set it by hand",
+            edit.description()
+        ));
+    }
+    Ok(edited)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_agents_layout_edit_keeps_the_other_agent_settings() {
+        let content = "[ui.sidebar.agents]\nrow_gap = 0\n\n[ui]\nsound.enabled = true\n";
+        let edited =
+            ConfigEdit::AgentsLayout(crate::config::AgentsSidebarLayout::Panel).apply(content);
+        let config: crate::config::Config = toml::from_str(&edited).unwrap();
+        assert_eq!(
+            config.ui.sidebar.agents.layout,
+            crate::config::AgentsSidebarLayout::Panel
+        );
+        assert_eq!(config.ui.sidebar.agents.row_gap, 0);
+
+        let back =
+            ConfigEdit::AgentsLayout(crate::config::AgentsSidebarLayout::Nested).apply(&edited);
+        let config: crate::config::Config = toml::from_str(&back).unwrap();
+        assert_eq!(
+            config.ui.sidebar.agents.layout,
+            crate::config::AgentsSidebarLayout::Nested
+        );
+    }
+
+    #[test]
+    fn only_settings_the_server_reads_reload_it() {
+        assert!(ConfigEdit::Sound(true).reloads_server());
+        assert!(
+            !ConfigEdit::AgentsLayout(crate::config::AgentsSidebarLayout::Panel).reloads_server()
+        );
+    }
+
+    #[test]
+    fn an_edit_that_would_break_a_valid_config_is_refused() {
+        // A key inside an inline table is out of the line editor's reach, so
+        // adding the section again would define the table twice.
+        let content = "[ui.sidebar]\nagents = { row_gap = 0 }\n";
+        let error = checked_edit(
+            ConfigEdit::AgentsLayout(crate::config::AgentsSidebarLayout::Panel),
+            content,
+        )
+        .unwrap_err();
+        assert!(error.contains("agents layout"), "{error}");
+        assert!(checked_edit(ConfigEdit::Sound(false), "").is_ok());
+    }
+
+    #[test]
+    fn the_agents_layout_edit_adds_its_section_to_an_empty_config() {
+        let edited = ConfigEdit::AgentsLayout(crate::config::AgentsSidebarLayout::Panel).apply("");
+        let config: crate::config::Config = toml::from_str(&edited).unwrap();
+        assert_eq!(
+            config.ui.sidebar.agents.layout,
+            crate::config::AgentsSidebarLayout::Panel
+        );
+    }
 
     #[test]
     fn update_file_at_does_not_move_a_leading_bom_into_the_file() {

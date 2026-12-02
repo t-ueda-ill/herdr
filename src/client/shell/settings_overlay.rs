@@ -194,6 +194,18 @@ pub(super) fn render_settings_overlay(
                 &mut choice_hits,
             );
         }
+        ClientSettingsSection::Sidebar => {
+            render_choice_section(
+                buffer,
+                content,
+                "agents in the sidebar",
+                "list agents under their space or in a panel below the spaces",
+                &["under each space", "separate panel"],
+                settings.selected,
+                palette,
+                &mut choice_hits,
+            );
+        }
         ClientSettingsSection::Integrations => {
             render_integrations(buffer, content, settings, palette);
         }

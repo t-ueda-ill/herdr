@@ -319,3 +319,34 @@ fn an_agent_row_taller_than_the_sidebar_still_draws_clipped() {
         "an agent row is drawn even though its rows exceed the body"
     );
 }
+
+#[test]
+fn the_sidebar_settings_section_starts_on_the_current_agents_layout() {
+    for (layout, selected) in [
+        (AgentsSidebarLayout::Nested, 0),
+        (AgentsSidebarLayout::Panel, 1),
+    ] {
+        let mut config = Config::default();
+        config.ui.sidebar.agents.layout = layout;
+        let mut state = nested_state(config, two_space_snapshot());
+        state.open_settings_overlay();
+        let mut outcome = ClientShellInput::default();
+        state.select_settings_section(ClientSettingsSection::Sidebar, &mut outcome);
+        let frame = state.compose(106, 30).expect("settings frame");
+        let text = frame_rows(&frame).join("\n");
+        assert!(text.contains("under each space"), "frame: {text}");
+        assert!(text.contains("separate panel"), "frame: {text}");
+        assert!(matches!(
+            state.overlay,
+            Some(ClientShellOverlay::Settings(ClientSettingsOverlay { selected: s, .. })) if s == selected
+        ));
+        state.move_settings_selection(5);
+        assert!(matches!(
+            state.overlay,
+            Some(ClientShellOverlay::Settings(ClientSettingsOverlay {
+                selected: 1,
+                ..
+            }))
+        ));
+    }
+}
