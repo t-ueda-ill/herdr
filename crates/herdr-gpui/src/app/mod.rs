@@ -37,6 +37,7 @@ mod overlay;
 mod palette;
 mod panes;
 mod pickers;
+mod preview;
 mod render;
 mod replace;
 mod server_update;
@@ -265,9 +266,15 @@ enum Pending {
         opened: Option<(String, Option<MainTab>)>,
         /// The files tree's root when the file was opened from it.
         tree_root: Option<String>,
+        /// Where a first read went, recorded on the document for its later
+        /// requests.
+        host: Option<crate::model::FileHost>,
+        /// On a reload, the text the reader asked to drop for the disk's and
+        /// where it is read from.
+        reload: Option<(String, crate::model::FileHost)>,
     },
-    /// A background reread of an open document.
-    Poll,
+    /// A background reread of an open document from where it was read.
+    Poll(crate::model::FileHost),
     Save {
         path: String,
         text: String,
@@ -398,6 +405,8 @@ pub struct HerdrApp {
     model: Model,
     terminal: Entity<TerminalPane>,
     editors: HashMap<String, Entity<EditorState>>,
+    /// Text previews built for the open preview tabs, by path.
+    preview_texts: HashMap<String, crate::model::PreviewText>,
     images: HashMap<String, Arc<gpui::Image>>,
     search_input: Entity<InputState>,
     replace_input: Entity<InputState>,
@@ -617,6 +626,7 @@ impl HerdrApp {
             model: Model::default(),
             terminal,
             editors: HashMap::new(),
+            preview_texts: HashMap::new(),
             images: HashMap::new(),
             search_input,
             replace_input,
@@ -816,19 +826,36 @@ impl HerdrApp {
             Pending::Read {
                 workspace,
                 tree_root,
+                host,
+                reload,
                 ..
             } => {
                 if let Some((path, Some(text), revision)) = requests::document(result) {
-                    self.model
-                        .apply_document(path.clone(), text, revision, workspace);
-                    self.model.remember_tree_root(&path, tree_root);
+                    // Why dropped: the same path opened from two hosts at
+                    // once; the first read decided which file is shown.
+                    if host
+                        .as_ref()
+                        .is_some_and(|host| self.model.read_is_stale(&path, host))
+                    {
+                        return;
+                    }
+                    if let Some((asked, from)) = reload {
+                        self.model
+                            .apply_reload(&path, text, revision, &asked, &from);
+                    } else {
+                        self.model
+                            .apply_document(path.clone(), text, revision, workspace);
+                        self.model.remember_tree_root(&path, tree_root);
+                        if let Some(host) = host {
+                            self.model.remember_host(&path, host);
+                        }
+                    }
                     self.sync_editor(&path, window, cx);
                 }
             }
-            Pending::Poll => {
+            Pending::Poll(host) => {
                 if let Some((path, Some(text), revision)) = requests::document(result) {
-                    self.model
-                        .apply_document(path.clone(), text, revision, None);
+                    self.model.apply_poll(&path, text, revision, &host);
                     self.sync_editor(&path, window, cx);
                 }
             }

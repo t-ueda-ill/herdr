@@ -184,7 +184,7 @@ impl HerdrApp {
     pub(super) fn open_file(&mut self, path: String, cx: &mut Context<Self>) {
         self.model.files.selected = Some(path.clone());
         self.refresh_details();
-        if crate::model::is_image(&path) {
+        if crate::model::preview_kind(&path).is_some_and(|kind| kind.opens_directly()) {
             self.model.open_preview(&path);
             if !self.images.contains_key(&path) {
                 self.load_image(path);
@@ -200,13 +200,16 @@ impl HerdrApp {
             ) else {
                 return;
             };
-            let method = requests::read_file(snapshot, &workspace, &path, None);
+            let host = requests::file_host(snapshot, &workspace);
+            let method = requests::read_file_at(&host, &path, None);
             self.request(
                 method,
                 Pending::Read {
                     workspace: Some(workspace),
                     opened: Some((path, previous)),
                     tree_root: self.model.files.root.clone(),
+                    host: Some(host),
+                    reload: None,
                 },
             );
         }
@@ -228,38 +231,22 @@ impl HerdrApp {
         then_preview: Option<Box<Method>>,
         cx: &mut Context<Self>,
     ) -> bool {
+        let Some(host) = self.document_host(&path) else {
+            return false;
+        };
         let Some(document) = self.model.document(&path) else {
             return false;
         };
-        // The space the file came from, not the one shown now.
-        let Some(workspace) = document
-            .workspace_id
-            .clone()
-            .or_else(|| self.model.files.workspace_id.clone())
-        else {
-            return false;
-        };
-        let Some(snapshot) = self.model.snapshot.as_ref() else {
-            return false;
-        };
-        let off_host = requests::off_host_pane(snapshot, &workspace).is_some();
-        let method_name = if off_host {
-            "pane.file.write"
-        } else {
-            "files.replace"
+        let method_name = match host {
+            crate::model::FileHost::Pane(_) => "pane.file.write",
+            crate::model::FileHost::Local => "files.replace",
         };
         if !self.supports(method_name) {
             self.model.status = "this server cannot save files of this space".into();
             cx.notify();
             return false;
         }
-        let method = requests::save_file(
-            snapshot,
-            &workspace,
-            &path,
-            &document.revision,
-            &document.text,
-        );
+        let method = requests::save_file_at(&host, &path, &document.revision, &document.text);
         let text = document.text.clone();
         self.request(
             method,
@@ -315,18 +302,21 @@ impl HerdrApp {
                 .documents_to_poll()
                 .into_iter()
                 .filter(|(path, ..)| !crate::model::is_image(path))
-                .filter_map(|(path, revision, workspace)| {
+                .filter_map(|(path, revision, workspace, host)| {
                     let workspace = workspace.or_else(|| current.clone())?;
-                    Some(requests::read_file(
-                        snapshot,
-                        &workspace,
-                        &path,
-                        Some(revision),
-                    ))
+                    let host = requests::document_host(snapshot, host.as_ref(), &workspace);
+                    // Why a pane the snapshot no longer lists is not polled:
+                    // a closed one would put its refusal on the status line
+                    // every interval. A save or reload still reaches a moved
+                    // one by its old id.
+                    requests::host_listed(snapshot, &host).then(|| {
+                        let method = requests::read_file_at(&host, &path, Some(revision));
+                        (method, host)
+                    })
                 })
                 .collect::<Vec<_>>();
-            for method in methods {
-                self.request(method, Pending::Poll);
+            for (method, host) in methods {
+                self.request(method, Pending::Poll(host));
             }
         }
         self.refresh_files();
@@ -834,8 +824,9 @@ impl HerdrApp {
                 .child("loading…")
                 .into_any_element();
         };
-        let markdown = language_for(path) == "markdown";
-        let html = crate::model::is_html(path);
+        let kind = crate::model::preview_kind(path);
+        let text_preview = kind.is_some_and(|kind| kind.draws_in_tab() && !kind.opens_directly());
+        let html = kind == Some(crate::model::PreviewKind::Html);
         let image = crate::model::is_image(path);
         let header = div()
             .flex()
@@ -866,41 +857,27 @@ impl HerdrApp {
                         .child("changed on disk · reload")
                         .on_click(cx.listener({
                             let path = path.to_owned();
-                            move |this, _, window, cx| {
-                                if let Some(document) = this.model.document_mut(&path) {
-                                    document.text = document.saved.clone();
-                                    document.conflict = false;
-                                    document.revision.clear();
-                                }
-                                let workspace = this
+                            move |this, _, _, cx| {
+                                // Why the edits stay until the read lands: a
+                                // refused read must not have dropped them.
+                                let Some(host) = this.document_host(&path) else {
+                                    return;
+                                };
+                                let asked = this
                                     .model
                                     .document(&path)
-                                    .and_then(|document| document.workspace_id.clone())
-                                    .or_else(|| this.model.files.workspace_id.clone());
-                                if let (Some(snapshot), Some(workspace)) =
-                                    (this.model.snapshot.as_ref(), workspace)
-                                {
-                                    let method =
-                                        requests::read_file(snapshot, &workspace, &path, None);
-                                    this.request(
-                                        method,
-                                        Pending::Read {
-                                            workspace: Some(workspace),
-                                            opened: None,
-                                            tree_root: None,
-                                        },
-                                    );
-                                }
-                                if let Some(editor) = this.editors.get(&path) {
-                                    let saved = this
-                                        .model
-                                        .document(&path)
-                                        .map(|d| d.saved.clone())
-                                        .unwrap_or_default();
-                                    editor.update(cx, |editor, cx| {
-                                        editor.set_value(saved, window, cx)
-                                    });
-                                }
+                                    .map(|document| document.text.clone());
+                                let method = requests::read_file_at(&host, &path, None);
+                                this.request(
+                                    method,
+                                    Pending::Read {
+                                        workspace: None,
+                                        opened: None,
+                                        tree_root: None,
+                                        host: None,
+                                        reload: asked.map(|asked| (asked, host)),
+                                    },
+                                );
                                 cx.notify();
                             }
                         })),
@@ -925,7 +902,7 @@ impl HerdrApp {
                     )
                 },
             )
-            .when(markdown, |this| {
+            .when(text_preview, |this| {
                 let path = path.to_owned();
                 this.child(
                     div()
@@ -996,17 +973,11 @@ impl HerdrApp {
         else {
             return;
         };
-        let workspace = self
-            .model
-            .document(&path)
-            .and_then(|document| document.workspace_id.clone())
-            .or_else(|| self.model.files.workspace_id.clone());
-        let pane = workspace.as_deref().and_then(|workspace| {
-            self.model
-                .snapshot
-                .as_ref()
-                .and_then(|snapshot| requests::off_host_pane(snapshot, workspace))
-        });
+        let pane = match self.document_host(&path) {
+            Some(crate::model::FileHost::Pane(pane)) => Some(pane),
+            Some(crate::model::FileHost::Local) => None,
+            None => return,
+        };
         let Some(method) = requests::preview_start(&root, Some(&path), pane.as_deref()) else {
             return;
         };
@@ -1018,6 +989,24 @@ impl HerdrApp {
         self.request(method, Pending::PreviewStarted);
         self.model.status = format!("serving {}…", self.shown_path(&path));
         cx.notify();
+    }
+
+    /// Where requests about the open document `path` go: where it was read
+    /// from, in the space it came from rather than the one shown now. `None`
+    /// while there is no session to ask.
+    fn document_host(&self, path: &str) -> Option<crate::model::FileHost> {
+        let document = self.model.document(path)?;
+        let workspace = document.workspace_id.as_deref().or(self
+            .model
+            .files
+            .workspace_id
+            .as_deref())?;
+        let snapshot = self.model.snapshot.as_ref()?;
+        Some(requests::document_host(
+            snapshot,
+            document.host.as_ref(),
+            workspace,
+        ))
     }
 
     /// Reads an image's bytes: with `file.read_bytes` on the server's host,
@@ -1206,94 +1195,6 @@ impl HerdrApp {
         self.image_errors.insert(path, error);
     }
 
-    /// A preview tab: the image, or the Markdown rendered from the text the
-    /// document holds now, so edits show before they are saved.
-    pub(super) fn render_preview(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
-        let name = path.rsplit('/').next().unwrap_or(path).to_owned();
-        let edit_path = path.to_owned();
-        let header = div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_3()
-            .px_3()
-            .py_1()
-            .text_xs()
-            .text_color(rgb(color::muted()))
-            .border_b_1()
-            .border_color(rgb(color::border()))
-            .child(
-                div()
-                    .text_color(rgb(color::text()))
-                    .child(self.shown_path(path)),
-            )
-            .when(!crate::model::is_image(path), |this| {
-                this.child(
-                    div()
-                        .id("preview-edit")
-                        .cursor_pointer()
-                        .text_color(rgb(color::accent()))
-                        .child("edit")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_file(edit_path.clone(), cx);
-                        })),
-                )
-            });
-        let body: AnyElement = if crate::model::is_image(path) {
-            match (self.images.get(path), self.image_errors.get(path)) {
-                (Some(image), _) => div()
-                    .id("image-view")
-                    .flex_1()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .p_4()
-                    .overflow_hidden()
-                    .child(gpui::img(image.clone()).max_w_full().max_h_full())
-                    .into_any_element(),
-                (None, Some(error)) => div()
-                    .p_4()
-                    .text_color(rgb(color::blocked()))
-                    .child(format!("{name} cannot be shown: {error}"))
-                    .into_any_element(),
-                (None, None) => div()
-                    .p_4()
-                    .text_color(rgb(color::muted()))
-                    .child("loading image…")
-                    .into_any_element(),
-            }
-        } else {
-            let text = self
-                .editors
-                .get(path)
-                .map(|editor| editor.read(cx).value().to_string())
-                .or_else(|| {
-                    self.model
-                        .document(path)
-                        .map(|document| document.text.clone())
-                })
-                .unwrap_or_default();
-            div()
-                .id("markdown-preview")
-                .flex_1()
-                .p_4()
-                .overflow_y_scroll()
-                .child(gpui_component::text::TextView::markdown(
-                    SharedString::from(format!("preview-{path}")),
-                    text,
-                ))
-                .into_any_element()
-        };
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(rgb(color::panel()))
-            .child(header)
-            .child(body)
-            .into_any_element()
-    }
-
     /// `path` as the reader thinks of it: relative to the space's root.
     pub(super) fn shown_path(&self, path: &str) -> String {
         self.model
@@ -1362,24 +1263,7 @@ impl HerdrApp {
                 .overflow_y_scroll()
                 .font(self.terminal.read(cx).font())
                 .text_sm()
-                .children(view.text.lines().map(|line| {
-                    let (fg, bg) = match crate::model::diff_line(line) {
-                        crate::model::DiffLine::Added => (color::done(), Some(0x16261c)),
-                        crate::model::DiffLine::Removed => (color::blocked(), Some(0x2a1a1a)),
-                        crate::model::DiffLine::Hunk => (color::accent(), None),
-                        crate::model::DiffLine::Header => (color::muted(), None),
-                        crate::model::DiffLine::Context => (color::text(), None),
-                    };
-                    div()
-                        .whitespace_nowrap()
-                        .text_color(rgb(fg))
-                        .when_some(bg, |this, bg| this.bg(rgb(bg)))
-                        .child(if line.is_empty() {
-                            " ".to_owned()
-                        } else {
-                            line.to_owned()
-                        })
-                }))
+                .children(super::preview::diff::lines(&view.text))
                 .when(view.truncated, |this| {
                     this.child(
                         div()

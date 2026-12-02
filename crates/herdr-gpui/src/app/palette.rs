@@ -371,7 +371,7 @@ impl HerdrApp {
             C::FileOpen(path) => self.open_file(path, cx),
             C::FileEditor(path) => self.open_in_editor(&path, None, cx),
             C::FilePreview(path) => {
-                if crate::model::is_image(&path) {
+                if crate::model::preview_kind(&path).is_some_and(|kind| kind.opens_directly()) {
                     self.open_file(path, cx);
                 } else {
                     self.open_file(path.clone(), cx);

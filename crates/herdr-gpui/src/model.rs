@@ -445,6 +445,17 @@ pub struct Document {
     /// The files tree's root the file was opened under, which a browser
     /// preview serves so its relative links resolve, whatever space shows.
     pub tree_root: Option<String>,
+    /// Where the file was first read from. Saves, rereads and previews go
+    /// there even after the space's active pane changes.
+    pub host: Option<FileHost>,
+}
+
+/// Where a document's file lives: the server's host, or the ssh host or
+/// container behind the pane it was opened through.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileHost {
+    Local,
+    Pane(String),
 }
 
 impl Document {
@@ -457,6 +468,7 @@ impl Document {
             conflict: false,
             workspace_id: None,
             tree_root: None,
+            host: None,
         }
     }
 
@@ -481,6 +493,15 @@ impl Document {
             self.conflict = true;
             return;
         }
+        self.saved = text.clone();
+        self.text = text;
+        self.revision = revision;
+        self.conflict = false;
+    }
+
+    /// A reload the reader asked for was read: the disk's text replaces
+    /// unsaved edits, which were kept until now in case the read failed.
+    pub fn apply_reload(&mut self, text: String, revision: String) {
         self.saved = text.clone();
         self.text = text;
         self.revision = revision;
@@ -546,27 +567,133 @@ pub fn diff_line(line: &str) -> DiffLine {
     }
 }
 
-/// Whether a file is shown as an image rather than as text.
-pub fn is_image(path: &str) -> bool {
-    matches!(
-        path.rsplit('.')
-            .next()
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg")
-    )
+/// How the editor's preview tab draws a file. Text kinds render the text the
+/// editor holds, unsaved edits included; the others are read as bytes and
+/// open straight into the preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewKind {
+    Image,
+    Markdown,
+    /// A unified diff or patch, coloured like the changes view.
+    Diff,
+    /// HTML, served to a browser: the preview tab cannot draw CSS or run
+    /// scripts.
+    Html,
 }
 
-/// Whether a file opens in a browser preview rather than in the editor's
-/// preview tab, which cannot draw CSS or run scripts.
-pub fn is_html(path: &str) -> bool {
-    matches!(
-        path.rsplit('.')
-            .next()
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("html" | "htm")
-    )
+impl PreviewKind {
+    /// Whether the file opens straight into the preview rather than in the
+    /// editor, because it is not text.
+    pub fn opens_directly(self) -> bool {
+        matches!(self, Self::Image)
+    }
+
+    /// Whether the editor's preview tab draws the file, rather than a
+    /// browser.
+    pub fn draws_in_tab(self) -> bool {
+        !matches!(self, Self::Html)
+    }
+}
+
+/// The preview a file gets, from its name, or `None` for files only the
+/// editor shows.
+pub fn preview_kind(path: &str) -> Option<PreviewKind> {
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase();
+    let (_, extension) = name.rsplit_once('.')?;
+    match extension {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg" => Some(PreviewKind::Image),
+        "md" | "markdown" => Some(PreviewKind::Markdown),
+        "diff" | "patch" => Some(PreviewKind::Diff),
+        "html" | "htm" => Some(PreviewKind::Html),
+        _ => None,
+    }
+}
+
+/// Whether a file is shown as an image rather than as text.
+pub fn is_image(path: &str) -> bool {
+    preview_kind(path) == Some(PreviewKind::Image)
+}
+
+/// Most lines a text preview draws; the rest is left out and said so.
+pub const PREVIEW_MAX_LINES: usize = 50_000;
+/// Most bytes a text preview draws: the size the changes view's diffs are
+/// cut at.
+pub const PREVIEW_MAX_BYTES: usize = 1024 * 1024;
+// Why below 8 MiB: the server refuses to read text past that, so a limit
+// there would never cut anything.
+const _: () = assert!(PREVIEW_MAX_BYTES < 8 * 1024 * 1024);
+
+/// The part of `text` a preview draws, cut at a line end within the line and
+/// byte limits, and whether anything was left out.
+pub fn preview_text(text: &str) -> (&str, bool) {
+    let mut end = 0;
+    for (count, line) in text.split_inclusive('\n').enumerate() {
+        if count == PREVIEW_MAX_LINES || end + line.len() > PREVIEW_MAX_BYTES {
+            return (&text[..end], true);
+        }
+        end += line.len();
+    }
+    (text, false)
+}
+
+/// The byte ranges of the lines a preview draws, without their line ends,
+/// and whether anything was left out.
+pub fn preview_lines(text: &str) -> (Vec<std::ops::Range<usize>>, bool) {
+    let (shown, cut) = preview_text(text);
+    let mut start = 0;
+    let lines = shown
+        .split_inclusive('\n')
+        .map(|line| {
+            let body = line
+                .strip_suffix('\n')
+                .map_or(line, |line| line.strip_suffix('\r').unwrap_or(line));
+            let range = start..start + body.len();
+            start += line.len();
+            range
+        })
+        .collect();
+    (lines, cut)
+}
+
+/// A text preview's shown part and its lines, built once per change of the
+/// text it came from rather than on every frame.
+#[derive(Clone, Debug)]
+pub struct PreviewText {
+    /// The whole text it was built from, to tell when it is stale.
+    source: String,
+    pub shown: gpui::SharedString,
+    pub lines: std::sync::Arc<[std::ops::Range<usize>]>,
+    /// The line taking the most columns, which sets a row's width.
+    pub widest: usize,
+    pub truncated: bool,
+}
+
+impl PreviewText {
+    pub fn new(text: &str) -> Self {
+        let (lines, truncated) = preview_lines(text);
+        let widest = lines
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, line)| unicode_width::UnicodeWidthStr::width(&text[(*line).clone()]))
+            .map_or(0, |(index, _)| index);
+        let (shown, _) = preview_text(text);
+        Self {
+            source: text.to_owned(),
+            shown: shown.to_owned().into(),
+            lines: lines.into(),
+            widest,
+            truncated,
+        }
+    }
+
+    /// Whether this was built from `text`.
+    pub fn is_of(&self, text: &str) -> bool {
+        self.source == text
+    }
 }
 
 /// The folder a browser preview of `path` serves: the files tree's root when
@@ -1412,6 +1539,58 @@ impl Model {
         self.documents.iter().find(|document| document.path == path)
     }
 
+    /// Whether a read of `path` from `host` is for another file than the
+    /// open document, which an earlier read from elsewhere opened.
+    pub fn read_is_stale(&self, path: &str, host: &FileHost) -> bool {
+        self.document(path)
+            .and_then(|document| document.host.as_ref())
+            .is_some_and(|recorded| recorded != host)
+    }
+
+    /// A reload of `path` from `host` was read. `asked` is the text the
+    /// reader chose to drop; edits typed while the read ran are kept as a
+    /// conflict instead, and a document opened again from elsewhere is
+    /// another file.
+    pub fn apply_reload(
+        &mut self,
+        path: &str,
+        text: String,
+        revision: String,
+        asked: &str,
+        host: &FileHost,
+    ) {
+        if self.read_is_stale(path, host) {
+            return;
+        }
+        let Some(document) = self.document_mut(path) else {
+            return;
+        };
+        if document.text == asked {
+            document.apply_reload(text, revision);
+        } else {
+            document.apply_read(text, revision);
+        }
+    }
+
+    /// A background reread of `path` from `host` was read. A document closed
+    /// meanwhile stays closed, and one opened again from elsewhere is another
+    /// file.
+    pub fn apply_poll(&mut self, path: &str, text: String, revision: String, host: &FileHost) {
+        if self.read_is_stale(path, host) {
+            return;
+        }
+        if let Some(document) = self.document_mut(path) {
+            document.apply_read(text, revision);
+        }
+    }
+
+    /// Records where `path` was read from, once.
+    pub fn remember_host(&mut self, path: &str, host: FileHost) {
+        if let Some(document) = self.document_mut(path) {
+            document.host.get_or_insert(host);
+        }
+    }
+
     /// Records the tree root `path` was opened under, once.
     pub fn remember_tree_root(&mut self, path: &str, root: Option<String>) {
         if let Some(document) = self.document_mut(path) {
@@ -1496,12 +1675,22 @@ impl Model {
     }
 
     /// The first read of `path` was refused, a binary file for one: shows
-    /// `previous` again instead of a tab that would wait forever. A document
-    /// already open keeps its tab. A previous tab closed meanwhile, or a
+    /// `previous` again instead of a tab that would wait forever, and closes
+    /// a preview of it opened with the read. A document already open keeps
+    /// its tab. A previous tab closed meanwhile, or a
     /// document that never loaded, gives way to the terminals: `close_*`
     /// cannot close a tab no list holds.
     pub fn fail_open(&mut self, path: &str, previous: Option<MainTab>) {
-        if self.document(path).is_some() || self.main != Some(MainTab::Document(path.to_owned())) {
+        if self.document(path).is_some() {
+            return;
+        }
+        let showing = matches!(
+            &self.main,
+            Some(MainTab::Document(open) | MainTab::Preview(open)) if open == path
+        );
+        // A preview asked for with the read has no text to draw.
+        self.previews.retain(|open| open != path);
+        if !showing {
             return;
         }
         self.main = previous.filter(|tab| match tab {
@@ -1514,7 +1703,7 @@ impl Model {
 
     /// The documents to read again for changes made on disk: the unedited
     /// ones, with the revision each was read at.
-    pub fn documents_to_poll(&self) -> Vec<(String, String, Option<String>)> {
+    pub fn documents_to_poll(&self) -> Vec<(String, String, Option<String>, Option<FileHost>)> {
         self.documents
             .iter()
             .filter(|document| !document.revision.is_empty())
@@ -1523,6 +1712,7 @@ impl Model {
                     document.path.clone(),
                     document.revision.clone(),
                     document.workspace_id.clone(),
+                    document.host.clone(),
                 )
             })
             .collect()
@@ -2191,6 +2381,32 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_asked_for_before_a_refused_first_read_closes() {
+        let mut model = Model {
+            main: Some(MainTab::Terminals),
+            ..Model::default()
+        };
+        let previous = model.main.clone();
+        assert!(model.open_document("/repo/big.patch"));
+        model.open_preview("/repo/big.patch");
+        model.fail_open("/repo/big.patch", previous);
+        assert_eq!(model.main_tab(), MainTab::Terminals);
+        assert!(model.previews.is_empty());
+    }
+
+    #[test]
+    fn a_refused_first_read_closes_its_preview_even_when_not_shown() {
+        let mut model = Model::default();
+        let previous = model.main.clone();
+        model.open_document("/repo/big.patch");
+        model.open_preview("/repo/big.patch");
+        model.open_preview("/repo/a.png");
+        model.fail_open("/repo/big.patch", previous);
+        assert_eq!(model.previews, ["/repo/a.png"]);
+        assert_eq!(model.main, Some(MainTab::Preview("/repo/a.png".into())));
+    }
+
+    #[test]
     fn a_preview_closed_while_the_read_ran_is_not_restored() {
         let mut model = Model::default();
         model.open_preview("/repo/README.md");
@@ -2793,7 +3009,12 @@ mod tests {
         );
         assert_eq!(
             model.documents_to_poll(),
-            [("/srv/a".to_owned(), "r2".to_owned(), Some("b".to_owned()))]
+            [(
+                "/srv/a".to_owned(),
+                "r2".to_owned(),
+                Some("b".to_owned()),
+                None
+            )]
         );
     }
 
@@ -3035,10 +3256,7 @@ mod tests {
         assert!(is_image("/r/logo.PNG"));
         assert!(is_image("/r/a.svg"));
         assert!(!is_image("/r/main.rs"));
-        assert!(is_html("/r/site/index.html"));
-        assert!(is_html("/r/site/PAGE.HTM"));
-        assert!(!is_html("/r/site/notes.md"));
-        assert!(!is_html("/r/site/html"));
+        assert!(!is_image("/r/png"));
     }
 
     #[test]
@@ -3050,7 +3268,111 @@ mod tests {
             .push(Document::new("/b".into(), String::new(), String::new()));
         assert_eq!(
             model.documents_to_poll(),
-            [("/a".to_owned(), "r1".to_owned(), None)]
+            [("/a".to_owned(), "r1".to_owned(), None, None)]
+        );
+    }
+
+    #[test]
+    fn a_reload_replaces_unsaved_edits_only_once_it_is_read() {
+        let mut document = Document::new("/a".into(), "disk".into(), "r1".into());
+        document.text = "mine".into();
+        document.apply_read("theirs".into(), "r2".into());
+        assert!(document.conflict);
+        assert_eq!(document.text, "mine", "a conflict keeps the edits");
+        document.apply_reload("theirs".into(), "r2".into());
+        assert_eq!(document.text, "theirs");
+        assert_eq!(document.saved, "theirs");
+        assert_eq!(document.revision, "r2");
+        assert!(!document.conflict);
+        assert!(!document.dirty());
+    }
+
+    #[test]
+    fn a_reload_keeps_edits_typed_while_it_was_read() {
+        let mut model = Model::default();
+        model.apply_document("/a".into(), "disk".into(), "r1".into(), None);
+        model.document_mut("/a").unwrap().text = "asked away".into();
+        model.document_mut("/a").unwrap().text = "typed after".into();
+        model.apply_reload(
+            "/a",
+            "theirs".into(),
+            "r2".into(),
+            "asked away",
+            &FileHost::Local,
+        );
+        let document = model.document("/a").unwrap();
+        assert_eq!(document.text, "typed after");
+        assert!(document.conflict);
+        model.apply_reload(
+            "/a",
+            "theirs".into(),
+            "r2".into(),
+            "typed after",
+            &FileHost::Local,
+        );
+        let document = model.document("/a").unwrap();
+        assert_eq!(document.text, "theirs");
+        assert!(!document.conflict);
+    }
+
+    #[test]
+    fn a_reload_from_another_host_than_the_reopened_document_s_is_dropped() {
+        let mut model = Model::default();
+        model.apply_document("/srv/a".into(), "x".into(), "r1".into(), None);
+        model.remember_host("/srv/a", FileHost::Local);
+        let container = FileHost::Pane("pc".into());
+        model.apply_reload("/srv/a", "theirs".into(), "r2".into(), "x", &container);
+        assert_eq!(model.document("/srv/a").unwrap().text, "x");
+    }
+
+    #[test]
+    fn a_poll_answer_applies_only_to_the_document_it_was_asked_for() {
+        let mut model = Model::default();
+        let container = FileHost::Pane("pc".into());
+        model.apply_poll("/srv/a", "x".into(), "r1".into(), &container);
+        assert!(
+            model.document("/srv/a").is_none(),
+            "a closed document stays closed"
+        );
+        model.apply_document("/srv/a".into(), "x".into(), "r1".into(), None);
+        model.remember_host("/srv/a", FileHost::Local);
+        model.apply_poll("/srv/a", "y".into(), "r2".into(), &container);
+        assert_eq!(
+            model.document("/srv/a").unwrap().text,
+            "x",
+            "another host's file"
+        );
+        model.apply_poll("/srv/a", "y".into(), "r2".into(), &FileHost::Local);
+        assert_eq!(model.document("/srv/a").unwrap().text, "y");
+    }
+
+    #[test]
+    fn a_read_from_another_host_than_the_document_s_is_stale() {
+        let mut model = Model::default();
+        let container = FileHost::Pane("pc".into());
+        assert!(
+            !model.read_is_stale("/srv/a", &FileHost::Local),
+            "not open yet"
+        );
+        model.apply_document("/srv/a".into(), "x".into(), "r1".into(), None);
+        model.remember_host("/srv/a", container.clone());
+        assert!(!model.read_is_stale("/srv/a", &container));
+        assert!(model.read_is_stale("/srv/a", &FileHost::Local));
+    }
+
+    #[test]
+    fn a_document_remembers_the_first_host_it_was_read_from() {
+        let mut model = Model::default();
+        model.apply_document("/srv/a".into(), "x".into(), "r1".into(), Some("b".into()));
+        model.remember_host("/srv/a", FileHost::Pane("pc".into()));
+        model.remember_host("/srv/a", FileHost::Local);
+        assert_eq!(
+            model.document("/srv/a").and_then(|d| d.host.clone()),
+            Some(FileHost::Pane("pc".into()))
+        );
+        assert_eq!(
+            model.documents_to_poll()[0].3,
+            Some(FileHost::Pane("pc".into()))
         );
     }
 
@@ -3114,5 +3436,80 @@ mod tests {
             browser_preview_root(None, r"C:\page.html").as_deref(),
             Some(r"C:\")
         );
+    }
+
+    #[test]
+    fn preview_kind_comes_from_the_file_name() {
+        assert_eq!(preview_kind("/r/a.PNG"), Some(PreviewKind::Image));
+        assert_eq!(preview_kind("/r/README.md"), Some(PreviewKind::Markdown));
+        assert_eq!(
+            preview_kind("/r/notes.Markdown"),
+            Some(PreviewKind::Markdown)
+        );
+        assert_eq!(preview_kind("/r/fix.diff"), Some(PreviewKind::Diff));
+        assert_eq!(preview_kind("/r/0001-fix.PATCH"), Some(PreviewKind::Diff));
+        assert_eq!(preview_kind(r"C:\r\fix.patch"), Some(PreviewKind::Diff));
+        assert_eq!(preview_kind("/r/site/index.html"), Some(PreviewKind::Html));
+        assert_eq!(preview_kind("/r/site/PAGE.HTM"), Some(PreviewKind::Html));
+        assert_eq!(preview_kind("/r/site/html"), None);
+        assert_eq!(preview_kind("/r/main.rs"), None);
+        assert_eq!(preview_kind("/r/Makefile"), None);
+        assert_eq!(preview_kind("/r.md/Makefile"), None);
+        assert_eq!(preview_kind("/r/diff"), None);
+        assert!(PreviewKind::Image.opens_directly());
+        assert!(!PreviewKind::Markdown.opens_directly());
+        assert!(!PreviewKind::Diff.opens_directly());
+        assert!(!PreviewKind::Html.opens_directly());
+        assert!(PreviewKind::Diff.draws_in_tab());
+        assert!(!PreviewKind::Html.draws_in_tab());
+    }
+
+    #[test]
+    fn preview_text_stops_at_a_line_end_within_the_limits() {
+        assert_eq!(preview_text("a\nb"), ("a\nb", false));
+        let many = "x\n".repeat(PREVIEW_MAX_LINES + 3);
+        let (shown, cut) = preview_text(&many);
+        assert!(cut);
+        assert_eq!(shown.lines().count(), PREVIEW_MAX_LINES);
+        assert!(shown.ends_with('\n'));
+        let long = format!("{}\nrest", "y".repeat(PREVIEW_MAX_BYTES));
+        assert_eq!(preview_text(&long), ("", true));
+    }
+
+    #[test]
+    fn a_preview_text_is_kept_until_its_source_changes() {
+        let many = "x\n".repeat(PREVIEW_MAX_LINES + 1);
+        let preview = PreviewText::new(&many);
+        assert!(preview.truncated);
+        assert_eq!(preview.lines.len(), PREVIEW_MAX_LINES);
+        assert_eq!(preview.shown.len(), PREVIEW_MAX_LINES * 2);
+        assert!(preview.is_of(&many));
+        assert!(!preview.is_of("x\n"));
+        let small = PreviewText::new("a\nlongest\nb");
+        assert!(!small.truncated);
+        assert_eq!(small.widest, 1);
+        let wide = PreviewText::new("abcdefgh\n日本語の行");
+        assert_eq!(wide.widest, 1, "full-width characters take two columns");
+        assert_eq!(small.shown.as_ref(), "a\nlongest\nb");
+        assert_eq!(&small.shown[small.lines[2].clone()], "b");
+    }
+
+    #[test]
+    fn preview_lines_are_the_ranges_of_the_shown_lines_without_their_ends() {
+        let text = "a\r\n\nbc";
+        let (lines, cut) = preview_lines(text);
+        assert!(!cut);
+        assert_eq!(
+            lines
+                .iter()
+                .map(|line| &text[line.clone()])
+                .collect::<Vec<_>>(),
+            ["a", "", "bc"]
+        );
+        assert_eq!(preview_lines(""), (Vec::new(), false));
+        let many = "x\n".repeat(PREVIEW_MAX_LINES + 1);
+        let (lines, cut) = preview_lines(&many);
+        assert!(cut);
+        assert_eq!(lines.len(), PREVIEW_MAX_LINES);
     }
 }
