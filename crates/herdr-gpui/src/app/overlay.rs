@@ -412,6 +412,7 @@ impl HerdrApp {
                 .children(self.toasts.shown.iter().enumerate().map(|(index, toast)| {
                     let machine = toast.machine;
                     let pane = toast.pane_id.clone();
+                    let editor_path = toast.editor_path.clone();
                     div()
                         .id(("toast", index))
                         .flex()
@@ -432,9 +433,20 @@ impl HerdrApp {
                         .children(toast.body.clone().map(|body| {
                             div().text_xs().text_color(rgb(color::muted())).child(body)
                         }))
+                        .when(editor_path.is_some(), |this| {
+                            this.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(color::accent()))
+                                    .child("open in the built-in editor"),
+                            )
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if index < this.toasts.shown.len() {
                                 this.toasts.shown.remove(index);
+                            }
+                            if let Some(path) = editor_path.clone() {
+                                this.open_file(path, cx);
                             }
                             if let Some(pane) = pane.clone() {
                                 if this.switch_machine(machine, cx) {

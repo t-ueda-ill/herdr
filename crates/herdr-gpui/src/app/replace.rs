@@ -352,7 +352,7 @@ impl HerdrApp {
                                 .child(found.text.trim().to_owned()),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_by_rules(path.clone(), window, cx)
+                            this.open_by_rules(path.clone(), Some(line), window, cx)
                         }))
                 },
             ))

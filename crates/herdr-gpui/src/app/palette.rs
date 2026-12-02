@@ -368,7 +368,7 @@ impl HerdrApp {
                     self.send_input(vec![ClientPaneInputEvent::Paste(text)], cx);
                 }
             }
-            C::FileOpen(path) => self.open_by_rules(path, window, cx),
+            C::FileOpen(path) => self.open_by_rules(path, None, window, cx),
             C::FileOpenWith { path, always } => {
                 let items = self.open_with_menu(&path, always);
                 self.open_menu(self.menu_at, items, cx);
@@ -381,7 +381,7 @@ impl HerdrApp {
                 if always {
                     self.keep_opener(&path, &opener);
                 }
-                self.open_as(path, opener, window, cx);
+                self.open_as(path, opener, None, window, cx);
             }
             C::FileEditor(path) => self.open_in_editor(&path, None, cx),
             C::FilePreview(path) => {
