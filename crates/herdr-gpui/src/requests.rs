@@ -105,6 +105,36 @@ pub fn document_host(
         .unwrap_or_else(|| file_host(snapshot, workspace_id))
 }
 
+/// Whether the files tree, showing `tree_workspace`, shows the files of
+/// `host` in `workspace`, so selecting a path of theirs there is right.
+pub fn tree_holds(
+    snapshot: &ClientShellSnapshot,
+    tree_workspace: Option<&str>,
+    workspace: &str,
+    host: &FileHost,
+) -> bool {
+    tree_workspace == Some(workspace) && file_host(snapshot, workspace) == *host
+}
+
+/// A name for where `host` keeps its files that stays the same while the
+/// pane does not: the ssh alias or container behind it, else the pane's id.
+/// Why not the pane's id alone: two panes can reach one host, and one
+/// pane id can later lead to another.
+pub fn host_name(snapshot: &ClientShellSnapshot, host: &FileHost) -> String {
+    let FileHost::Pane(pane_id) = host else {
+        return "host".into();
+    };
+    let pane = snapshot.panes.iter().find(|pane| pane.pane_id == *pane_id);
+    // Why both: a container on an ssh host names its host too, and the
+    // host's own files are another place.
+    match pane.map(|pane| (&pane.ssh_host, &pane.container)) {
+        Some((Some(alias), Some(container))) => format!("ssh {alias} container {container}"),
+        Some((Some(alias), None)) => format!("ssh {alias}"),
+        Some((None, Some(container))) => format!("container {container}"),
+        _ => format!("pane {pane_id}"),
+    }
+}
+
 /// Whether the snapshot lists `host`'s pane under the id it was recorded by.
 pub fn host_listed(snapshot: &ClientShellSnapshot, host: &FileHost) -> bool {
     match host {
@@ -667,15 +697,15 @@ pub fn pane_recent(pane_id: &str, lines: u32) -> Option<Method> {
     )
 }
 
-/// What the server knows of one path: on the host, or through the space's
-/// pane in an ssh host or a container.
-pub fn stat(snapshot: &ClientShellSnapshot, workspace_id: &str, path: &str) -> Option<Method> {
-    match off_host_pane(snapshot, workspace_id) {
-        Some(pane_id) => method(
+/// What the server knows of one path: on the host, or through the pane of
+/// the ssh host or container it was read through.
+pub fn stat(host: &FileHost, path: &str) -> Option<Method> {
+    match host {
+        FileHost::Pane(pane_id) => method(
             "pane.file.stat",
             serde_json::json!({ "pane_id": pane_id, "path": path }),
         ),
-        None => method("files.stat", serde_json::json!({ "path": path })),
+        FileHost::Local => method("files.stat", serde_json::json!({ "path": path })),
     }
 }
 
@@ -733,6 +763,28 @@ pub fn open_in_editor(
         "pane.open_file"
     };
     method(name, params)
+}
+
+/// `argv` run on `path` where it was read from (`host`), with `{file}` and
+/// `{line}` filled in by the server, and the method's name to check it is
+/// offered. A host file runs over the space's pane.
+pub fn open_file_with(
+    snapshot: &ClientShellSnapshot,
+    workspace_id: &str,
+    host: &FileHost,
+    path: &str,
+    line: Option<usize>,
+    argv: &[String],
+) -> Option<(&'static str, Method)> {
+    let (name, pane_id) = match host {
+        FileHost::Pane(pane_id) => ("pane.directory.open_file_with", pane_id.clone()),
+        FileHost::Local => ("pane.open_file_with", space_pane(snapshot, workspace_id)?),
+    };
+    let mut params = serde_json::json!({ "pane_id": pane_id, "path": path, "argv": argv });
+    if let Some(line) = line.filter(|line| *line > 0) {
+        params["line"] = serde_json::json!(line);
+    }
+    Some((name, method(name, params)?))
 }
 
 /// A new space in `cwd`, focused.
@@ -1304,14 +1356,48 @@ mod tests {
     }
 
     #[test]
-    fn a_path_is_stated_on_the_host_or_through_an_off_host_pane() {
+    fn a_host_is_named_by_the_ssh_alias_or_container_behind_its_pane() {
         let mut snapshot = crate::model::tests_support::snapshot();
-        assert!(
-            matches!(stat(&snapshot, "a", "/r/x"), Some(Method::FileStat(p)) if p.path == "/r/x")
+        let pane = FileHost::Pane("pa".into());
+        snapshot.panes[0].ssh_host = Some("buildbox".into());
+        assert_eq!(host_name(&snapshot, &pane), "ssh buildbox");
+        snapshot.panes[0].ssh_host = None;
+        snapshot.panes[0].container = Some("docker://api".into());
+        assert_eq!(host_name(&snapshot, &pane), "container docker://api");
+        snapshot.panes[0].ssh_host = Some("buildbox".into());
+        assert_eq!(
+            host_name(&snapshot, &pane),
+            "ssh buildbox container docker://api"
         );
-        snapshot.panes[0].ssh_host = Some("box".into());
+        assert_eq!(
+            host_name(&snapshot, &FileHost::Pane("gone".into())),
+            "pane gone"
+        );
+        assert_eq!(host_name(&snapshot, &FileHost::Local), "host");
+    }
+
+    #[test]
+    fn the_tree_holds_a_file_only_from_its_own_space_and_host() {
+        let snapshot = crate::model::tests_support::snapshot();
+        let here = file_host(&snapshot, "a");
+        assert!(tree_holds(&snapshot, Some("a"), "a", &here));
+        assert!(!tree_holds(&snapshot, Some("b"), "a", &here));
+        assert!(!tree_holds(&snapshot, None, "a", &here));
+        assert!(!tree_holds(
+            &snapshot,
+            Some("a"),
+            "a",
+            &FileHost::Pane("elsewhere".into())
+        ));
+    }
+
+    #[test]
+    fn a_path_is_stated_where_it_was_read_from() {
         assert!(
-            matches!(stat(&snapshot, "a", "/srv/x"), Some(Method::PaneFileStat(p)) if p.pane_id == "pa" && p.path == "/srv/x")
+            matches!(stat(&FileHost::Local, "/r/x"), Some(Method::FileStat(p)) if p.path == "/r/x")
+        );
+        assert!(
+            matches!(stat(&FileHost::Pane("pb".into()), "/srv/x"), Some(Method::PaneFileStat(p)) if p.pane_id == "pb" && p.path == "/srv/x")
         );
     }
 
@@ -1361,6 +1447,38 @@ mod tests {
         assert_eq!(params.pane_id, "pa");
         assert_eq!(params.line, None);
         assert!(open_in_editor(&snapshot, "missing", "/a", None).is_none());
+    }
+
+    #[test]
+    fn a_command_runs_on_a_file_where_it_was_read_from() {
+        let mut snapshot = crate::model::tests_support::snapshot();
+        let argv = vec!["vd".to_owned(), "{file}".to_owned()];
+        // Why an ssh pane in front: a host file keeps going to the host
+        // after the space's pane moved off it.
+        snapshot.panes[0].ssh_host = Some("buildbox".into());
+        let Some(("pane.open_file_with", Method::PaneOpenFileWith(params))) = open_file_with(
+            &snapshot,
+            "a",
+            &FileHost::Local,
+            "/repo/a.tsv",
+            Some(3),
+            &argv,
+        ) else {
+            panic!("a host file runs through pane.open_file_with");
+        };
+        assert_eq!(params.pane_id.as_deref(), Some("pa"));
+        assert_eq!(params.line.map(|line| line.get()), Some(3));
+        assert_eq!(params.argv, argv);
+
+        snapshot.panes[0].ssh_host = None;
+        let host = FileHost::Pane("pb".into());
+        let Some(("pane.directory.open_file_with", Method::PaneDirectoryOpenFileWith(params))) =
+            open_file_with(&snapshot, "a", &host, "/srv/a.tsv", None, &argv)
+        else {
+            panic!("an off-host file runs through the pane it was read through");
+        };
+        assert_eq!(params.pane_id, "pb");
+        assert_eq!(params.line, None);
     }
 
     #[test]

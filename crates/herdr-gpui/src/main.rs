@@ -10,20 +10,27 @@
 // program opens a terminal window beside the app, which this app replaces.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod ansi;
 mod app;
+mod cast;
 mod cells;
 mod connection;
+mod copies;
 mod details;
 mod download;
 mod fonts;
 mod graphics;
 mod input;
+mod json_tree;
 mod model;
+mod notebook;
+mod open_with;
 mod requests;
 mod save;
 mod selection;
 mod self_update;
 mod settings;
+mod tabular;
 mod terminal;
 mod upload;
 mod vim;

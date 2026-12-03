@@ -458,6 +458,29 @@ pub enum FileHost {
     Pane(String),
 }
 
+impl FileHost {
+    /// The pane behind an ssh host or container; `None` on the server's
+    /// host, where `pane.download.*` and `pane.upload.*` need no pane.
+    pub fn pane(&self) -> Option<&str> {
+        match self {
+            FileHost::Pane(pane_id) => Some(pane_id),
+            FileHost::Local => None,
+        }
+    }
+}
+
+/// Where a file opened outside the built-in editor lives, fixed when the
+/// open starts. Why fixed: a save, a path lookup or a failure notice can
+/// end after the user moved to another machine, space or pane, and must
+/// still mean the same file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileOrigin {
+    /// The connection, by index.
+    pub machine: usize,
+    pub workspace: String,
+    pub host: FileHost,
+}
+
 impl Document {
     pub fn new(path: String, text: String, revision: String) -> Self {
         Self {
@@ -579,19 +602,44 @@ pub enum PreviewKind {
     /// HTML, served to a browser: the preview tab cannot draw CSS or run
     /// scripts.
     Html,
+    /// Comma-separated values, shown as a table.
+    Csv,
+    /// Tab-separated values, shown as a table.
+    Tsv,
+    /// One JSON value, shown as a folding tree.
+    Json,
+    /// JSON Lines: one value per line, each a tree.
+    JsonLines,
+    /// Logs and captured output, with ANSI colours drawn.
+    Ansi,
+    /// An asciicast recording, replayed in a player.
+    Cast,
+    /// A gzip-compressed recording as `herdr --log` writes it, read as bytes.
+    CastGz,
+    /// A Jupyter notebook, read only.
+    Notebook,
 }
 
 impl PreviewKind {
     /// Whether the file opens straight into the preview rather than in the
     /// editor, because it is not text.
     pub fn opens_directly(self) -> bool {
-        matches!(self, Self::Image)
+        matches!(self, Self::Image | Self::CastGz)
     }
 
     /// Whether the editor's preview tab draws the file, rather than a
     /// browser.
     pub fn draws_in_tab(self) -> bool {
         !matches!(self, Self::Html)
+    }
+
+    /// The field delimiter of a table kind.
+    pub fn delimiter(self) -> Option<char> {
+        match self {
+            Self::Csv => Some(','),
+            Self::Tsv => Some('\t'),
+            _ => None,
+        }
     }
 }
 
@@ -603,12 +651,22 @@ pub fn preview_kind(path: &str) -> Option<PreviewKind> {
         .next()
         .unwrap_or(path)
         .to_ascii_lowercase();
+    if name.ends_with(".cast.gz") {
+        return Some(PreviewKind::CastGz);
+    }
     let (_, extension) = name.rsplit_once('.')?;
     match extension {
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "ico" | "svg" => Some(PreviewKind::Image),
         "md" | "markdown" => Some(PreviewKind::Markdown),
         "diff" | "patch" => Some(PreviewKind::Diff),
         "html" | "htm" => Some(PreviewKind::Html),
+        "csv" => Some(PreviewKind::Csv),
+        "tsv" => Some(PreviewKind::Tsv),
+        "json" => Some(PreviewKind::Json),
+        "jsonl" | "ndjson" => Some(PreviewKind::JsonLines),
+        "log" | "ansi" | "out" => Some(PreviewKind::Ansi),
+        "cast" => Some(PreviewKind::Cast),
+        "ipynb" => Some(PreviewKind::Notebook),
         _ => None,
     }
 }
@@ -830,6 +888,18 @@ pub enum PaletteCommand {
     Settings,
     Paste,
     FileOpen(String),
+    /// The menu of ways to open a file once, or, with `always`, to keep
+    /// for its kind.
+    FileOpenWith {
+        path: String,
+        always: bool,
+    },
+    /// Opens a file this way, and with `always` adds a rule for its kind.
+    FileOpenAs {
+        path: String,
+        opener: crate::open_with::Opener,
+        always: bool,
+    },
     FileEditor(String),
     FilePreview(String),
     FileRename(String),
@@ -1211,7 +1281,17 @@ pub struct Toast {
     /// The machine it came from and the pane it is about, for a click.
     pub machine: usize,
     pub pane_id: Option<String>,
+    /// A file a click opens, where it lives, and with what: the editor after
+    /// another way failed, or the system's app after the editor refused it.
+    pub open: Option<(String, FileOrigin, ToastOpen)>,
     pub at: std::time::Instant,
+}
+
+/// What a notification's click opens its file with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastOpen {
+    Editor,
+    SystemApp,
 }
 
 /// The notifications on screen, newest first.
@@ -2811,6 +2891,7 @@ mod tests {
             body: None,
             machine: 0,
             pane_id: None,
+            open: None,
             at,
         };
         let mut toasts = Toasts::default();
@@ -3456,6 +3537,27 @@ mod tests {
         assert_eq!(preview_kind("/r/Makefile"), None);
         assert_eq!(preview_kind("/r.md/Makefile"), None);
         assert_eq!(preview_kind("/r/diff"), None);
+        assert_eq!(preview_kind("/r/data.CSV"), Some(PreviewKind::Csv));
+        assert_eq!(preview_kind("/r/data.tsv"), Some(PreviewKind::Tsv));
+        assert_eq!(PreviewKind::Csv.delimiter(), Some(','));
+        assert_eq!(PreviewKind::Tsv.delimiter(), Some('\t'));
+        assert_eq!(PreviewKind::Diff.delimiter(), None);
+        assert!(!PreviewKind::Csv.opens_directly());
+        assert_eq!(preview_kind("/r/package.json"), Some(PreviewKind::Json));
+        assert_eq!(preview_kind("/r/log.JSONL"), Some(PreviewKind::JsonLines));
+        assert_eq!(preview_kind("/r/log.ndjson"), Some(PreviewKind::JsonLines));
+        assert_eq!(preview_kind("/r/build.log"), Some(PreviewKind::Ansi));
+        assert_eq!(preview_kind("/r/test.OUT"), Some(PreviewKind::Ansi));
+        assert_eq!(preview_kind("/r/run.ansi"), Some(PreviewKind::Ansi));
+        assert_eq!(preview_kind("/r/pane.cast"), Some(PreviewKind::Cast));
+        assert_eq!(
+            preview_kind("/r/pane.1000.cast.gz"),
+            Some(PreviewKind::CastGz)
+        );
+        assert_eq!(preview_kind("/r/a.gz"), None);
+        assert!(PreviewKind::CastGz.opens_directly());
+        assert!(!PreviewKind::Cast.opens_directly());
+        assert_eq!(preview_kind("/r/a.ipynb"), Some(PreviewKind::Notebook));
         assert!(PreviewKind::Image.opens_directly());
         assert!(!PreviewKind::Markdown.opens_directly());
         assert!(!PreviewKind::Diff.opens_directly());

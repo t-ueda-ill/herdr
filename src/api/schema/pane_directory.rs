@@ -107,6 +107,21 @@ pub struct PaneDirectoryOpenFileParams {
     pub mode: super::directory::OpenFileMode,
 }
 
+/// `pane.directory.open_file_with`: [`super::PaneOpenFileWithParams`] for a
+/// file inside an ssh or container pane, run there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneDirectoryOpenFileWithParams {
+    pub pane_id: String,
+    /// Absolute path of the file inside the pane's environment. Directories are rejected.
+    pub path: String,
+    /// 1-based line that `{line}` stands for; 1 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<std::num::NonZeroU32>,
+    /// The program and its arguments, run in the pane's environment without
+    /// a shell of their own. `{file}` becomes the path, and `{line}` the line.
+    pub argv: Vec<String>,
+}
+
 impl From<PaneDirectoryOpenEditorParams> for PaneDirectoryOpenFileParams {
     fn from(params: PaneDirectoryOpenEditorParams) -> Self {
         Self {

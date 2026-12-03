@@ -3497,6 +3497,7 @@ impl HeadlessServer {
                 | api::schema::Method::PaneDirectoryIndex(_)
                 | api::schema::Method::PaneDirectoryOpenEditor(_)
                 | api::schema::Method::PaneDirectoryOpenFile(_)
+                | api::schema::Method::PaneDirectoryOpenFileWith(_)
                 | api::schema::Method::PaneFileRead(_)
                 | api::schema::Method::PaneFileStat(_)
                 | api::schema::Method::PaneFileWrite(_)

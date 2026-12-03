@@ -51,6 +51,23 @@ pub struct Settings {
     pub font_size: Option<f32>,
     /// Fonts tried first for characters the terminal's font lacks.
     pub fallback_fonts: Vec<String>,
+    /// How files open, as rules read by `open_with::rules`. Kept as written
+    /// so one bad rule does not throw away the others or the rest of the
+    /// preferences.
+    #[serde(deserialize_with = "any_list", skip_serializing_if = "Vec::is_empty")]
+    pub open_with: Vec<serde_json::Value>,
+}
+
+/// A list, or nothing when the value is not one.
+fn any_list<'de, D>(deserializer: D) -> Result<Vec<serde_json::Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(match value {
+        serde_json::Value::Array(items) => items,
+        _ => Vec::new(),
+    })
 }
 
 /// Release notes kept across the restart that installs them.
@@ -77,6 +94,7 @@ impl Default for Settings {
             font_families: Vec::new(),
             font_size: None,
             fallback_fonts: Vec::new(),
+            open_with: Vec::new(),
         }
     }
 }
@@ -148,6 +166,7 @@ mod tests {
             font_families: vec!["HackGen Console".into(), "Consolas".into()],
             font_size: Some(15.5),
             fallback_fonts: vec!["BIZ UDGothic".into()],
+            open_with: vec![serde_json::json!({"pattern": "*.pdf", "open": "app"})],
         };
         save_to(&file, &changed).unwrap();
         assert_eq!(load_from(&file), changed);
@@ -157,6 +176,14 @@ mod tests {
         assert!(partial.bell_tint, "a missing field takes its default");
         assert!(partial.vim_mode, "the editor starts in vim mode");
         assert!(partial.update_check, "updates are looked for by default");
+        std::fs::write(&file, r#"{"theme":"light","open_with":{"x":1}}"#).unwrap();
+        let odd = load_from(&file);
+        assert_eq!(
+            odd.theme,
+            Theme::Light,
+            "a malformed open_with keeps the rest"
+        );
+        assert!(odd.open_with.is_empty());
         std::fs::write(&file, "not json").unwrap();
         assert_eq!(load_from(&file), Settings::default());
         std::fs::remove_dir_all(dir).unwrap();

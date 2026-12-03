@@ -87,6 +87,41 @@ pub struct PaneOpenFileParams {
     pub mode: OpenFileMode,
 }
 
+/// `pane.open_file_with`: a program the client names, run on a file in an
+/// overlay over the focused pane. Why not an `OpenFileMode`: that enum is
+/// append-closed, and an older server would refuse or misread a new mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneOpenFileWithParams {
+    /// Workspace whose focused pane is the target when `pane_id` is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    /// Pane the program overlays. It must be the focused pane of the active workspace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
+    /// Absolute path of the file. Directories are rejected.
+    pub path: String,
+    /// 1-based line that `{line}` stands for; 1 when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<std::num::NonZeroU32>,
+    /// The program and its arguments, run without a shell. `{file}` in an
+    /// argument becomes the path, and `{line}` the line.
+    pub argv: Vec<String>,
+}
+
+/// `argv` with `{file}` and `{line}` filled in, for `pane.open_file_with`
+/// and `pane.directory.open_file_with`.
+pub fn file_with_argv(
+    argv: &[String],
+    path: &str,
+    line: Option<std::num::NonZeroU32>,
+) -> Vec<String> {
+    let line = line.map_or(1, std::num::NonZeroU32::get).to_string();
+    // Why `{line}` first: a path holding `{line}` is passed as written.
+    argv.iter()
+        .map(|arg| arg.replace("{line}", &line).replace("{file}", path))
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DirectoryEntryKind {

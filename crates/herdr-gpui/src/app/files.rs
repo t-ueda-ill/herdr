@@ -171,36 +171,265 @@ impl HerdrApp {
             .workspace_id
             .as_deref()
             .and_then(|workspace| {
-                self.model
-                    .snapshot
-                    .as_ref()
-                    .and_then(|snapshot| requests::stat(snapshot, workspace, &path))
+                self.model.snapshot.as_ref().and_then(|snapshot| {
+                    requests::stat(&requests::file_host(snapshot, workspace), &path)
+                })
             });
         if let Some(method) = method {
             self.request(method, Pending::Stat(path));
         }
     }
 
+    /// Opens `path` the way the user's `open_with` rules, or the defaults,
+    /// say. This is for the user's own opens (a click, Enter, the palette);
+    /// links that name a place, such as a preview's "edit", call
+    /// `open_file` or the preview directly.
+    pub(super) fn open_by_rules(
+        &mut self,
+        path: String,
+        line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let relative = self.relative_path(&path);
+        let opener = crate::open_with::choose(&self.open_rules, &path, relative.as_deref());
+        self.open_as(path, opener, line, window, cx);
+    }
+
+    /// The path under the files tree's root, when `path` is under it.
+    fn relative_path(&self, path: &str) -> Option<String> {
+        self.model.files.root.as_deref().and_then(|root| {
+            path.strip_prefix(root.trim_end_matches(['/', '\\']))
+                .filter(|rest| rest.starts_with(['/', '\\']))
+                .map(|rest| rest.trim_start_matches(['/', '\\']).to_owned())
+        })
+    }
+
+    /// Adds a rule that opens `path`'s kind with `opener`, after the
+    /// others, and saves it.
+    pub(super) fn keep_opener(&mut self, path: &str, opener: &crate::open_with::Opener) {
+        let pattern = crate::open_with::kind_pattern(path);
+        self.settings
+            .open_with
+            .push(crate::open_with::rule_value(&pattern, opener));
+        self.save_settings();
+        self.open_rules = crate::open_with::rules(&self.settings.open_with).0;
+        let relative = self.relative_path(path);
+        if crate::open_with::choose(&self.open_rules, path, relative.as_deref()) != *opener {
+            self.model.status = format!(
+                "kept for {pattern}, but an earlier open_with rule in settings.json still wins"
+            );
+        }
+    }
+
+    /// Opens `path` with `opener`; `line` is where a search found it.
+    pub(super) fn open_as(
+        &mut self,
+        path: String,
+        opener: crate::open_with::Opener,
+        line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::open_with::Opener;
+        let outside = matches!(
+            opener,
+            Opener::Browser | Opener::App(_) | Opener::Terminal(_)
+        );
+        // Why taken now: the answer, the save or the app can come after the
+        // user moved on, and must still mean this file.
+        let origin = self.file_origin(&path);
+        if outside && self.model.document(&path).is_some_and(|d| d.dirty()) {
+            if let Some(origin) = origin {
+                self.overlay = Some(overlay::Overlay::UnsavedOpen(OpenLater {
+                    path,
+                    opener,
+                    line,
+                    origin,
+                }));
+                cx.notify();
+                return;
+            }
+        }
+        self.open_outside(path, opener, line, origin, window, cx);
+    }
+
+    /// Answers the question about unsaved changes before opening `path`
+    /// outside the built-in editor: `Some(true)` saves first, `Some(false)`
+    /// opens what is on disk, `None` does not open it.
+    pub(super) fn answer_unsaved_open(
+        &mut self,
+        save: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(overlay::Overlay::UnsavedOpen(later)) = self.overlay.take() else {
+            return;
+        };
+        match save {
+            Some(true) => {
+                let path = later.path.clone();
+                self.save_document(path, AfterSave::Open(Box::new(later)), cx);
+            }
+            Some(false) => {
+                let OpenLater {
+                    path,
+                    opener,
+                    line,
+                    origin,
+                } = later;
+                self.open_outside(path, opener, line, Some(origin), window, cx);
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// Opens `path` with `opener`, with no question about unsaved changes.
+    /// `origin` is where the file lives, taken when the open started; the
+    /// built-in editor and preview do not need it.
+    pub(super) fn open_outside(
+        &mut self,
+        path: String,
+        opener: crate::open_with::Opener,
+        line: Option<usize>,
+        origin: Option<FileOrigin>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::open_with::Opener;
+        let outside = matches!(
+            opener,
+            Opener::Browser | Opener::App(_) | Opener::Terminal(_)
+        );
+        let origin = match origin {
+            Some(origin) if origin.machine == self.active => Some(origin),
+            Some(_) if outside => {
+                self.model.status = format!(
+                    "{} is on another machine now; open it again there",
+                    self.shown_path(&path)
+                );
+                cx.notify();
+                return;
+            }
+            None if outside => {
+                self.model.status = "no space holds this file".into();
+                cx.notify();
+                return;
+            }
+            _ => None,
+        };
+        match (opener, origin) {
+            (Opener::Editor, _) => self.open_file(path, cx),
+            (Opener::Preview, _) => {
+                let direct =
+                    crate::model::preview_kind(&path).is_some_and(|kind| kind.opens_directly());
+                self.open_file(path.clone(), cx);
+                if !direct && crate::model::preview_kind(&path).is_some() {
+                    self.model.open_preview(&path);
+                }
+            }
+            (Opener::Browser, Some(origin)) => {
+                if crate::model::browser_preview_root(self.model.preview_tree_root(&path), &path)
+                    .is_some()
+                    && self.supports("preview.start")
+                    && self.link().target.serves_previews_here()
+                {
+                    self.model.files.selected = Some(path.clone());
+                    self.refresh_details();
+                    self.open_in_browser(path, false, origin, cx);
+                } else {
+                    self.model.status =
+                        "this server cannot serve a browser preview; opened in the editor".into();
+                    self.open_file_on(path, origin.workspace, origin.host, cx);
+                }
+            }
+            (Opener::App(app), Some(origin)) => {
+                self.open_in_app(path, app, line, origin, window, cx)
+            }
+            (Opener::Terminal(argv), Some(origin)) => {
+                self.open_in_terminal(path, argv, line, origin, cx);
+            }
+            // Why unreachable in practice: outside openers returned above
+            // without an origin.
+            (Opener::Browser | Opener::App(_) | Opener::Terminal(_), None) => {}
+        }
+    }
+
+    /// Where `path` lives for opening it outside the built-in editor: an
+    /// open document's recorded space and host, else the files tree's
+    /// space and its host now. `None` while there is no session.
+    pub(super) fn file_origin(&self, path: &str) -> Option<FileOrigin> {
+        let document = self.model.document(path);
+        let workspace = document
+            .and_then(|document| document.workspace_id.clone())
+            .or_else(|| self.model.files.workspace_id.clone())?;
+        let snapshot = self.model.snapshot.as_ref()?;
+        let host = requests::document_host(
+            snapshot,
+            document.and_then(|document| document.host.as_ref()),
+            &workspace,
+        );
+        Some(FileOrigin {
+            machine: self.active,
+            workspace,
+            host,
+        })
+    }
+
     pub(super) fn open_file(&mut self, path: String, cx: &mut Context<Self>) {
-        self.model.files.selected = Some(path.clone());
-        self.refresh_details();
-        if crate::model::preview_kind(&path).is_some_and(|kind| kind.opens_directly()) {
-            self.model.open_preview(&path);
-            if !self.images.contains_key(&path) {
-                self.load_image(path);
+        let (Some(snapshot), Some(workspace)) = (
+            self.model.snapshot.as_ref(),
+            self.model.files.workspace_id.clone(),
+        ) else {
+            self.model.files.selected = Some(path.clone());
+            self.refresh_details();
+            if !self.open_directly(&path, cx) {
+                self.model.open_document(&path);
             }
             cx.notify();
+            return;
+        };
+        let host = requests::file_host(snapshot, &workspace);
+        self.open_file_on(path, workspace, host, cx);
+    }
+
+    /// Opens a kind shown only as a preview (images, compressed
+    /// recordings); false for the rest.
+    fn open_directly(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
+        if !crate::model::preview_kind(path).is_some_and(|kind| kind.opens_directly()) {
+            return false;
+        }
+        self.model.open_preview(path);
+        if !self.images.contains_key(path) && !self.cast_bytes.contains_key(path) {
+            self.load_image(path.to_owned());
+        }
+        cx.notify();
+        true
+    }
+
+    /// Opens `path` in the built-in editor, reading it from `host` in
+    /// `workspace` rather than wherever the files tree points now.
+    pub(super) fn open_file_on(
+        &mut self,
+        path: String,
+        workspace: String,
+        host: crate::model::FileHost,
+        cx: &mut Context<Self>,
+    ) {
+        self.select_in_tree(
+            &path,
+            &FileOrigin {
+                machine: self.active,
+                workspace: workspace.clone(),
+                host: host.clone(),
+            },
+        );
+        if self.open_directly(&path, cx) {
             return;
         }
         let previous = self.model.main.clone();
         if self.model.open_document(&path) {
-            let (Some(snapshot), Some(workspace)) = (
-                self.model.snapshot.as_ref(),
-                self.model.files.workspace_id.clone(),
-            ) else {
-                return;
-            };
-            let host = requests::file_host(snapshot, &workspace);
             let method = requests::read_file_at(&host, &path, None);
             self.request(
                 method,
@@ -220,17 +449,12 @@ impl HerdrApp {
         let MainTab::Document(path) = self.model.main_tab() else {
             return;
         };
-        self.save_document(path, None, cx);
+        self.save_document(path, AfterSave::Nothing, cx);
     }
 
-    /// Saves `path` and, once it lands, sends `then_preview`. Returns
+    /// Saves `path` and, once it lands, does `then`. Returns
     /// whether the save was asked for.
-    fn save_document(
-        &mut self,
-        path: String,
-        then_preview: Option<Box<Method>>,
-        cx: &mut Context<Self>,
-    ) -> bool {
+    fn save_document(&mut self, path: String, then: AfterSave, cx: &mut Context<Self>) -> bool {
         let Some(host) = self.document_host(&path) else {
             return false;
         };
@@ -248,14 +472,7 @@ impl HerdrApp {
         }
         let method = requests::save_file_at(&host, &path, &document.revision, &document.text);
         let text = document.text.clone();
-        self.request(
-            method,
-            Pending::Save {
-                path,
-                text,
-                then_preview,
-            },
-        );
+        self.request(method, Pending::Save { path, text, then });
         self.model.status = "saving…".into();
         cx.notify();
         true
@@ -274,6 +491,7 @@ impl HerdrApp {
     }
 
     pub(super) fn poll(&mut self, cx: &mut Context<Self>) {
+        self.poll_copies();
         if self.toasts.expire(std::time::Instant::now()) {
             cx.notify();
         }
@@ -283,7 +501,9 @@ impl HerdrApp {
                 .queue
                 .expire(std::time::Instant::now(), REQUEST_TIMEOUT)
             {
-                link.pending.remove(&lost);
+                if let Some(Pending::Copy(id, step)) = link.pending.remove(&lost) {
+                    self.copy_answer(id, step, Err("the server did not answer".into()), cx);
+                }
                 self.pump(index);
             }
         }
@@ -767,7 +987,7 @@ impl HerdrApp {
                             },
                         ))
                     })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         if directory {
                             this.model.files.selected = Some(path.clone());
                             this.refresh_details();
@@ -778,7 +998,7 @@ impl HerdrApp {
                             }
                             cx.notify();
                         } else {
-                            this.open_file(path.clone(), cx);
+                            this.open_by_rules(path.clone(), None, window, cx);
                         }
                     }))
             }));
@@ -813,6 +1033,10 @@ impl HerdrApp {
             .children(upload_choice)
             .child(tree)
             .children(self.render_details())
+            .children(
+                self.render_copies(cx)
+                    .map(|copies| div().px_3().child(copies)),
+            )
             .into_any_element()
     }
 
@@ -927,7 +1151,9 @@ impl HerdrApp {
                         .text_color(rgb(color::accent()))
                         .child("preview")
                         .on_click(cx.listener(move |this, _, _window, cx| {
-                            this.open_in_browser(path.clone(), cx);
+                            if let Some(origin) = this.file_origin(&path) {
+                                this.open_in_browser(path.clone(), true, origin, cx);
+                            }
                         })),
                 )
             })
@@ -959,10 +1185,17 @@ impl HerdrApp {
     }
 
     /// Serves the tree root `path` was opened under to a browser and opens
-    /// `path` there. Unsaved edits are saved first and the preview starts
-    /// only once the save lands, so a refused save never shows the old
-    /// file. Starting the same root again reuses the running preview.
-    pub(super) fn open_in_browser(&mut self, path: String, cx: &mut Context<Self>) {
+    /// `path` there. With `save_first`, unsaved edits are saved first and
+    /// the preview starts only once the save lands, so a refused save never
+    /// shows the old file; without it the caller has already asked about
+    /// them. Starting the same root again reuses the running preview.
+    pub(super) fn open_in_browser(
+        &mut self,
+        path: String,
+        save_first: bool,
+        origin: FileOrigin,
+        cx: &mut Context<Self>,
+    ) {
         if !self.link().target.serves_previews_here() {
             self.model.status = PREVIEW_ELSEWHERE.into();
             cx.notify();
@@ -973,17 +1206,16 @@ impl HerdrApp {
         else {
             return;
         };
-        let pane = match self.document_host(&path) {
-            Some(crate::model::FileHost::Pane(pane)) => Some(pane),
-            Some(crate::model::FileHost::Local) => None,
-            None => return,
+        let pane = match origin.host {
+            crate::model::FileHost::Pane(pane) => Some(pane),
+            crate::model::FileHost::Local => None,
         };
         let Some(method) = requests::preview_start(&root, Some(&path), pane.as_deref()) else {
             return;
         };
-        if self.model.document(&path).is_some_and(|d| d.dirty()) {
+        if save_first && self.model.document(&path).is_some_and(|d| d.dirty()) {
             // The save says why when it is refused or fails.
-            self.save_document(path, Some(Box::new(method)), cx);
+            self.save_document(path, AfterSave::Preview(Box::new(method)), cx);
             return;
         }
         self.request(method, Pending::PreviewStarted);
@@ -1174,12 +1406,22 @@ impl HerdrApp {
             }
             Ok(crate::download::Step::Done(bytes)) => {
                 self.downloads.remove(&path);
-                let format = image_format(&path);
-                self.images
-                    .insert(path, Arc::new(gpui::Image::from_bytes(format, bytes)));
+                self.bytes_loaded(path, bytes);
             }
             Err(error) => self.fail_image(path, error),
         }
+    }
+
+    /// Keeps the bytes of a file that opens straight into the preview: a
+    /// recording for the player, otherwise an image.
+    pub(super) fn bytes_loaded(&mut self, path: String, bytes: Vec<u8>) {
+        if crate::model::preview_kind(&path) == Some(crate::model::PreviewKind::CastGz) {
+            self.cast_bytes.insert(path, Arc::new(bytes));
+            return;
+        }
+        let format = image_format(&path);
+        self.images
+            .insert(path, Arc::new(gpui::Image::from_bytes(format, bytes)));
     }
 
     /// Shows why an image is not shown, ending its download if one runs.

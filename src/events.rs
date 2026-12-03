@@ -101,6 +101,9 @@ pub struct PaneEditorProbeResult {
     pub(crate) path: String,
     pub(crate) line: Option<std::num::NonZeroU32>,
     pub(crate) mode: crate::api::schema::OpenFileMode,
+    /// For `pane.directory.open_file_with`: the program to run instead of
+    /// the editor or pager.
+    pub(crate) run: Option<Vec<String>>,
     /// The environment the probe ran in; a pane that moved elsewhere is stale.
     pub(crate) environment: crate::offhost::PaneEnvironment,
     pub(crate) cwd: Option<String>,

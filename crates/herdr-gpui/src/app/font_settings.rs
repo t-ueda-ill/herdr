@@ -156,6 +156,7 @@ impl HerdrApp {
             body: Some(message),
             machine: self.active,
             pane_id: None,
+            open: None,
             at: std::time::Instant::now(),
         });
     }

@@ -2,6 +2,7 @@
 //! agent integrations, and the list of every action and its key.
 
 use super::*;
+use crate::model::ToastOpen;
 use crate::self_update::UpdateState;
 use herdr::api::schema::{IntegrationInfo, IntegrationState, IntegrationTarget};
 
@@ -23,6 +24,11 @@ pub(super) enum Overlay {
     /// A machine whose herdr has a newer release or does not match this
     /// window.
     ServerUpdate(ServerUpdate),
+    /// A copy open in a desktop app was saved after its original changed.
+    CopyConflict(u64),
+    /// A file with unsaved changes is about to open outside the built-in
+    /// editor, which would not see them.
+    UnsavedOpen(OpenLater),
 }
 
 /// The card offering to update one machine's herdr.
@@ -412,6 +418,7 @@ impl HerdrApp {
                 .children(self.toasts.shown.iter().enumerate().map(|(index, toast)| {
                     let machine = toast.machine;
                     let pane = toast.pane_id.clone();
+                    let open = toast.open.clone();
                     div()
                         .id(("toast", index))
                         .flex()
@@ -432,7 +439,40 @@ impl HerdrApp {
                         .children(toast.body.clone().map(|body| {
                             div().text_xs().text_color(rgb(color::muted())).child(body)
                         }))
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                        .children(open.as_ref().map(|(_, _, with)| {
+                            div()
+                                .text_xs()
+                                .text_color(rgb(color::accent()))
+                                .child(match with {
+                                    ToastOpen::Editor => "open in the built-in editor",
+                                    ToastOpen::SystemApp => "open in the system's app",
+                                })
+                        }))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some((path, origin, with)) = open.clone() {
+                                // Why switch first: the path means a file of
+                                // the machine the notice came from. Why the
+                                // notice stays on a refusal: the switch says
+                                // why, and the click can be tried again.
+                                if !this.switch_machine(origin.machine, cx) {
+                                    return;
+                                }
+                                match with {
+                                    ToastOpen::Editor => {
+                                        this.open_file_on(path, origin.workspace, origin.host, cx)
+                                    }
+                                    ToastOpen::SystemApp => this.open_outside(
+                                        path,
+                                        crate::open_with::Opener::App(
+                                            crate::open_with::App::System,
+                                        ),
+                                        None,
+                                        Some(origin),
+                                        window,
+                                        cx,
+                                    ),
+                                }
+                            }
                             if index < this.toasts.shown.len() {
                                 this.toasts.shown.remove(index);
                             }
@@ -588,6 +628,20 @@ impl HerdrApp {
                     }))
                     .into_any_element(),
             ),
+            Overlay::CopyConflict(id) => (
+                format!("{} changed on both sides", self.copy_name(*id)),
+                muted(
+                    "The original changed after the copy was opened, and the copy was saved too. Overwrite the original with the copy, keep both (the copy goes beside it under a conflict name and its saves stop going back), or discard the copy's changes and fetch the original."
+                        .into(),
+                ),
+            ),
+            Overlay::UnsavedOpen(OpenLater { path, .. }) => (
+                format!("{} has unsaved changes", self.shown_path(path)),
+                muted(
+                    "It opens outside the built-in editor, which reads the file on disk. Save first to open it with your changes."
+                        .into(),
+                ),
+            ),
             Overlay::Help => (
                 "Actions and keys".into(),
                 div()
@@ -706,6 +760,34 @@ impl HerdrApp {
                     ServerUpdateRun::Done(Err(_)) => vec![close("Close"), run("Update again")],
                     _ => vec![close("Close")],
                 }
+            }
+            Overlay::UnsavedOpen(_) => {
+                let answer = |key, label, save: Option<bool>| {
+                    button(key, label)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.answer_unsaved_open(save, window, cx)
+                        }))
+                        .into_any_element()
+                };
+                vec![
+                    answer("unsaved-cancel", "Cancel", None),
+                    answer("unsaved-open", "Open without saving", Some(false)),
+                    answer("unsaved-save", "Save and open", Some(true)),
+                ]
+            }
+            Overlay::CopyConflict(id) => {
+                let id = *id;
+                let settle = |key, label, how| {
+                    button(key, label)
+                        .on_click(cx.listener(move |this, _, _, cx| this.settle_copy(id, how, cx)))
+                        .into_any_element()
+                };
+                vec![
+                    close("Later"),
+                    settle("copy-discard", "Discard", external::Settle::Discard),
+                    settle("copy-keep-both", "Keep both", external::Settle::KeepBoth),
+                    settle("copy-overwrite", "Overwrite", external::Settle::Overwrite),
+                ]
             }
             _ => vec![close("Close")],
         }

@@ -24,13 +24,16 @@ use herdr::protocol::{ClientMessage, ClientMouseKind, ClientPaneInputEvent, Clie
 use crate::connection::{request_message, Connection, Event, Target};
 use crate::input::mouse_event;
 use crate::model::{
-    blocked_elsewhere, current_space, join_path, space_rows, Layer, MainTab, Model, SpaceRow,
+    blocked_elsewhere, current_space, join_path, space_rows, FileOrigin, Layer, MainTab, Model,
+    SpaceRow,
 };
 use crate::requests;
 use crate::terminal::{TerminalEvent, TerminalPane};
 
+mod external;
 mod files;
 mod font_settings;
+mod launch;
 mod layout;
 mod links;
 mod overlay;
@@ -257,6 +260,27 @@ pub struct Startup {
 const SHOWN_MATCHES: usize = 500;
 
 /// What a request in flight was for.
+/// What follows a save once it lands. Why carried by the save request: an
+/// earlier save of the same file can answer first, and must not start
+/// what a later one was asked to.
+enum AfterSave {
+    Nothing,
+    /// A preview to start, so it never shows what a refused save left on
+    /// disk.
+    Preview(Box<Method>),
+    /// A file to open outside the built-in editor.
+    Open(Box<OpenLater>),
+}
+
+/// An open outside the built-in editor waiting on an answer or a save.
+#[derive(Clone, Debug)]
+pub(super) struct OpenLater {
+    pub(super) path: String,
+    pub(super) opener: crate::open_with::Opener,
+    pub(super) line: Option<usize>,
+    pub(super) origin: FileOrigin,
+}
+
 enum Pending {
     List,
     /// A file read for the space it was opened from. `opened` is the path
@@ -278,9 +302,7 @@ enum Pending {
     Save {
         path: String,
         text: String,
-        /// A preview to start once the save lands, so it never shows what
-        /// a refused save left on disk.
-        then_preview: Option<Box<Method>>,
+        then: AfterSave,
     },
     Search(u64),
     Operate,
@@ -361,6 +383,11 @@ enum Pending {
     UploadBegin(Box<crate::upload::Plan>),
     UploadWrite,
     UploadFinish,
+    /// A command run on a file over a pane: the file, and the command for a
+    /// failure's notice.
+    OpenedWith(String, String, FileOrigin),
+    /// A step of a copy kept for a desktop app.
+    Copy(u64, external::CopyStep),
     Ignore,
 }
 
@@ -408,6 +435,20 @@ pub struct HerdrApp {
     /// Text previews built for the open preview tabs, by path.
     preview_texts: HashMap<String, crate::model::PreviewText>,
     images: HashMap<String, Arc<gpui::Image>>,
+    /// Tables of the CSV and TSV previews, by path.
+    tables: HashMap<String, preview::table::TablePreview>,
+    /// The table cell being edited, if any.
+    cell_edit: Option<preview::table::CellEdit>,
+    /// Parsed JSON previews and their folds, by path.
+    json_views: HashMap<String, preview::json::JsonView>,
+    /// Parsed ANSI logs, by path.
+    ansi_views: HashMap<String, preview::ansi::AnsiView>,
+    /// Bytes of compressed recordings, by path.
+    cast_bytes: HashMap<String, Arc<Vec<u8>>>,
+    /// Recording players, by path.
+    casts: HashMap<String, preview::cast::CastPlayer>,
+    /// Read notebooks, by path.
+    notebooks: HashMap<String, preview::notebook::NotebookView>,
     search_input: Entity<InputState>,
     replace_input: Entity<InputState>,
     palette_input: Entity<InputState>,
@@ -450,6 +491,9 @@ pub struct HerdrApp {
     picker: Option<pickers::Picker>,
     /// The menu at the pointer, if one is open.
     menu: Option<pickers::Menu>,
+    /// Where the last menu opened, so a menu that leads to another opens
+    /// the next one in the same place.
+    menu_at: gpui::Point<Pixels>,
     /// The text field of cards that take a name.
     card_input: Entity<InputState>,
     picker_focus: FocusHandle,
@@ -470,6 +514,11 @@ pub struct HerdrApp {
     font_suggestions: Option<font_settings::FontSuggestions>,
     /// Rewrites the size field with the size kept on the next frame.
     normalize_font_size: bool,
+    /// The `open_with` rules read from the preferences.
+    open_rules: Vec<crate::open_with::Rule>,
+    /// Files opened in desktop apps through copies on this desktop.
+    copies: Vec<external::ExternalCopy>,
+    next_copy: u64,
     /// The download being saved on this machine: its id, next part and
     /// where it writes.
     saving: Option<(String, u64, crate::save::TreeSaver)>,
@@ -553,6 +602,10 @@ impl HerdrApp {
         let palette_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("Type a command, agent or space"));
         let mut subscriptions = vec![cx.subscribe_in(&terminal, window, Self::on_terminal)];
+        subscriptions.push(cx.on_app_quit(|this, _| {
+            this.clean_copies();
+            async {}
+        }));
         subscriptions.push(cx.subscribe_in(
             &palette_input,
             window,
@@ -612,6 +665,7 @@ impl HerdrApp {
                 },
             ));
         }
+        let open_rules = crate::open_with::rules(&settings.open_with);
         let links = machines
             .into_iter()
             .map(|machine| links::Link::new(machine.target, machine.session, machine.label))
@@ -628,6 +682,13 @@ impl HerdrApp {
             editors: HashMap::new(),
             preview_texts: HashMap::new(),
             images: HashMap::new(),
+            tables: HashMap::new(),
+            cell_edit: None,
+            json_views: HashMap::new(),
+            ansi_views: HashMap::new(),
+            cast_bytes: HashMap::new(),
+            casts: HashMap::new(),
+            notebooks: HashMap::new(),
             search_input,
             replace_input,
             palette_input: palette_input.clone(),
@@ -651,10 +712,14 @@ impl HerdrApp {
             download: Default::default(),
             picker: None,
             menu: None,
+            menu_at: Default::default(),
             card_input: cx.new(|cx| InputState::new(window, cx).placeholder("new branch name")),
             picker_focus: cx.focus_handle(),
             clear_card_input: false,
             closed_notices: overlay::closed_from_seen(&settings.seen_release_notes),
+            open_rules: open_rules.0,
+            copies: Vec::new(),
+            next_copy: 0,
             settings,
             font_overrides,
             font_input,
@@ -681,6 +746,16 @@ impl HerdrApp {
             update: Default::default(),
             server_updates: Default::default(),
         };
+        if !open_rules.1.is_empty() {
+            app.toasts.push(crate::model::Toast {
+                title: "some open_with rules were skipped".into(),
+                body: Some(open_rules.1.join("\n")),
+                machine: app.active,
+                pane_id: None,
+                open: None,
+                at: std::time::Instant::now(),
+            });
+        }
         app.model.layer = startup.layer;
         app.startup = Some(startup);
         app.model.status = format!("connecting to {}…", app.link().label);
@@ -739,6 +814,10 @@ impl HerdrApp {
                     self.not_git = Some(root);
                     return;
                 }
+                if let Pending::Copy(id, step) = pending {
+                    self.copy_answer(id, step, Err(error), cx);
+                    return;
+                }
                 if let Pending::SaveStream = pending {
                     self.saving = None;
                     self.download.release();
@@ -792,11 +871,16 @@ impl HerdrApp {
                 }
                 if let Pending::Read {
                     opened: Some((path, previous)),
+                    workspace,
+                    host,
                     ..
                 } = pending
                 {
                     self.model.fail_open(&path, previous);
                     self.model.status = format!("{}: {error}", self.shown_path(&path));
+                    if crate::open_with::refused_as_text(&error) {
+                        self.offer_system_app(path, workspace, host);
+                    }
                     cx.notify();
                     return;
                 }
@@ -859,24 +943,33 @@ impl HerdrApp {
                     self.sync_editor(&path, window, cx);
                 }
             }
-            Pending::Save {
-                path,
-                text,
-                then_preview,
-            } => match requests::saved_revision(&path, result) {
+            Pending::Save { path, text, then } => match requests::saved_revision(&path, result) {
                 Ok(revision) => {
                     if let Some(document) = self.model.document_mut(&path) {
                         document.apply_saved(text, revision);
                     }
                     self.model.status = format!("saved {}", self.shown_path(&path));
-                    if let Some(method) = then_preview {
-                        self.request(*method, Pending::PreviewStarted);
-                        self.model.status = format!("serving {}…", self.shown_path(&path));
-                    }
+                    let then = match then {
+                        AfterSave::Preview(method) => {
+                            self.request(*method, Pending::PreviewStarted);
+                            self.model.status = format!("serving {}…", self.shown_path(&path));
+                            AfterSave::Nothing
+                        }
+                        then => then,
+                    };
                     if self.model.saved_closes(&path) {
                         self.editors.remove(&path);
                     }
                     self.request_git_status();
+                    if let AfterSave::Open(later) = then {
+                        let OpenLater {
+                            path,
+                            opener,
+                            line,
+                            origin,
+                        } = *later;
+                        self.open_outside(path, opener, line, Some(origin), window, cx);
+                    }
                 }
                 Err(error) => {
                     if let Some(document) = self.model.document_mut(&path) {
@@ -911,11 +1004,7 @@ impl HerdrApp {
                 if let ResponseResult::FileBytes { data, .. } = result {
                     use base64::Engine as _;
                     match base64::engine::general_purpose::STANDARD.decode(data) {
-                        Ok(bytes) => {
-                            let format = image_format(&path);
-                            self.images
-                                .insert(path, Arc::new(gpui::Image::from_bytes(format, bytes)));
-                        }
+                        Ok(bytes) => self.bytes_loaded(path, bytes),
                         Err(error) => self.fail_image(path, format!("bad image data: {error}")),
                     }
                 }
@@ -969,6 +1058,10 @@ impl HerdrApp {
                 }
             }
             Pending::UploadWrite => self.continue_upload(),
+            Pending::Copy(id, step) => self.copy_answer(id, step, Ok(result), cx),
+            // Why nothing: these answers are taken before the shown machine
+            // is checked (`links.rs`).
+            Pending::OpenedWith(..) => {}
             Pending::SplitRatio => self.send_split_ratio(),
             Pending::PickerList => self.on_picker_list(result),
             Pending::SaveStream => self.continue_save(result),
@@ -1140,7 +1233,7 @@ impl HerdrApp {
                                 }
                             }
                         } else if key == "enter" {
-                            self.open_file(row.path, cx);
+                            self.open_by_rules(row.path, None, window, cx);
                             if let Some(editor) = self
                                 .editors
                                 .get(&self.model.files.selected.clone().unwrap_or_default())
