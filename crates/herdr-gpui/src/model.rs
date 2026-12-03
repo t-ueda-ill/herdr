@@ -458,6 +458,29 @@ pub enum FileHost {
     Pane(String),
 }
 
+impl FileHost {
+    /// The pane behind an ssh host or container; `None` on the server's
+    /// host, where `pane.download.*` and `pane.upload.*` need no pane.
+    pub fn pane(&self) -> Option<&str> {
+        match self {
+            FileHost::Pane(pane_id) => Some(pane_id),
+            FileHost::Local => None,
+        }
+    }
+}
+
+/// Where a file opened outside the built-in editor lives, fixed when the
+/// open starts. Why fixed: a save, a path lookup or a failure notice can
+/// end after the user moved to another machine, space or pane, and must
+/// still mean the same file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileOrigin {
+    /// The connection, by index.
+    pub machine: usize,
+    pub workspace: String,
+    pub host: FileHost,
+}
+
 impl Document {
     pub fn new(path: String, text: String, revision: String) -> Self {
         Self {
@@ -1258,9 +1281,9 @@ pub struct Toast {
     /// The machine it came from and the pane it is about, for a click.
     pub machine: usize,
     pub pane_id: Option<String>,
-    /// A file a click opens in the built-in editor, for a notice that
-    /// another way of opening it failed.
-    pub editor_path: Option<String>,
+    /// A file a click opens in the built-in editor, and where it lives, for
+    /// a notice that another way of opening it failed.
+    pub editor_path: Option<(String, FileOrigin)>,
     pub at: std::time::Instant,
 }
 

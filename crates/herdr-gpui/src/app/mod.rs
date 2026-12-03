@@ -24,7 +24,8 @@ use herdr::protocol::{ClientMessage, ClientMouseKind, ClientPaneInputEvent, Clie
 use crate::connection::{request_message, Connection, Event, Target};
 use crate::input::mouse_event;
 use crate::model::{
-    blocked_elsewhere, current_space, join_path, space_rows, Layer, MainTab, Model, SpaceRow,
+    blocked_elsewhere, current_space, join_path, space_rows, FileOrigin, Layer, MainTab, Model,
+    SpaceRow,
 };
 use crate::requests;
 use crate::terminal::{TerminalEvent, TerminalPane};
@@ -259,6 +260,27 @@ pub struct Startup {
 const SHOWN_MATCHES: usize = 500;
 
 /// What a request in flight was for.
+/// What follows a save once it lands. Why carried by the save request: an
+/// earlier save of the same file can answer first, and must not start
+/// what a later one was asked to.
+enum AfterSave {
+    Nothing,
+    /// A preview to start, so it never shows what a refused save left on
+    /// disk.
+    Preview(Box<Method>),
+    /// A file to open outside the built-in editor.
+    Open(Box<OpenLater>),
+}
+
+/// An open outside the built-in editor waiting on an answer or a save.
+#[derive(Clone, Debug)]
+pub(super) struct OpenLater {
+    pub(super) path: String,
+    pub(super) opener: crate::open_with::Opener,
+    pub(super) line: Option<usize>,
+    pub(super) origin: FileOrigin,
+}
+
 enum Pending {
     List,
     /// A file read for the space it was opened from. `opened` is the path
@@ -280,9 +302,7 @@ enum Pending {
     Save {
         path: String,
         text: String,
-        /// A preview to start once the save lands, so it never shows what
-        /// a refused save left on disk.
-        then_preview: Option<Box<Method>>,
+        then: AfterSave,
     },
     Search(u64),
     Operate,
@@ -365,7 +385,7 @@ enum Pending {
     UploadFinish,
     /// A command run on a file over a pane: the file, and the command for a
     /// failure's notice.
-    OpenedWith(String, String),
+    OpenedWith(String, String, FileOrigin),
     /// A step of a copy kept for a desktop app.
     Copy(u64, external::CopyStep),
     Ignore,
@@ -499,8 +519,6 @@ pub struct HerdrApp {
     /// Files opened in desktop apps through copies on this desktop.
     copies: Vec<external::ExternalCopy>,
     next_copy: u64,
-    /// A file to open outside the built-in editor once its save lands.
-    open_after_save: Option<(String, crate::open_with::Opener, Option<usize>)>,
     /// The download being saved on this machine: its id, next part and
     /// where it writes.
     saving: Option<(String, u64, crate::save::TreeSaver)>,
@@ -702,7 +720,6 @@ impl HerdrApp {
             open_rules: open_rules.0,
             copies: Vec::new(),
             next_copy: 0,
-            open_after_save: None,
             settings,
             font_overrides,
             font_input,
@@ -797,8 +814,8 @@ impl HerdrApp {
                     self.not_git = Some(root);
                     return;
                 }
-                if let Pending::OpenedWith(path, command) = &pending {
-                    self.open_failed(path, command, &error, cx);
+                if let Pending::OpenedWith(path, command, origin) = &pending {
+                    self.open_failed(path, origin, command, &error, cx);
                     return;
                 }
                 if let Pending::Copy(id, step) = pending {
@@ -867,13 +884,6 @@ impl HerdrApp {
                     return;
                 }
                 if let Pending::Save { path, .. } = &pending {
-                    if self
-                        .open_after_save
-                        .as_ref()
-                        .is_some_and(|(p, ..)| p == path)
-                    {
-                        self.open_after_save = None;
-                    }
                     if let Some(document) = self.model.document_mut(path) {
                         document.conflict = true;
                     }
@@ -932,38 +942,35 @@ impl HerdrApp {
                     self.sync_editor(&path, window, cx);
                 }
             }
-            Pending::Save {
-                path,
-                text,
-                then_preview,
-            } => match requests::saved_revision(&path, result) {
+            Pending::Save { path, text, then } => match requests::saved_revision(&path, result) {
                 Ok(revision) => {
                     if let Some(document) = self.model.document_mut(&path) {
                         document.apply_saved(text, revision);
                     }
                     self.model.status = format!("saved {}", self.shown_path(&path));
-                    if let Some(method) = then_preview {
-                        self.request(*method, Pending::PreviewStarted);
-                        self.model.status = format!("serving {}…", self.shown_path(&path));
-                    }
+                    let then = match then {
+                        AfterSave::Preview(method) => {
+                            self.request(*method, Pending::PreviewStarted);
+                            self.model.status = format!("serving {}…", self.shown_path(&path));
+                            AfterSave::Nothing
+                        }
+                        then => then,
+                    };
                     if self.model.saved_closes(&path) {
                         self.editors.remove(&path);
                     }
                     self.request_git_status();
-                    if let Some((after, opener, line)) =
-                        self.open_after_save.take_if(|(after, ..)| *after == path)
-                    {
-                        self.open_outside(after, opener, line, window, cx);
+                    if let AfterSave::Open(later) = then {
+                        let OpenLater {
+                            path,
+                            opener,
+                            line,
+                            origin,
+                        } = *later;
+                        self.open_outside(path, opener, line, Some(origin), window, cx);
                     }
                 }
                 Err(error) => {
-                    if self
-                        .open_after_save
-                        .as_ref()
-                        .is_some_and(|(p, ..)| *p == path)
-                    {
-                        self.open_after_save = None;
-                    }
                     if let Some(document) = self.model.document_mut(&path) {
                         document.conflict = true;
                     }

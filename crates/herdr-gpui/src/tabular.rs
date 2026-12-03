@@ -156,12 +156,16 @@ pub fn parse(text: &str, delimiter: char) -> Table {
     }
 }
 
-/// Orders two cells for sorting: as numbers when both read as one, else as
-/// text.
+/// Orders two cells for sorting: numbers first, by value, then the rest as
+/// text. Why not text whenever one side is not a number: `2 < 10 < 1a < 2`
+/// would go round, and a sort needs one order.
 pub fn compare_cells(a: &str, b: &str) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
     match (a.trim().parse::<f64>(), b.trim().parse::<f64>()) {
         (Ok(x), Ok(y)) => x.total_cmp(&y),
-        _ => a.cmp(b),
+        (Ok(_), Err(_)) => Ordering::Less,
+        (Err(_), Ok(_)) => Ordering::Greater,
+        (Err(_), Err(_)) => a.cmp(b),
     }
 }
 
@@ -230,6 +234,23 @@ mod tests {
         assert_eq!(compare_cells("-1.5", " 2"), Ordering::Less);
         assert_eq!(compare_cells("b", "a"), Ordering::Greater);
         assert_eq!(compare_cells("10", "a"), Ordering::Less);
+    }
+
+    #[test]
+    fn orders_mixed_columns_the_same_way_every_time() {
+        let cells = ["2", "10", "1a", "b", "-3", "1.5"];
+        for a in cells {
+            for b in cells {
+                for c in cells {
+                    if compare_cells(a, b).is_le() && compare_cells(b, c).is_le() {
+                        assert!(compare_cells(a, c).is_le(), "{a} <= {b} <= {c}");
+                    }
+                }
+            }
+        }
+        let mut sorted = cells.to_vec();
+        sorted.sort_by(|a, b| compare_cells(a, b));
+        assert_eq!(sorted, ["-3", "1.5", "2", "10", "1a", "b"]);
     }
 
     fn edited(text: &str, row: usize, column: usize, value: &str) -> String {

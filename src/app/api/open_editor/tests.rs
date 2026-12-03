@@ -314,6 +314,11 @@ fn file_with_argv_fills_in_the_file_and_line() {
         crate::api::schema::file_with_argv(&argv, "/a.rs", None),
         ["code", "--goto", "/a.rs:1"]
     );
+    assert_eq!(
+        crate::api::schema::file_with_argv(&argv, "/r-{line}.tsv", None),
+        ["code", "--goto", "/r-{line}.tsv:1"],
+        "a path is passed as it is written"
+    );
 }
 
 /// Runs a pager request through its worker and the event it sends back,

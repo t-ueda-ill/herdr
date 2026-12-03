@@ -73,16 +73,22 @@ impl TableView {
         self.sort = (sort != ColumnSort::Default).then_some((column, sort));
     }
 
-    /// The text edit that sets the cell shown at `row` (a body row in display
-    /// order) and `column` to `value`.
+    /// The file's row (the header is 0) shown at `row`, a body row in display
+    /// order.
+    pub fn source_row(&self, row: usize) -> Option<usize> {
+        self.order.get(row).map(|row| row + 1)
+    }
+
+    /// The text edit that sets the cell at the file's `row` and `column` to
+    /// `value`. Why the file's row: a sort while the cell is edited moves
+    /// the display rows, not the record being edited.
     pub fn edit(
         &self,
         row: usize,
         column: usize,
         value: &str,
     ) -> Option<(std::ops::Range<usize>, String)> {
-        let source_row = self.order.get(row)? + 1;
-        self.table.edit(source_row, column, value, self.delimiter)
+        self.table.edit(row, column, value, self.delimiter)
     }
 
     fn body_cell(&self, row: usize, column: usize) -> &str {
@@ -153,7 +159,8 @@ pub(in crate::app) struct TablePreview {
 /// A cell being edited in the bar above its table.
 pub(in crate::app) struct CellEdit {
     path: String,
-    /// The body row in display order, and the column.
+    /// The file's row (the header is 0), fixed when the edit starts, and the
+    /// column.
     row: usize,
     column: usize,
     /// The editor text the edit was started against.
@@ -234,6 +241,9 @@ impl HerdrApp {
         let view = table.state.read(cx).delegate();
         let value = view.body_cell(row, column).to_owned();
         let source = view.source.clone();
+        let Some(row) = view.source_row(row) else {
+            return;
+        };
         // Why not here: the bar's input is one line, and saving would join
         // the cell's lines.
         if value.contains(['\n', '\r']) {
@@ -325,7 +335,7 @@ impl HerdrApp {
                     .border_color(rgb(color::border()))
                     .child(div().text_color(rgb(color::muted())).child(format!(
                         "row {}, {}",
-                        edit.row + 1,
+                        edit.row,
                         view.table.cell(0, edit.column)
                     )))
                     .child(div().flex_1().child(Input::new(&edit.input)))
@@ -399,10 +409,22 @@ mod tests {
     fn edits_follow_the_display_order() {
         let mut view = TableView::new("n,v\nb,2\na,1\n", ',');
         view.apply_sort(0, ColumnSort::Ascending);
-        let (range, text) = view.edit(0, 1, "9").expect("row");
+        let row = view.source_row(0).expect("row");
+        let (range, text) = view.edit(row, 1, "9").expect("row");
         let mut source = view.source.clone();
         source.replace_range(range, &text);
         assert_eq!(source, "n,v\nb,2\na,9\n");
-        assert!(view.edit(7, 0, "x").is_none());
+        assert!(view.source_row(7).is_none());
+    }
+
+    #[test]
+    fn an_edit_keeps_its_row_when_the_table_is_sorted_again() {
+        let mut view = TableView::new("n,v\nb,2\na,1\n", ',');
+        let row = view.source_row(0).expect("row");
+        view.apply_sort(0, ColumnSort::Ascending);
+        let (range, text) = view.edit(row, 1, "9").expect("row");
+        let mut source = view.source.clone();
+        source.replace_range(range, &text);
+        assert_eq!(source, "n,v\nb,9\na,1\n");
     }
 }

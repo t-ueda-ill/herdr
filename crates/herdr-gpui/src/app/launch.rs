@@ -15,30 +15,21 @@ const EARLY_EXIT: Duration = Duration::from_secs(2);
 const EARLY_EXIT_STEP: Duration = Duration::from_millis(100);
 
 impl HerdrApp {
+    /// Opens `path`, which lives where `origin` says, in `app`.
     pub(super) fn open_in_app(
         &mut self,
         path: String,
         app: DesktopApp,
         line: Option<usize>,
+        origin: FileOrigin,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.model.files.selected = Some(path.clone());
         self.refresh_details();
-        let workspace = self
-            .model
-            .document(&path)
-            .and_then(|document| document.workspace_id.clone())
-            .or_else(|| self.model.files.workspace_id.clone());
-        let off_host = workspace.as_deref().is_some_and(|workspace| {
-            self.model
-                .snapshot
-                .as_ref()
-                .and_then(|snapshot| requests::off_host_pane(snapshot, workspace))
-                .is_some()
-        });
-        match crate::open_with::handoff(&self.link().target, off_host, &path) {
-            Handoff::Path(file) => self.launch(path, file, app, line, cx),
+        let off_host = matches!(origin.host, crate::model::FileHost::Pane(_));
+        match crate::open_with::handoff(&self.links[origin.machine].target, off_host, &path) {
+            Handoff::Path(file) => self.launch(path, file, app, line, origin, cx),
             Handoff::WslDefault(file) => {
                 let mut command = Command::new("wsl.exe");
                 command
@@ -52,26 +43,20 @@ impl HerdrApp {
                     let _ = this.update(cx, |this, cx| match output {
                         Ok(output) if output.status.success() => {
                             let windows = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-                            this.launch(path, windows, app, line, cx);
+                            this.launch(path, windows, app, line, origin, cx);
                         }
                         Ok(output) => {
                             let error = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-                            this.open_failed(&path, "wslpath -w", &error, cx);
+                            this.open_failed(&path, &origin, "wslpath -w", &error, cx);
                         }
                         Err(error) => {
-                            this.open_failed(&path, "wsl.exe", &error.to_string(), cx);
+                            this.open_failed(&path, &origin, "wsl.exe", &error.to_string(), cx);
                         }
                     });
                 })
                 .detach();
             }
-            Handoff::Copy => match workspace {
-                Some(workspace) => self.open_copy(path, app, line, workspace, off_host, cx),
-                None => {
-                    self.model.status = "no space to copy the file from".into();
-                    cx.notify();
-                }
-            },
+            Handoff::Copy => self.open_copy(path, app, line, origin, cx),
         }
     }
 
@@ -83,6 +68,7 @@ impl HerdrApp {
         file: String,
         app: DesktopApp,
         line: Option<usize>,
+        origin: FileOrigin,
         cx: &mut Context<Self>,
     ) {
         let shown = self.shown_path(&path);
@@ -109,7 +95,7 @@ impl HerdrApp {
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
-                self.open_failed(&path, &line_shown, &error.to_string(), cx);
+                self.open_failed(&path, &origin, &line_shown, &error.to_string(), cx);
                 return;
             }
         };
@@ -137,7 +123,8 @@ impl HerdrApp {
             }
             let _ = this.update(cx, |this, cx| match ended {
                 Some(status) if !status.success() => {
-                    this.open_failed(&path, &line_shown, &format!("it ended with {status}"), cx);
+                    let error = format!("it ended with {status}");
+                    this.open_failed(&path, &origin, &line_shown, &error, cx);
                 }
                 _ => {
                     this.model.status = format!("opened {shown} with {program}");
@@ -148,33 +135,35 @@ impl HerdrApp {
         .detach();
     }
 
-    /// Runs `argv` on `path` where the file is, over the space's pane, as
+    /// Runs `argv` on `path` where the file is (`origin`), over a pane, as
     /// the terminal's editor opens.
     pub(super) fn open_in_terminal(
         &mut self,
         path: String,
         argv: Vec<String>,
         line: Option<usize>,
+        origin: FileOrigin,
         cx: &mut Context<Self>,
     ) {
-        let request = self
-            .model
-            .files
-            .workspace_id
-            .as_deref()
-            .and_then(|workspace| {
-                self.model.snapshot.as_ref().and_then(|snapshot| {
-                    requests::open_file_with(snapshot, workspace, &path, line, &argv)
-                })
-            });
+        let request = self.model.snapshot.as_ref().and_then(|snapshot| {
+            requests::open_file_with(
+                snapshot,
+                &origin.workspace,
+                &origin.host,
+                &path,
+                line,
+                &argv,
+            )
+        });
         match request {
             Some((name, method)) if self.supports(name) => {
                 self.model.main = Some(MainTab::Terminals);
-                self.request(method, Pending::OpenedWith(path, argv.join(" ")));
+                self.request(method, Pending::OpenedWith(path, argv.join(" "), origin));
             }
             Some(_) => {
                 self.open_failed(
                     &path,
+                    &origin,
                     &argv.join(" "),
                     "this server cannot run a command on a file; update herdr there",
                     cx,
@@ -191,6 +180,7 @@ impl HerdrApp {
     pub(super) fn open_failed(
         &mut self,
         path: &str,
+        origin: &FileOrigin,
         command: &str,
         error: &str,
         cx: &mut Context<Self>,
@@ -199,9 +189,11 @@ impl HerdrApp {
         self.toasts.push(crate::model::Toast {
             title: format!("could not open {}", self.shown_path(path)),
             body: Some(format!("{command}\n{error}")),
-            machine: self.active,
+            // Why the origin's machine, not the shown one: a failure can be
+            // seen after the user switched machines.
+            machine: origin.machine,
             pane_id: None,
-            editor_path: Some(path.to_owned()),
+            editor_path: Some((path.to_owned(), origin.clone())),
             at: std::time::Instant::now(),
         });
         cx.notify();

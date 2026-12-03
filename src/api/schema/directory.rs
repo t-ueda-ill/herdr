@@ -116,8 +116,9 @@ pub fn file_with_argv(
     line: Option<std::num::NonZeroU32>,
 ) -> Vec<String> {
     let line = line.map_or(1, std::num::NonZeroU32::get).to_string();
+    // Why `{line}` first: a path holding `{line}` is passed as written.
     argv.iter()
-        .map(|arg| arg.replace("{file}", path).replace("{line}", &line))
+        .map(|arg| arg.replace("{line}", &line).replace("{file}", path))
         .collect()
 }
 

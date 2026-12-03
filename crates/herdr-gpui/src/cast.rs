@@ -22,13 +22,34 @@ pub struct Cast {
     pub duration: f64,
 }
 
+/// Most bytes a compressed recording may expand to. The download limit
+/// bounds only what is fetched, and gzip can expand that a thousandfold.
+pub const MAX_DECOMPRESSED_BYTES: u64 = 64 * 1024 * 1024;
+
 /// Reads a recording from bytes, decompressing a gzip one first.
 pub fn read(bytes: &[u8]) -> Result<Cast, String> {
+    read_within(bytes, MAX_DECOMPRESSED_BYTES)
+}
+
+/// [`read`], refusing a gzip recording that expands past `limit` bytes.
+fn read_within(bytes: &[u8], limit: u64) -> Result<Cast, String> {
     if bytes.starts_with(&[0x1f, 0x8b]) {
-        let mut text = String::new();
+        let mut text = Vec::new();
+        // Why one byte past the limit: reading exactly `limit` cannot tell
+        // a file of that size from a larger one. Why bytes, not a string:
+        // the cut can fall inside a character.
         flate2::read::MultiGzDecoder::new(bytes)
-            .read_to_string(&mut text)
+            .take(limit + 1)
+            .read_to_end(&mut text)
             .map_err(|error| format!("cannot decompress the recording: {error}"))?;
+        if text.len() as u64 > limit {
+            return Err(format!(
+                "the recording is larger than {} MiB once decompressed",
+                limit.div_ceil(1024 * 1024)
+            ));
+        }
+        let text = String::from_utf8(text)
+            .map_err(|_| "the decompressed recording is not UTF-8".to_owned())?;
         parse(&text)
     } else {
         parse(&String::from_utf8_lossy(bytes))
@@ -149,6 +170,16 @@ mod tests {
         }
         assert_eq!(read(&bytes), parse(SAMPLE));
         assert_eq!(read(SAMPLE.as_bytes()), parse(SAMPLE));
+    }
+
+    #[test]
+    fn refuses_a_recording_that_decompresses_past_the_limit() {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(SAMPLE.as_bytes()).expect("write");
+        let bytes = encoder.finish().expect("finish");
+        let error = read_within(&bytes, SAMPLE.len() as u64 - 1).expect_err("over the limit");
+        assert!(error.contains("larger than"), "{error}");
+        assert_eq!(read_within(&bytes, SAMPLE.len() as u64), parse(SAMPLE));
     }
 
     #[test]

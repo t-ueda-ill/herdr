@@ -18,9 +18,11 @@ use crate::open_with::App as DesktopApp;
 /// A file of a space kept on this desktop for an app.
 pub(super) struct ExternalCopy {
     pub(super) id: u64,
-    /// The machine, and the space the file is in.
+    /// The machine, and where the file lives: fixed when it was opened, so
+    /// a later change of the space's pane does not send it elsewhere.
     link: usize,
     workspace: String,
+    host: crate::model::FileHost,
     pub(super) source: String,
     pub(super) local: PathBuf,
     /// The original when the copy last matched it.
@@ -115,8 +117,7 @@ impl HerdrApp {
         path: String,
         app: DesktopApp,
         line: Option<usize>,
-        workspace: String,
-        off_host: bool,
+        origin: FileOrigin,
         cx: &mut Context<Self>,
     ) {
         if !self.supports("pane.download.begin") || !self.supports("pane.upload.begin") {
@@ -124,11 +125,11 @@ impl HerdrApp {
             cx.notify();
             return;
         }
-        let link = self.active;
+        let link = origin.machine;
         if let Some(copy) = self
             .copies
             .iter_mut()
-            .find(|copy| copy.link == link && copy.source == path)
+            .find(|copy| copy.link == link && copy.host == origin.host && copy.source == path)
         {
             let id = copy.id;
             if matches!(copy.state, CopyState::Idle | CopyState::Failed(_)) {
@@ -151,8 +152,8 @@ impl HerdrApp {
         };
         let label = self.links[link].label.clone();
         let mut place = vec![label.as_str()];
-        if off_host {
-            place.push(workspace.as_str());
+        if matches!(origin.host, crate::model::FileHost::Pane(_)) {
+            place.push(origin.workspace.as_str());
         }
         let local = copies::local_path(&root, &place, &path);
         self.next_copy += 1;
@@ -160,7 +161,8 @@ impl HerdrApp {
         self.copies.push(ExternalCopy {
             id,
             link,
-            workspace,
+            workspace: origin.workspace,
+            host: origin.host,
             source: path.clone(),
             local,
             base: None,
@@ -184,17 +186,13 @@ impl HerdrApp {
             return;
         };
         let copy = &self.copies[index];
-        let method = self.links[copy.link]
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| requests::stat(snapshot, &copy.workspace, &copy.source));
-        match method {
+        match requests::stat(&copy.host, &copy.source) {
             Some(method) => self.request_to(copy.link, method, Pending::Copy(id, CopyStep::Stat)),
-            None => self.copy_failed(id, "the space is gone".into()),
+            None => self.copy_failed(id, "cannot ask about the file".into()),
         }
     }
 
-    fn copy_failed(&mut self, id: u64, error: String) {
+    pub(super) fn copy_failed(&mut self, id: u64, error: String) {
         let Some(index) = self.copy_index(id) else {
             return;
         };
@@ -322,13 +320,8 @@ impl HerdrApp {
             transfer: None,
             staging,
         };
-        let pane = self.links[copy.link]
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| requests::space_pane(snapshot, &copy.workspace))
-            .ok_or("the space has no pane")?;
         let begin = PaneDownloadBeginParams {
-            pane_id: Some(pane),
+            pane_id: copy.host.pane().map(str::to_owned),
             paths: vec![copy.source.clone()],
             max_bytes: None,
         };
@@ -420,7 +413,12 @@ impl HerdrApp {
         };
         let file = copy.local.to_string_lossy().into_owned();
         let source = copy.source.clone();
-        self.launch(source, file, app, line, cx);
+        let origin = FileOrigin {
+            machine: copy.link,
+            workspace: copy.workspace.clone(),
+            host: copy.host.clone(),
+        };
+        self.launch(source, file, app, line, origin, cx);
     }
 
     /// Stops a download or upload of a copy on the server.
@@ -485,11 +483,7 @@ impl HerdrApp {
             }
         };
         let plan = crate::upload::plan(&[send]).map_err(|error| error.to_string())?;
-        let pane = self.links[copy.link]
-            .snapshot
-            .as_ref()
-            .and_then(|snapshot| requests::off_host_pane(snapshot, &copy.workspace));
-        let begin = plan.begin(pane, destination.to_owned());
+        let begin = plan.begin(copy.host.pane().map(str::to_owned), destination.to_owned());
         copy.state = CopyState::Uploading {
             mtime,
             side,
@@ -654,7 +648,7 @@ impl HerdrApp {
             self.model.status = "wait for the copy's transfer to end".into();
         } else {
             let copy = self.copies.remove(index);
-            let _ = std::fs::remove_file(&copy.local);
+            remove_copy(&copy.local);
             if matches!(self.overlay, Some(overlay::Overlay::CopyConflict(shown)) if shown == id) {
                 self.overlay = None;
             }
@@ -670,7 +664,7 @@ impl HerdrApp {
             let current = matches!(copy.state, CopyState::Idle)
                 && !copies::edited(copy.synced, copies::modified(&copy.local));
             if current {
-                let _ = std::fs::remove_file(&copy.local);
+                remove_copy(&copy.local);
             }
         }
     }
@@ -761,6 +755,16 @@ impl HerdrApp {
 
 fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+/// Deletes a copy and its folder, which holds nothing else. Why
+/// `remove_dir`: it refuses a folder that is not empty, so a file an app
+/// left beside the copy stays.
+fn remove_copy(local: &std::path::Path) {
+    let _ = std::fs::remove_file(local);
+    if let Some(folder) = local.parent() {
+        let _ = std::fs::remove_dir(folder);
+    }
 }
 
 /// The folder and name of a space's path.

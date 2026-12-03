@@ -305,6 +305,10 @@ impl HerdrApp {
         self.preview_texts.clear();
         self.images.clear();
         self.image_errors.clear();
+        // Why the players too: one left behind would be drawn for the same
+        // path on this machine until its own bytes arrive.
+        self.cast_bytes.clear();
+        self.casts.clear();
         self.downloads.clear();
         self.details = None;
         self.not_git = None;
@@ -371,6 +375,10 @@ impl HerdrApp {
                         | Pending::GoToResult { .. }
                         | Pending::GoToScreen),
                     ) => self.on_go_to(pending, *result),
+                    // Why from any machine: a copy keeps going back and
+                    // forth while another machine is shown, and a dropped
+                    // answer would leave it transferring for good.
+                    Some(Pending::Copy(id, step)) => self.copy_answer(id, step, *result, cx),
                     Some(pending) if shown => self.on_response(pending, *result, window, cx),
                     _ => {}
                 }
@@ -449,7 +457,19 @@ impl HerdrApp {
                 }
                 let link = &mut self.links[index];
                 link.queue.clear();
+                let copies: Vec<u64> = link
+                    .pending
+                    .values()
+                    .filter_map(|pending| match pending {
+                        Pending::Copy(id, _) => Some(*id),
+                        _ => None,
+                    })
+                    .collect();
                 link.pending.clear();
+                for id in copies {
+                    self.copy_failed(id, reason.clone());
+                }
+                let link = &mut self.links[index];
                 link.connection = None;
                 link.status = LinkStatus::Down(format!(
                     "{reason}; reconnecting in {}s",

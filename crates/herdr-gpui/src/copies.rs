@@ -43,18 +43,42 @@ fn part(text: &str) -> String {
 }
 
 /// Where the copy of `source` lives: under `place` (the machine, and the
-/// space when the file is inside one of its own hosts), then the source's
-/// folders, keeping the file's own name so the app titles and reads it as
-/// the original.
+/// space when the file is inside one of its own hosts), in a folder named
+/// for the original, keeping the file's own name so the app titles and
+/// reads it as the original.
+///
+/// Why a folder named by a hash rather than the source's folders: making
+/// names safe maps `a?.csv` and `a_.csv` to one name, and a desktop that
+/// ignores case maps `A.csv` and `a.csv` to one file; two originals would
+/// then share a copy and write each other's bytes back. The hash is of the
+/// names as written, so it differs for any two originals and stays the
+/// same between runs.
 pub fn local_path(root: &Path, place: &[&str], source: &str) -> PathBuf {
     let mut path = root.to_path_buf();
     for name in place {
         path.push(part(name));
     }
-    for name in source.split(['/', '\\']).filter(|name| !name.is_empty()) {
-        path.push(part(name));
+    let mut identity = Vec::new();
+    for name in place {
+        identity.extend_from_slice(name.as_bytes());
+        identity.push(0);
     }
+    identity.extend_from_slice(source.as_bytes());
+    path.push(format!("{:016x}", fnv1a(&identity)));
+    let name = source
+        .rsplit(['/', '\\'])
+        .find(|name| !name.is_empty())
+        .unwrap_or_default();
+    path.push(part(name));
     path
+}
+
+/// FNV-1a, 64 bits. Why not the standard library's hasher: its output may
+/// change between Rust releases, and a kept copy must be found again.
+fn fnv1a(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
 }
 
 /// The name a kept-both copy gets beside the original:
@@ -107,11 +131,15 @@ impl Version {
     }
 }
 
-/// Whether the copy was saved since it last matched the original.
+/// Whether the copy was saved since it last matched the original. Why a
+/// copy with no recorded match counts as saved: it was left by an earlier
+/// run, which keeps only copies with unsent saves; fetching over it would
+/// lose them.
 pub fn edited(synced: Option<SystemTime>, now: Option<SystemTime>) -> bool {
     match (synced, now) {
         (Some(synced), Some(now)) => now != synced,
-        _ => false,
+        (None, Some(_)) => true,
+        (_, None) => false,
     }
 }
 
@@ -126,15 +154,51 @@ mod tests {
     use std::time::Duration;
 
     #[test]
-    fn a_copy_keeps_the_source_folders_and_name_under_its_place() {
+    fn a_copy_keeps_the_file_name_under_its_place() {
         let root = Path::new("/cache/herdr-gpui/open-with");
-        assert_eq!(
-            local_path(root, &["box", "w1"], "/home/u/data/a.csv"),
-            Path::new("/cache/herdr-gpui/open-with/box/w1/home/u/data/a.csv")
+        let path = local_path(root, &["box", "w1"], "/home/u/data/a.csv");
+        assert!(path.starts_with("/cache/herdr-gpui/open-with/box/w1"));
+        assert_eq!(path.file_name(), Some("a.csv".as_ref()));
+        let odd = local_path(root, &["WSL: Ubuntu"], r"C:\x\..\a?.csv");
+        assert!(odd.starts_with("/cache/herdr-gpui/open-with/WSL_ Ubuntu"));
+        assert_eq!(odd.file_name(), Some("a_.csv".as_ref()));
+    }
+
+    #[test]
+    fn different_originals_never_share_a_copy() {
+        let root = Path::new("/cache");
+        let lower = |path: PathBuf| path.to_string_lossy().to_lowercase();
+        let pairs = [
+            ("/data/a?.csv", "/data/a_.csv"),
+            ("/d?/a.csv", "/d_/a.csv"),
+            ("/data/A.csv", "/data/a.csv"),
+            ("/x/y/a.csv", "/x_y/a.csv"),
+        ];
+        for (a, b) in pairs {
+            assert_ne!(
+                lower(local_path(root, &["box"], a)),
+                lower(local_path(root, &["box"], b)),
+                "{a} and {b}, as a desktop that ignores case sees them"
+            );
+        }
+        assert_ne!(
+            local_path(root, &["box", "w1"], "/a.csv"),
+            local_path(root, &["box", "w2"], "/a.csv")
         );
+    }
+
+    #[test]
+    fn the_same_original_finds_its_copy_again() {
+        let root = Path::new("/cache");
         assert_eq!(
-            local_path(root, &["WSL: Ubuntu"], r"C:\x\..\a?.csv"),
-            Path::new("/cache/herdr-gpui/open-with/WSL_ Ubuntu/C_/x/_/a_.csv")
+            local_path(root, &["box"], "/data/a.csv"),
+            local_path(root, &["box"], "/data/a.csv")
+        );
+        // Why a fixed value: the folder must not change between runs or
+        // builds, or a copy kept with unsent saves would be lost.
+        assert_eq!(
+            local_path(root, &["box"], "/data/a.csv"),
+            Path::new("/cache/box/b114db56c30bcfad/a.csv")
         );
     }
 
@@ -162,6 +226,11 @@ mod tests {
         assert!(!edited(Some(t), Some(t)));
         assert!(edited(Some(t), Some(t + Duration::from_secs(1))));
         assert!(!edited(Some(t), None), "a removed copy is not written back");
+        assert!(
+            edited(None, Some(t)),
+            "a copy left from an earlier run may hold unsent saves"
+        );
+        assert!(!edited(None, None));
         let seen = Version {
             mtime: Some(1),
             size: Some(2),

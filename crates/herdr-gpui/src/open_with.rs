@@ -239,8 +239,9 @@ pub fn rule_value(pattern: &str, opener: &Opener) -> Value {
 /// `argv` with `{file}` and `{line}` filled in; the line is 1 when unknown.
 pub fn expand(argv: &[String], file: &str, line: Option<usize>) -> Vec<String> {
     let line = line.unwrap_or(1).to_string();
+    // Why `{line}` first: a path holding `{line}` is passed as written.
     argv.iter()
-        .map(|arg| arg.replace("{file}", file).replace("{line}", &line))
+        .map(|arg| arg.replace("{line}", &line).replace("{file}", file))
         .collect()
 }
 
@@ -433,6 +434,11 @@ mod tests {
         assert_eq!(
             expand(&argv, "/r/a.rs", None),
             ["code", "--goto", "/r/a.rs:1"]
+        );
+        assert_eq!(
+            expand(&argv, "/r/{line}.rs", Some(3)),
+            ["code", "--goto", "/r/{line}.rs:3"],
+            "a path is passed as it is written"
         );
     }
 

@@ -37,6 +37,85 @@ pub enum Output {
     Unshown(Vec<String>),
 }
 
+/// How much of a notebook a preview shows. Why limits: every shown cell
+/// and output line is laid out on each frame, and a notebook below the
+/// server's read limit can hold tens of thousands of them.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub cells: usize,
+    /// Lines of cell text and text output.
+    pub lines: usize,
+    /// Bytes of cell text and text output.
+    pub bytes: usize,
+    pub images: usize,
+}
+
+pub const PREVIEW_LIMITS: Limits = Limits {
+    cells: 1_000,
+    lines: crate::model::PREVIEW_MAX_LINES,
+    bytes: crate::model::PREVIEW_MAX_BYTES,
+    images: 50,
+};
+
+/// The cells a preview shows within `limits`, in order, and whether any
+/// cell or output was left out. Why the cells after a cut go too: a later
+/// cell shown after a gap would read as following the earlier one.
+pub fn within_limits(notebook: Notebook, limits: Limits) -> (Notebook, bool) {
+    let mut left = limits;
+    let mut cells = Vec::new();
+    let mut cut = false;
+    for mut cell in notebook.cells {
+        if cells.len() == limits.cells || !left.take_text(&cell.source) {
+            cut = true;
+            break;
+        }
+        let total = cell.outputs.len();
+        let kept: Vec<Output> = cell
+            .outputs
+            .into_iter()
+            .take_while(|output| left.take_output(output))
+            .collect();
+        cut = kept.len() < total;
+        cell.outputs = kept;
+        cells.push(cell);
+        if cut {
+            break;
+        }
+    }
+    (
+        Notebook {
+            language: notebook.language,
+            cells,
+        },
+        cut,
+    )
+}
+
+impl Limits {
+    /// Counts `text` against what is left; false when it does not fit.
+    fn take_text(&mut self, text: &str) -> bool {
+        let lines = text.lines().count().max(1);
+        if lines > self.lines || text.len() > self.bytes {
+            return false;
+        }
+        self.lines -= lines;
+        self.bytes -= text.len();
+        true
+    }
+
+    fn take_output(&mut self, output: &Output) -> bool {
+        match output {
+            Output::Text(text) | Output::Error(text) => self.take_text(text),
+            Output::Png(_) if self.images == 0 => false,
+            Output::Png(_) => {
+                self.images -= 1;
+                true
+            }
+            Output::Unshown(_) => self.take_text(""),
+        }
+    }
+}
+
 /// Reads a notebook; nbformat 4 is expected.
 pub fn parse(text: &str) -> Result<Notebook, String> {
     let root: Value =
@@ -144,6 +223,67 @@ fn output(value: &Value) -> Output {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn code(source: &str, outputs: Vec<Output>) -> Cell {
+        Cell {
+            kind: CellKind::Code,
+            source: source.into(),
+            execution_count: None,
+            outputs,
+        }
+    }
+
+    fn book(cells: Vec<Cell>) -> Notebook {
+        Notebook {
+            language: "python".into(),
+            cells,
+        }
+    }
+
+    const SMALL: Limits = Limits {
+        cells: 3,
+        lines: 10,
+        bytes: 1000,
+        images: 1,
+    };
+
+    #[test]
+    fn a_notebook_within_the_limits_is_shown_whole() {
+        let whole = book(vec![code("a", vec![Output::Text("1\n2".into())])]);
+        assert_eq!(within_limits(whole.clone(), SMALL), (whole, false));
+    }
+
+    #[test]
+    fn the_preview_stops_at_the_cell_limit() {
+        let many = book((0..5).map(|n| code(&n.to_string(), Vec::new())).collect());
+        let (shown, cut) = within_limits(many, SMALL);
+        assert!(cut);
+        assert_eq!(shown.cells.len(), 3);
+    }
+
+    #[test]
+    fn outputs_past_the_line_limit_are_left_out_with_the_cells_after() {
+        let long = Output::Text("x\n".repeat(20));
+        let notebook = book(vec![
+            code("a", vec![Output::Text("1".into()), long]),
+            code("b", Vec::new()),
+        ]);
+        let (shown, cut) = within_limits(notebook, SMALL);
+        assert!(cut);
+        assert_eq!(shown.cells.len(), 1);
+        assert_eq!(shown.cells[0].outputs, [Output::Text("1".into())]);
+    }
+
+    #[test]
+    fn images_past_their_limit_are_left_out() {
+        let notebook = book(vec![code(
+            "a",
+            vec![Output::Png(vec![1]), Output::Png(vec![2])],
+        )]);
+        let (shown, cut) = within_limits(notebook, SMALL);
+        assert!(cut);
+        assert_eq!(shown.cells[0].outputs, [Output::Png(vec![1])]);
+    }
 
     #[test]
     fn reads_cells_sources_and_outputs() {

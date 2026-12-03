@@ -12,9 +12,34 @@ pub(in crate::app) struct JsonView {
     /// The text the tree was read from, so a change re-reads it.
     source: String,
     truncated: bool,
-    parsed: Result<Document, JsonError>,
+    parsed: Result<Document, Unread>,
     /// Nodes folded or unfolded against the default.
     toggled: HashSet<String>,
+}
+
+/// Why a JSON preview shows no tree.
+enum Unread {
+    /// A JSON text past the preview's limit. Why not parsed: the cut
+    /// leaves its brackets open, and would read as a syntax error.
+    TooLarge,
+    Invalid(JsonError),
+}
+
+/// Reads the part of `text` a preview draws: a JSON text, or with `lines`
+/// one value per line; and whether any of it was left out. A cut JSON
+/// Lines text keeps its whole lines, which still read.
+fn read(text: &str, lines: bool) -> (Result<Document, Unread>, bool) {
+    let (shown, truncated) = crate::model::preview_text(text);
+    let parsed = if lines {
+        json_tree::parse_lines(shown).map_err(Unread::Invalid)
+    } else if truncated {
+        Err(Unread::TooLarge)
+    } else {
+        json_tree::parse(shown)
+            .map(Document::Value)
+            .map_err(Unread::Invalid)
+    };
+    (parsed, truncated)
 }
 
 impl HerdrApp {
@@ -30,12 +55,7 @@ impl HerdrApp {
             return;
         }
         let source = source.to_owned();
-        let (shown, truncated) = crate::model::preview_text(&source);
-        let parsed = if lines {
-            json_tree::parse_lines(shown)
-        } else {
-            json_tree::parse(shown).map(Document::Value)
-        };
+        let (parsed, truncated) = read(&source, lines);
         let toggled = self
             .json_views
             .remove(path)
@@ -63,7 +83,8 @@ impl HerdrApp {
         };
         let document = match &view.parsed {
             Ok(document) => document,
-            Err(error) => return self.render_json_error(path, view, error, cx),
+            Err(Unread::Invalid(error)) => return self.render_json_error(path, view, error, cx),
+            Err(Unread::TooLarge) => return render_too_large(path, cx),
         };
         let (rows, cut) = json_tree::rows(document, &view.toggled, MAX_ROWS);
         div()
@@ -179,5 +200,61 @@ impl HerdrApp {
             )
             .when(view.truncated, |this| this.child(truncated_note()))
             .into_any_element()
+    }
+}
+
+/// The note for a JSON text past the preview's limit, with the way to it
+/// in the editor.
+fn render_too_large(path: &str, cx: &mut Context<HerdrApp>) -> AnyElement {
+    let path = path.to_owned();
+    div()
+        .p_4()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(div().text_color(rgb(color::muted())).child(format!(
+            "this JSON is larger than a preview reads ({} lines or {} MiB)",
+            crate::model::PREVIEW_MAX_LINES,
+            crate::model::PREVIEW_MAX_BYTES / (1024 * 1024)
+        )))
+        .child(
+            div()
+                .id("json-too-large-edit")
+                .cursor_pointer()
+                .text_color(rgb(color::accent()))
+                .child("open in the editor")
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.model.main = Some(MainTab::Document(path.clone()));
+                    cx.notify();
+                })),
+        )
+        .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_json_past_the_preview_limit_is_too_large_not_invalid() {
+        let big = format!(
+            "[\n{}1\n]\n",
+            "1,\n".repeat(crate::model::PREVIEW_MAX_LINES + 1)
+        );
+        let (parsed, truncated) = read(&big, false);
+        assert!(truncated);
+        assert!(matches!(parsed, Err(Unread::TooLarge)));
+        let (parsed, truncated) = read("[1, 2]", false);
+        assert!(!truncated);
+        assert!(parsed.is_ok());
+        assert!(matches!(read("[1,", false).0, Err(Unread::Invalid(_))));
+    }
+
+    #[test]
+    fn json_lines_past_the_limit_show_their_whole_lines() {
+        let many = "{\"a\": 1}\n".repeat(crate::model::PREVIEW_MAX_LINES + 5);
+        let (parsed, truncated) = read(&many, true);
+        assert!(truncated);
+        assert!(parsed.is_ok());
     }
 }

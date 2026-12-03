@@ -27,11 +27,7 @@ pub(super) enum Overlay {
     CopyConflict(u64),
     /// A file with unsaved changes is about to open outside the built-in
     /// editor, which would not see them.
-    UnsavedOpen {
-        path: String,
-        opener: crate::open_with::Opener,
-        line: Option<usize>,
-    },
+    UnsavedOpen(OpenLater),
 }
 
 /// The card offering to update one machine's herdr.
@@ -451,11 +447,18 @@ impl HerdrApp {
                             )
                         })
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some((path, origin)) = editor_path.clone() {
+                                // Why switch first: the path means a file of
+                                // the machine the notice came from. Why the
+                                // notice stays on a refusal: the switch says
+                                // why, and the click can be tried again.
+                                if !this.switch_machine(origin.machine, cx) {
+                                    return;
+                                }
+                                this.open_file_on(path, origin.workspace, origin.host, cx);
+                            }
                             if index < this.toasts.shown.len() {
                                 this.toasts.shown.remove(index);
-                            }
-                            if let Some(path) = editor_path.clone() {
-                                this.open_file(path, cx);
                             }
                             if let Some(pane) = pane.clone() {
                                 if this.switch_machine(machine, cx) {
@@ -616,7 +619,7 @@ impl HerdrApp {
                         .into(),
                 ),
             ),
-            Overlay::UnsavedOpen { path, .. } => (
+            Overlay::UnsavedOpen(OpenLater { path, .. }) => (
                 format!("{} has unsaved changes", self.shown_path(path)),
                 muted(
                     "It opens outside the built-in editor, which reads the file on disk. Save first to open it with your changes."
@@ -742,7 +745,7 @@ impl HerdrApp {
                     _ => vec![close("Close")],
                 }
             }
-            Overlay::UnsavedOpen { .. } => {
+            Overlay::UnsavedOpen(_) => {
                 let answer = |key, label, save: Option<bool>| {
                     button(key, label)
                         .on_click(cx.listener(move |this, _, window, cx| {

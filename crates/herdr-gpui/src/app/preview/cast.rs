@@ -222,19 +222,25 @@ impl HerdrApp {
     pub(in crate::app) fn sync_cast(&mut self, path: &str, compressed: bool, window: &mut Window) {
         let open = &self.model.previews;
         self.casts.retain(|shown, _| open.contains(shown));
+        // Why compared borrowed: this runs on every frame while playing,
+        // and a recording can be megabytes; it is copied only when it changed.
+        let current = self.casts.get(path).map(|player| &player.source);
         let source = if compressed {
-            match self.cast_bytes.get(path) {
-                Some(bytes) => Source::Bytes(bytes.clone()),
-                None => return,
+            let Some(bytes) = self.cast_bytes.get(path) else {
+                return;
+            };
+            match current {
+                Some(Source::Bytes(old)) if Arc::ptr_eq(old, bytes) || old == bytes => None,
+                _ => Some(Source::Bytes(bytes.clone())),
             }
         } else {
-            Source::Text(super::preview_source(&self.model, path).to_owned())
+            let text = super::preview_source(&self.model, path);
+            match current {
+                Some(Source::Text(old)) if old == text => None,
+                _ => Some(Source::Text(text.to_owned())),
+            }
         };
-        if self
-            .casts
-            .get(path)
-            .is_none_or(|player| player.source != source)
-        {
+        if let Some(source) = source {
             self.casts.insert(path.to_owned(), CastPlayer::new(source));
         }
         if let Some(player) = self.casts.get_mut(path) {

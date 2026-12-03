@@ -11,6 +11,8 @@ pub(in crate::app) struct NotebookView {
     /// The text the notebook was read from, so a change re-reads it.
     source: String,
     parsed: Result<Vec<ShownCell>, String>,
+    /// Whether cells or outputs past the preview's limits were left out.
+    truncated: bool,
 }
 
 struct ShownCell {
@@ -28,9 +30,13 @@ enum ShownOutput {
     Note(String),
 }
 
-fn shown(text: &str) -> Result<Vec<ShownCell>, String> {
-    let notebook = notebook::parse(text)?;
-    Ok(notebook
+/// The cells a preview draws, and whether any were left out. Why the
+/// limits before the outputs are read: reading every output is the cost
+/// they bound.
+fn shown(text: &str) -> Result<(Vec<ShownCell>, bool), String> {
+    let (notebook, truncated) =
+        notebook::within_limits(notebook::parse(text)?, notebook::PREVIEW_LIMITS);
+    let cells = notebook
         .cells
         .into_iter()
         .map(|cell| ShownCell {
@@ -65,7 +71,8 @@ fn shown(text: &str) -> Result<Vec<ShownCell>, String> {
                 })
                 .collect(),
         })
-        .collect())
+        .collect();
+    Ok((cells, truncated))
 }
 
 impl HerdrApp {
@@ -81,9 +88,18 @@ impl HerdrApp {
             return;
         }
         let source = source.to_owned();
-        let parsed = shown(&source);
-        self.notebooks
-            .insert(path.to_owned(), NotebookView { source, parsed });
+        let (parsed, truncated) = match shown(&source) {
+            Ok((cells, truncated)) => (Ok(cells), truncated),
+            Err(error) => (Err(error), false),
+        };
+        self.notebooks.insert(
+            path.to_owned(),
+            NotebookView {
+                source,
+                parsed,
+                truncated,
+            },
+        );
     }
 
     pub(super) fn render_notebook_preview(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -159,6 +175,16 @@ impl HerdrApp {
                         }
                     }))
             }))
+            .when(view.truncated, |this| {
+                let limits = notebook::PREVIEW_LIMITS;
+                this.child(div().text_color(rgb(color::muted())).child(format!(
+                    "… the rest is not shown (notebook previews stop at {} cells, {} lines, {} MiB of text or {} images)",
+                    limits.cells,
+                    limits.lines,
+                    limits.bytes / (1024 * 1024),
+                    limits.images
+                )))
+            })
             .into_any_element()
     }
 }
