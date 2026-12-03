@@ -752,7 +752,7 @@ impl HerdrApp {
                 body: Some(open_rules.1.join("\n")),
                 machine: app.active,
                 pane_id: None,
-                editor_path: None,
+                open: None,
                 at: std::time::Instant::now(),
             });
         }
@@ -871,11 +871,16 @@ impl HerdrApp {
                 }
                 if let Pending::Read {
                     opened: Some((path, previous)),
+                    workspace,
+                    host,
                     ..
                 } = pending
                 {
                     self.model.fail_open(&path, previous);
                     self.model.status = format!("{}: {error}", self.shown_path(&path));
+                    if crate::open_with::refused_as_text(&error) {
+                        self.offer_system_app(path, workspace, host);
+                    }
                     cx.notify();
                     return;
                 }

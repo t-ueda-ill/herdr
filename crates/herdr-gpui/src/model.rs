@@ -1281,10 +1281,17 @@ pub struct Toast {
     /// The machine it came from and the pane it is about, for a click.
     pub machine: usize,
     pub pane_id: Option<String>,
-    /// A file a click opens in the built-in editor, and where it lives, for
-    /// a notice that another way of opening it failed.
-    pub editor_path: Option<(String, FileOrigin)>,
+    /// A file a click opens, where it lives, and with what: the editor after
+    /// another way failed, or the system's app after the editor refused it.
+    pub open: Option<(String, FileOrigin, ToastOpen)>,
     pub at: std::time::Instant,
+}
+
+/// What a notification's click opens its file with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ToastOpen {
+    Editor,
+    SystemApp,
 }
 
 /// The notifications on screen, newest first.
@@ -2884,7 +2891,7 @@ mod tests {
             body: None,
             machine: 0,
             pane_id: None,
-            editor_path: None,
+            open: None,
             at,
         };
         let mut toasts = Toasts::default();

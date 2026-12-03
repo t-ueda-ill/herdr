@@ -2,6 +2,7 @@
 //! agent integrations, and the list of every action and its key.
 
 use super::*;
+use crate::model::ToastOpen;
 use crate::self_update::UpdateState;
 use herdr::api::schema::{IntegrationInfo, IntegrationState, IntegrationTarget};
 
@@ -417,7 +418,7 @@ impl HerdrApp {
                 .children(self.toasts.shown.iter().enumerate().map(|(index, toast)| {
                     let machine = toast.machine;
                     let pane = toast.pane_id.clone();
-                    let editor_path = toast.editor_path.clone();
+                    let open = toast.open.clone();
                     div()
                         .id(("toast", index))
                         .flex()
@@ -438,16 +439,17 @@ impl HerdrApp {
                         .children(toast.body.clone().map(|body| {
                             div().text_xs().text_color(rgb(color::muted())).child(body)
                         }))
-                        .when(editor_path.is_some(), |this| {
-                            this.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(color::accent()))
-                                    .child("open in the built-in editor"),
-                            )
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some((path, origin)) = editor_path.clone() {
+                        .children(open.as_ref().map(|(_, _, with)| {
+                            div()
+                                .text_xs()
+                                .text_color(rgb(color::accent()))
+                                .child(match with {
+                                    ToastOpen::Editor => "open in the built-in editor",
+                                    ToastOpen::SystemApp => "open in the system's app",
+                                })
+                        }))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            if let Some((path, origin, with)) = open.clone() {
                                 // Why switch first: the path means a file of
                                 // the machine the notice came from. Why the
                                 // notice stays on a refusal: the switch says
@@ -455,7 +457,21 @@ impl HerdrApp {
                                 if !this.switch_machine(origin.machine, cx) {
                                     return;
                                 }
-                                this.open_file_on(path, origin.workspace, origin.host, cx);
+                                match with {
+                                    ToastOpen::Editor => {
+                                        this.open_file_on(path, origin.workspace, origin.host, cx)
+                                    }
+                                    ToastOpen::SystemApp => this.open_outside(
+                                        path,
+                                        crate::open_with::Opener::App(
+                                            crate::open_with::App::System,
+                                        ),
+                                        None,
+                                        Some(origin),
+                                        window,
+                                        cx,
+                                    ),
+                                }
                             }
                             if index < this.toasts.shown.len() {
                                 this.toasts.shown.remove(index);

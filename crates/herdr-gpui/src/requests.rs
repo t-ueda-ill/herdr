@@ -105,6 +105,17 @@ pub fn document_host(
         .unwrap_or_else(|| file_host(snapshot, workspace_id))
 }
 
+/// Whether the files tree, showing `tree_workspace`, shows the files of
+/// `host` in `workspace`, so selecting a path of theirs there is right.
+pub fn tree_holds(
+    snapshot: &ClientShellSnapshot,
+    tree_workspace: Option<&str>,
+    workspace: &str,
+    host: &FileHost,
+) -> bool {
+    tree_workspace == Some(workspace) && file_host(snapshot, workspace) == *host
+}
+
 /// A name for where `host` keeps its files that stays the same while the
 /// pane does not: the ssh alias or container behind it, else the pane's id.
 /// Why not the pane's id alone: two panes can reach one host, and one
@@ -1363,6 +1374,21 @@ mod tests {
             "pane gone"
         );
         assert_eq!(host_name(&snapshot, &FileHost::Local), "host");
+    }
+
+    #[test]
+    fn the_tree_holds_a_file_only_from_its_own_space_and_host() {
+        let snapshot = crate::model::tests_support::snapshot();
+        let here = file_host(&snapshot, "a");
+        assert!(tree_holds(&snapshot, Some("a"), "a", &here));
+        assert!(!tree_holds(&snapshot, Some("b"), "a", &here));
+        assert!(!tree_holds(&snapshot, None, "a", &here));
+        assert!(!tree_holds(
+            &snapshot,
+            Some("a"),
+            "a",
+            &FileHost::Pane("elsewhere".into())
+        ));
     }
 
     #[test]

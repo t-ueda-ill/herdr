@@ -417,8 +417,14 @@ impl HerdrApp {
         host: crate::model::FileHost,
         cx: &mut Context<Self>,
     ) {
-        self.model.files.selected = Some(path.clone());
-        self.refresh_details();
+        self.select_in_tree(
+            &path,
+            &FileOrigin {
+                machine: self.active,
+                workspace: workspace.clone(),
+                host: host.clone(),
+            },
+        );
         if self.open_directly(&path, cx) {
             return;
         }

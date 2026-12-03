@@ -25,8 +25,7 @@ impl HerdrApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.model.files.selected = Some(path.clone());
-        self.refresh_details();
+        self.select_in_tree(&path, &origin);
         let off_host = matches!(origin.host, crate::model::FileHost::Pane(_));
         match crate::open_with::handoff(&self.links[origin.machine].target, off_host, &path) {
             Handoff::Path(file) => self.launch(path, file, app, line, origin, cx),
@@ -177,6 +176,58 @@ impl HerdrApp {
     /// Tells that `path` did not open with `command`, with a way to open it
     /// in the built-in editor instead. Why not switch by itself: the user
     /// asked for that application, and a silent switch would hide the fault.
+    /// Selects `path` in the files tree when the tree shows where it lives.
+    /// Why not always: a notice can be clicked after the tree moved to
+    /// another space or host, where the same path is another file that
+    /// Rename and Trash would then act on.
+    pub(super) fn select_in_tree(&mut self, path: &str, origin: &FileOrigin) {
+        let holds = self.model.snapshot.as_ref().is_some_and(|snapshot| {
+            requests::tree_holds(
+                snapshot,
+                self.model.files.workspace_id.as_deref(),
+                &origin.workspace,
+                &origin.host,
+            )
+        });
+        if holds {
+            self.model.files.selected = Some(path.to_owned());
+            self.refresh_details();
+        }
+    }
+
+    /// Offers the system's app for a file the editor refused as text. Why a
+    /// notice and not the app at once: a click in the tree means the editor,
+    /// and another way of opening is the user's to pick.
+    pub(super) fn offer_system_app(
+        &mut self,
+        path: String,
+        workspace: Option<String>,
+        host: Option<crate::model::FileHost>,
+    ) {
+        let origin = match (workspace, host) {
+            (Some(workspace), Some(host)) => Some(FileOrigin {
+                machine: self.active,
+                workspace,
+                host,
+            }),
+            _ => self.file_origin(&path),
+        };
+        let Some(origin) = origin else {
+            return;
+        };
+        if crate::open_with::runs_when_opened(&path) {
+            return;
+        }
+        self.toasts.push(crate::model::Toast {
+            title: format!("{} does not open as text", self.shown_path(&path)),
+            body: None,
+            machine: origin.machine,
+            pane_id: None,
+            open: Some((path, origin, crate::model::ToastOpen::SystemApp)),
+            at: std::time::Instant::now(),
+        });
+    }
+
     pub(super) fn open_failed(
         &mut self,
         path: &str,
@@ -193,7 +244,11 @@ impl HerdrApp {
             // seen after the user switched machines.
             machine: origin.machine,
             pane_id: None,
-            editor_path: Some((path.to_owned(), origin.clone())),
+            open: Some((
+                path.to_owned(),
+                origin.clone(),
+                crate::model::ToastOpen::Editor,
+            )),
             at: std::time::Instant::now(),
         });
         cx.notify();

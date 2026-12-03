@@ -137,6 +137,26 @@ pub fn default_opener(path: &str) -> Opener {
     }
 }
 
+/// Whether a read error is the server refusing the file as text (too
+/// large, binary, not UTF-8), which another app may still open. Why by the
+/// message: the refusal is an `invalid_params` like any bad request, and
+/// only its advice tells it apart.
+pub fn refused_as_text(error: &str) -> bool {
+    error.ends_with("; open in external editor")
+}
+
+/// Whether the system's app for `path` runs it rather than shows it: the
+/// types Windows executes on open. Why only these: any other type opens in
+/// some viewer, and a notice offering "open" must not start a program.
+pub fn runs_when_opened(path: &str) -> bool {
+    const RUN: [&str; 12] = [
+        "exe", "com", "bat", "cmd", "msi", "ps1", "vbs", "vbe", "js", "jse", "wsf", "scr",
+    ];
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| RUN.iter().any(|run| run.eq_ignore_ascii_case(ext)))
+}
+
 /// The opener for `path`: the first matching rule, else the default.
 /// `relative` is the path under the space's root, when it is under it.
 pub fn choose(rules: &[Rule], path: &str, relative: Option<&str>) -> Opener {
@@ -473,5 +493,35 @@ mod tests {
             destination: "box".into(),
         };
         assert_eq!(handoff(&ssh, false, "/r/a.csv"), Handoff::Copy);
+    }
+
+    #[test]
+    fn a_file_the_editor_refuses_as_text_is_told_from_other_read_errors() {
+        for refused in [
+            "file exceeds the 8 MiB text limit; open in external editor",
+            "binary file; open in external editor",
+            "invalid_params: file is not UTF-8; open in external editor",
+        ] {
+            assert!(refused_as_text(refused), "{refused}");
+        }
+        assert!(!refused_as_text("not found: /r/a.txt"));
+        assert!(!refused_as_text("permission denied"));
+    }
+
+    #[test]
+    fn files_the_system_would_run_are_told_from_ones_it_shows() {
+        for runs in [
+            "/r/setup.exe",
+            "/r/a.BAT",
+            "/r/x.cmd",
+            "/r/i.msi",
+            "/r/s.ps1",
+            "/r/v.vbs",
+        ] {
+            assert!(runs_when_opened(runs), "{runs}");
+        }
+        for shows in ["/r/a.zip", "/r/a.bin", "/r/big.log", "/r/Makefile"] {
+            assert!(!runs_when_opened(shows), "{shows}");
+        }
     }
 }
