@@ -24,6 +24,19 @@ pub fn root(cache: &Path) -> PathBuf {
     cache.join("herdr-gpui").join("open-with")
 }
 
+/// Creates the copies folder for the owner alone. Why: a copy keeps the
+/// contents of files this user may read elsewhere, and the desktop's umask
+/// would leave them readable to others here.
+pub fn prepare(root: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(root)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
 /// One path part made safe as a file name on every desktop. Why every
 /// desktop, not only this one: the cache is plain files a user may move,
 /// and a name that differs per desktop gains nothing.
@@ -241,5 +254,18 @@ mod tests {
             size: Some(2)
         }));
         assert!(Version::default().changed_to(&Version::default()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_copies_folder_is_the_owners_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = std::env::temp_dir().join(format!("herdr-copies-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        prepare(&root).unwrap();
+        let mode = std::fs::metadata(&root).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

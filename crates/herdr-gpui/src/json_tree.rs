@@ -42,13 +42,33 @@ pub fn parse(text: &str) -> Result<Json, JsonError> {
             message: error.to_string(),
         });
     }
-    let mut reader = Reader { text, at: 0 };
-    reader.value().ok_or_else(|| JsonError {
+    let mut reader = Reader {
+        text,
+        at: 0,
+        depth: 0,
+        too_deep: None,
+    };
+    let value = reader.value();
+    if let Some(at) = reader.too_deep {
+        let before = &text[..at];
+        let line_start = before.rfind('\n').map_or(0, |index| index + 1);
+        return Err(JsonError {
+            line: before.matches('\n').count() + 1,
+            column: before[line_start..].chars().count() + 1,
+            message: format!("nested deeper than {MAX_DEPTH} levels"),
+        });
+    }
+    value.ok_or_else(|| JsonError {
         line: 1,
         column: 1,
         message: "cannot read the value".into(),
     })
 }
+
+/// How deep arrays and objects may nest. Why bounded: the tree is built,
+/// shown and dropped by recursion on the GUI thread, and a small file of
+/// brackets could otherwise overflow its stack. serde_json's own limit.
+pub const MAX_DEPTH: usize = 128;
 
 /// Reads JSON Lines: one value per non-blank line. The first bad line is the
 /// error, placed on the file's line.
@@ -94,6 +114,9 @@ pub fn offset_of(text: &str, line: usize, column: usize) -> usize {
 struct Reader<'a> {
     text: &'a str,
     at: usize,
+    depth: usize,
+    /// Where the first container past `MAX_DEPTH` opens.
+    too_deep: Option<usize>,
 }
 
 impl Reader<'_> {
@@ -113,6 +136,20 @@ impl Reader<'_> {
 
     fn value(&mut self) -> Option<Json> {
         self.skip_space();
+        if matches!(self.peek(), Some(b'{' | b'[')) {
+            if self.depth == MAX_DEPTH {
+                self.too_deep = Some(self.at);
+                return None;
+            }
+            self.depth += 1;
+            let value = self.container();
+            self.depth -= 1;
+            return value;
+        }
+        self.scalar()
+    }
+
+    fn container(&mut self) -> Option<Json> {
         match self.peek()? {
             b'{' => {
                 self.at += 1;
@@ -145,6 +182,12 @@ impl Reader<'_> {
                     }
                 }
             }
+            _ => None,
+        }
+    }
+
+    fn scalar(&mut self) -> Option<Json> {
+        match self.peek()? {
             b'"' => self.string().map(Json::String),
             b't' => self.word("true", Json::Bool(true)),
             b'f' => self.word("false", Json::Bool(false)),
@@ -273,7 +316,7 @@ impl Rows<'_> {
                     members.iter().all(|(key, item)| {
                         rows.push(
                             item,
-                            format!("{id}/{}", key.replace('/', "~1")),
+                            format!("{id}/{}", key.replace('~', "~0").replace('/', "~1")),
                             depth,
                             Some(key.clone()),
                         )
@@ -316,7 +359,9 @@ impl Rows<'_> {
             return false;
         }
         self.rows.push(Row {
-            id: format!("{id}/$close"),
+            // Why `~close`: an escaped key never holds `~` before a letter,
+            // so no member's id can be this.
+            id: format!("{id}~close"),
             depth,
             label: None,
             kind: RowKind::Close { array },
@@ -357,6 +402,23 @@ mod tests {
     }
 
     #[test]
+    fn refuses_nesting_deeper_than_the_limit_where_it_goes_too_deep() {
+        let deep = format!("{}{}", "[".repeat(MAX_DEPTH), "]".repeat(MAX_DEPTH));
+        assert!(parse(&deep).is_ok());
+        let text = format!(
+            "{{\"a\":\n{}{}}}",
+            "[".repeat(MAX_DEPTH),
+            "]".repeat(MAX_DEPTH)
+        );
+        let error = parse(&text).expect_err("too deep");
+        assert_eq!((error.line, error.column), (2, MAX_DEPTH));
+        assert!(error.message.contains("nested"), "{}", error.message);
+        let error = parse(&format!("{}{}", "[".repeat(100_000), "]".repeat(100_000)))
+            .expect_err("too deep");
+        assert!(error.message.contains("nested"), "{}", error.message);
+    }
+
+    #[test]
     fn reads_json_lines_skipping_blank_lines() {
         let document = parse_lines("1\n\n\"x\"\r\n").expect("valid");
         assert_eq!(
@@ -384,7 +446,7 @@ mod tests {
         let (rows_shown, cut) = rows(&document, &HashSet::new(), 100);
         assert!(!cut);
         let ids: Vec<_> = rows_shown.iter().map(|row| row.id.as_str()).collect();
-        assert_eq!(ids, ["", "/a", "/a/b", "/a/$close", "/e", "/$close"]);
+        assert_eq!(ids, ["", "/a", "/a/b", "/a~close", "/e", "~close"]);
         assert!(matches!(
             rows_shown[2].kind,
             RowKind::Container {
@@ -393,11 +455,22 @@ mod tests {
                 ..
             }
         ));
+        assert_eq!(rows_shown[3].kind, RowKind::Close { array: false });
         let toggled = HashSet::from(["/a/b".to_owned(), "/a".to_owned()]);
         let (rows_shown, _) = rows(&document, &toggled, 100);
         assert_eq!(rows_shown.len(), 4);
         let (rows_shown, cut) = rows(&document, &HashSet::new(), 3);
         assert!(cut);
         assert_eq!(rows_shown.len(), 3);
+    }
+
+    #[test]
+    fn keys_keep_distinct_ids_whatever_they_contain() {
+        let document =
+            Document::Value(parse(r#"{"a/b": [1], "a~1b": [2], "~close": [3]}"#).expect("valid"));
+        let (rows_shown, _) = rows(&document, &HashSet::new(), 100);
+        let ids: HashSet<_> = rows_shown.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids.len(), rows_shown.len());
+        assert!(ids.contains("/a~1b") && ids.contains("/a~01b") && ids.contains("/~0close"));
     }
 }

@@ -814,10 +814,6 @@ impl HerdrApp {
                     self.not_git = Some(root);
                     return;
                 }
-                if let Pending::OpenedWith(path, command, origin) = &pending {
-                    self.open_failed(path, origin, command, &error, cx);
-                    return;
-                }
                 if let Pending::Copy(id, step) = pending {
                     self.copy_answer(id, step, Err(error), cx);
                     return;
@@ -1058,6 +1054,8 @@ impl HerdrApp {
             }
             Pending::UploadWrite => self.continue_upload(),
             Pending::Copy(id, step) => self.copy_answer(id, step, Ok(result), cx),
+            // Why nothing: these answers are taken before the shown machine
+            // is checked (`links.rs`).
             Pending::OpenedWith(..) => {}
             Pending::SplitRatio => self.send_split_ratio(),
             Pending::PickerList => self.on_picker_list(result),

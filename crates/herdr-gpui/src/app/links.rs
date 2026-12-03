@@ -383,6 +383,14 @@ impl HerdrApp {
                     // forth while another machine is shown, and a dropped
                     // answer would leave it transferring for good.
                     Some(Pending::Copy(id, step)) => self.copy_answer(id, step, *result, cx),
+                    // Why from any machine: the user may switch while an
+                    // off-host probe runs, and its failure must still offer
+                    // the editor.
+                    Some(Pending::OpenedWith(path, command, origin)) => {
+                        if let Err(error) = *result {
+                            self.open_failed(&path, &origin, &command, &error, cx);
+                        }
+                    }
                     Some(pending) if shown => self.on_response(pending, *result, window, cx),
                     _ => {}
                 }

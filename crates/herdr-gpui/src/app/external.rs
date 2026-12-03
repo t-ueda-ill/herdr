@@ -150,6 +150,10 @@ impl HerdrApp {
             self.model.status = "no cache folder on this desktop to keep a copy in".into();
             return;
         };
+        if let Err(error) = copies::prepare(&root) {
+            self.model.status = format!("cannot prepare {}: {error}", root.display());
+            return;
+        }
         let label = self.links[link].label.clone();
         // Why the host's name, not the space: two panes of one space can
         // reach different hosts holding the same path.

@@ -13,6 +13,9 @@ pub struct Table {
     pub columns: usize,
     /// Where each field sits in the text, as `rows` does.
     pub spans: Vec<Vec<Span>>,
+    /// Whether the text ended inside a quoted field, so the last row is
+    /// unfinished.
+    pub unclosed: bool,
 }
 
 /// A field's bytes in the text, quotes included.
@@ -153,6 +156,7 @@ pub fn parse(text: &str, delimiter: char) -> Table {
         rows,
         columns,
         spans,
+        unclosed: quoted,
     }
 }
 

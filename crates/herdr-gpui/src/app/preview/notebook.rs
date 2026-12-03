@@ -30,6 +30,14 @@ enum ShownOutput {
     Note(String),
 }
 
+/// `source` as a fenced code block whose fence is longer than any run of
+/// backticks in it, so a line of backticks in the source stays source.
+fn fenced(language: &str, source: &str) -> String {
+    let longest = source.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest.max(2) + 1);
+    format!("{fence}{language}\n{source}\n{fence}")
+}
+
 /// The cells a preview draws, and whether any were left out. Why the
 /// limits before the outputs are read: reading every output is the cost
 /// they bound.
@@ -43,8 +51,8 @@ fn shown(text: &str) -> Result<(Vec<ShownCell>, bool), String> {
             kind: cell.kind,
             markdown: match cell.kind {
                 CellKind::Markdown => cell.source,
-                CellKind::Code => format!("```{}\n{}\n```", notebook.language, cell.source),
-                CellKind::Raw => format!("```\n{}\n```", cell.source),
+                CellKind::Code => fenced(&notebook.language, &cell.source),
+                CellKind::Raw => fenced("", &cell.source),
             },
             prompt: (cell.kind == CellKind::Code).then(|| {
                 format!(
@@ -186,5 +194,19 @@ impl HerdrApp {
                 )))
             })
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cell_fence_outlasts_every_backtick_run_in_the_source() {
+        assert_eq!(fenced("python", "x = 1"), "```python\nx = 1\n```");
+        let source = "s = '''\n```\n````\n'''";
+        let block = fenced("python", source);
+        assert!(block.starts_with("`````python\n"));
+        assert!(block.ends_with("\n`````"));
     }
 }

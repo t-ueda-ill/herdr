@@ -114,8 +114,11 @@ pub fn host_name(snapshot: &ClientShellSnapshot, host: &FileHost) -> String {
         return "host".into();
     };
     let pane = snapshot.panes.iter().find(|pane| pane.pane_id == *pane_id);
+    // Why both: a container on an ssh host names its host too, and the
+    // host's own files are another place.
     match pane.map(|pane| (&pane.ssh_host, &pane.container)) {
-        Some((Some(alias), _)) => format!("ssh {alias}"),
+        Some((Some(alias), Some(container))) => format!("ssh {alias} container {container}"),
+        Some((Some(alias), None)) => format!("ssh {alias}"),
         Some((None, Some(container))) => format!("container {container}"),
         _ => format!("pane {pane_id}"),
     }
@@ -1350,6 +1353,11 @@ mod tests {
         snapshot.panes[0].ssh_host = None;
         snapshot.panes[0].container = Some("docker://api".into());
         assert_eq!(host_name(&snapshot, &pane), "container docker://api");
+        snapshot.panes[0].ssh_host = Some("buildbox".into());
+        assert_eq!(
+            host_name(&snapshot, &pane),
+            "ssh buildbox container docker://api"
+        );
         assert_eq!(
             host_name(&snapshot, &FileHost::Pane("gone".into())),
             "pane gone"

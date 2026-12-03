@@ -44,6 +44,14 @@ impl TableView {
         self.truncated = truncated;
         self.delimiter = delimiter;
         self.table = tabular::parse(shown, delimiter);
+        // Why dropped: the cut can fall inside a quoted record, whose rest
+        // would show as empty cells, and editing one would write delimiters
+        // into that field.
+        if truncated && self.table.unclosed {
+            self.table.rows.pop();
+            self.table.spans.pop();
+            self.table.columns = self.table.rows.iter().map(Vec::len).max().unwrap_or(0);
+        }
         self.order = (0..self.body_rows()).collect();
         if let Some((column, sort)) = self.sort {
             self.apply_sort(column, sort);
@@ -403,6 +411,19 @@ mod tests {
         view.apply_sort(0, ColumnSort::Default);
         assert_eq!(view.body_cell(0, 0), "b");
         assert_eq!(view.body_cell(5, 0), "");
+    }
+
+    #[test]
+    fn a_record_the_cut_ends_inside_is_left_out() {
+        let filler = "x\n".repeat(crate::model::PREVIEW_MAX_LINES);
+        let view = TableView::new(&format!("a,b\n1,2\n3,\"open\n{filler}end\"\n"), ',');
+        assert!(view.truncated);
+        assert_eq!(view.body_rows(), 1);
+        assert_eq!(view.body_cell(0, 0), "1");
+        assert!(view.edit(2, 1, "z").is_none());
+        let whole = TableView::new(&format!("a\n{filler}"), ',');
+        assert!(whole.truncated);
+        assert_eq!(whole.body_rows(), crate::model::PREVIEW_MAX_LINES - 1);
     }
 
     #[test]

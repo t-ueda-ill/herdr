@@ -151,7 +151,7 @@ pub fn choose(rules: &[Rule], path: &str, relative: Option<&str>) -> Opener {
 /// rules name, once.
 pub fn choices(rules: &[Rule], path: &str, browser: bool) -> Vec<(String, Opener)> {
     let mut choices = vec![("Editor".to_owned(), Opener::Editor)];
-    if preview_kind(path).is_some() {
+    if preview_kind(path).is_some_and(PreviewKind::draws_in_tab) {
         choices.push(("Preview".to_owned(), Opener::Preview));
     }
     if browser {
@@ -397,6 +397,11 @@ mod tests {
                 "less in the terminal"
             ]
         );
+        let html: Vec<String> = choices(&[], "/r/a.html", true)
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect();
+        assert_eq!(html, ["Editor", "Browser preview", "The system's app"]);
         let plain = choices(&[], "/r/a.rs", true);
         assert_eq!(plain[1], ("Browser preview".to_owned(), Opener::Browser));
         assert_eq!(plain.len(), 3);

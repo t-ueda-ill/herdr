@@ -102,13 +102,20 @@ fn push(line: &mut Line, style: Style, c: char) {
     }
 }
 
+/// Applies one SGR sequence. `;` separates attributes; `:` joins an
+/// attribute's own parameters (`4:3`, `38:2::r:g:b`), which belong to it
+/// alone.
 fn apply_sgr(style: &mut Style, params: &str) {
-    let codes: Vec<u32> = params
-        .split([';', ':'])
-        .map(|code| code.parse().unwrap_or(0))
-        .collect();
-    let mut codes = codes.into_iter();
-    while let Some(code) = codes.next() {
+    let number = |code: &str| code.parse::<u32>().unwrap_or(0);
+    let mut groups = params.split(';');
+    while let Some(group) = groups.next() {
+        if group.contains(':') {
+            let parts: Vec<u32> = group.split(':').map(number).collect();
+            apply_colon_group(style, &parts);
+            continue;
+        }
+        let code = number(group);
+        let mut codes = std::iter::from_fn(|| groups.next().map(number));
         match code {
             0 => *style = Style::default(),
             1 => style.bold = true,
@@ -131,24 +138,48 @@ fn apply_sgr(style: &mut Style, params: &str) {
             100..=107 => style.background = Color::Indexed((code - 100 + 8) as u8),
             38 | 48 => {
                 let color = match codes.next() {
-                    Some(5) => codes.next().map(|n| Color::Indexed(n.min(255) as u8)),
+                    Some(5) => codes.next().map(indexed),
                     Some(2) => {
-                        let mut channel = || codes.next().unwrap_or(0).min(255);
-                        let (r, g, b) = (channel(), channel(), channel());
-                        Some(Color::Rgb((r << 16) | (g << 8) | b))
+                        let mut channel = || codes.next().unwrap_or(0);
+                        Some(rgb(channel(), channel(), channel()))
                     }
                     _ => None,
                 };
-                if let Some(color) = color {
-                    if code == 38 {
-                        style.foreground = color;
-                    } else {
-                        style.background = color;
-                    }
-                }
+                set_color(style, code, color);
             }
             _ => {}
         }
+    }
+}
+
+/// One `:`-joined attribute: an underline style, or a colour whose
+/// true-colour form may carry a colour-space slot before its channels.
+fn apply_colon_group(style: &mut Style, parts: &[u32]) {
+    match parts {
+        [4, 0, ..] => style.underline = false,
+        [4, ..] => style.underline = true,
+        [code @ (38 | 48), 5, index, ..] => set_color(style, *code, Some(indexed(*index))),
+        [code @ (38 | 48), 2, _, r, g, b, ..] | [code @ (38 | 48), 2, r, g, b] => {
+            set_color(style, *code, Some(rgb(*r, *g, *b)));
+        }
+        [code, ..] => apply_sgr(style, &code.to_string()),
+        [] => {}
+    }
+}
+
+fn indexed(index: u32) -> Color {
+    Color::Indexed(index.min(255) as u8)
+}
+
+fn rgb(r: u32, g: u32, b: u32) -> Color {
+    Color::Rgb((r.min(255) << 16) | (g.min(255) << 8) | b.min(255))
+}
+
+fn set_color(style: &mut Style, code: u32, color: Option<Color>) {
+    match (code, color) {
+        (38, Some(color)) => style.foreground = color,
+        (48, Some(color)) => style.background = color,
+        _ => {}
     }
 }
 
@@ -193,5 +224,18 @@ mod tests {
     fn drops_other_sequences_and_controls() {
         let lines = parse("\u{1b}]0;title\u{7}a\u{1b}[2Kb\u{1b}]8;;http://x\u{1b}\\c\u{7}d\u{8}e");
         assert_eq!(texts(&lines), [vec!["abce"]]);
+    }
+
+    #[test]
+    fn colon_groups_stay_with_their_attribute() {
+        let lines = parse("\u{1b}[1;4:3ma\u{1b}[4:0mb");
+        assert!(lines[0][0].style.bold && lines[0][0].style.underline);
+        assert!(!lines[0][0].style.italic);
+        assert!(!lines[0][1].style.underline && lines[0][1].style.bold);
+        let lines = parse("\u{1b}[1;38:2::255:0:0ma\u{1b}[48:2:10:20:30mb\u{1b}[38:5:208mc");
+        assert_eq!(lines[0][0].style.foreground, Color::Rgb(0xff0000));
+        assert!(lines[0][0].style.bold);
+        assert_eq!(lines[0][1].style.background, Color::Rgb(0x0a141e));
+        assert_eq!(lines[0][2].style.foreground, Color::Indexed(208));
     }
 }
