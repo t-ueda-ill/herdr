@@ -116,8 +116,10 @@ impl HerdrApp {
             .get(path)
             .is_none_or(|preview| !preview.is_of(text));
         if stale {
-            self.preview_texts
-                .insert(path.to_owned(), PreviewText::new(text));
+            self.preview_texts.insert(
+                path.to_owned(),
+                PreviewText::new(text, crate::model::text_limits(path)),
+            );
         }
         &self.preview_texts[path]
     }
@@ -132,11 +134,10 @@ fn preview_source<'a>(model: &'a crate::model::Model, path: &str) -> &'a str {
         .map_or("", |document| document.text.as_str())
 }
 
-/// The note under a preview that stopped at the line or byte limit.
-fn truncated_note() -> Div {
+/// The note under a preview that stopped at `limits`.
+fn truncated_note(limits: crate::model::TextLimits) -> Div {
     div().pt_2().text_color(rgb(color::muted())).child(format!(
-        "… the rest is not shown (previews stop at {} lines or {} MiB)",
-        crate::model::PREVIEW_MAX_LINES,
-        crate::model::PREVIEW_MAX_BYTES / (1024 * 1024)
+        "… the rest is not shown (previews stop at {})",
+        limits.describe()
     ))
 }

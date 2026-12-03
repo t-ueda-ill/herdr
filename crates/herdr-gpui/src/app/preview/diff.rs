@@ -32,7 +32,9 @@ pub(super) fn render(path: &str, text: &PreviewText, font: Font) -> AnyElement {
             .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
             .flex_1(),
         )
-        .when(text.truncated, |this| this.child(truncated_note()))
+        .when(text.truncated, |this| {
+            this.child(truncated_note(text.limits))
+        })
         .into_any_element()
 }
 
@@ -56,6 +58,6 @@ fn row(line: &str) -> Div {
         .child(if line.is_empty() {
             " ".to_owned()
         } else {
-            line.to_owned()
+            crate::model::clip_row(line, crate::model::ROW_MAX_CHARS).into_owned()
         })
 }

@@ -260,6 +260,50 @@ pub enum RowKind {
     String(String),
 }
 
+/// `text` within the characters a row draws. Why before formatting: the
+/// row that sets the list's width is built on every frame, even off screen.
+pub fn clip(text: &str) -> std::borrow::Cow<'_, str> {
+    crate::model::clip_row(text, crate::model::ROW_MAX_CHARS)
+}
+
+/// A row's fold marker and value as drawn, long ones clipped.
+pub fn text(kind: &RowKind) -> (&'static str, String) {
+    match kind {
+        RowKind::Container { array, len, open } => {
+            let (left, right) = if *array { ("[", "]") } else { ("{", "}") };
+            if *open {
+                ("▾ ", left.to_owned())
+            } else if *len == 0 {
+                ("  ", format!("{left}{right}"))
+            } else {
+                ("▸ ", format!("{left} {len} {right}"))
+            }
+        }
+        RowKind::Close { array } => ("  ", if *array { "]" } else { "}" }.to_owned()),
+        RowKind::Null => ("  ", "null".to_owned()),
+        RowKind::Bool(value) => ("  ", value.to_string()),
+        RowKind::Number(value) => ("  ", clip(value).into_owned()),
+        RowKind::String(value) => ("  ", format!("{:?}", clip(value))),
+    }
+}
+
+/// The index of the row taking the most columns, its indent counted as two
+/// a level, which sets a row's width in a list that builds only the rows in
+/// view; 0 for no rows.
+pub fn widest(rows: &[Row]) -> usize {
+    let columns = |row: &Row| {
+        let (marker, value) = text(&row.kind);
+        let label = row.label.as_deref().map_or(0, |label| {
+            unicode_width::UnicodeWidthStr::width(clip(label).as_ref()) + 2
+        });
+        2 * row.depth + marker.len() + label + unicode_width::UnicodeWidthStr::width(value.as_str())
+    };
+    rows.iter()
+        .enumerate()
+        .max_by_key(|(index, row)| (columns(row), std::cmp::Reverse(*index)))
+        .map_or(0, |(index, _)| index)
+}
+
 /// Whether a node shows open: the first two levels are, unless toggled.
 pub fn is_open(id: &str, depth: usize, toggled: &HashSet<String>) -> bool {
     (depth < 2) != toggled.contains(id)
@@ -373,6 +417,54 @@ impl Rows<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_row_reads_as_its_marker_and_value() {
+        let (rows, _) = rows(
+            &Document::Value(parse(r#"{"a": [1], "b": {}, "c": "x"}"#).unwrap()),
+            &HashSet::from(["/a".to_owned()]),
+            100,
+        );
+        let texts: Vec<_> = rows.iter().map(|row| text(&row.kind)).collect();
+        assert_eq!(
+            texts,
+            [
+                ("▾ ", "{".to_owned()),
+                ("▸ ", "[ 1 ]".to_owned()),
+                ("  ", "{}".to_owned()),
+                ("  ", "\"x\"".to_owned()),
+                ("  ", "}".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_value_or_label_is_clipped_before_it_is_drawn_or_measured() {
+        let long = "x".repeat(crate::model::ROW_MAX_CHARS * 2);
+        let (_, value) = text(&RowKind::String(long.clone()));
+        assert_eq!(value.chars().count(), crate::model::ROW_MAX_CHARS + 3);
+        assert!(value.ends_with("…\""));
+        let (_, value) = text(&RowKind::Number(long.clone()));
+        assert_eq!(value.chars().count(), crate::model::ROW_MAX_CHARS + 1);
+        let document = Document::Value(
+            parse(&format!(
+                r#"{{"{long}": 1, "b": "{}"}}"#,
+                "日".repeat(9_000)
+            ))
+            .unwrap(),
+        );
+        let (rows, _) = rows(&document, &HashSet::new(), 100);
+        assert_eq!(rows[widest(&rows)].label.as_deref(), Some("b"));
+    }
+
+    #[test]
+    fn the_widest_row_counts_its_indent_label_and_value() {
+        let document =
+            Document::Value(parse(r#"{"long_name": 1, "b": {"c": "日本語日本語"}}"#).unwrap());
+        let (rows, _) = rows(&document, &HashSet::new(), 100);
+        assert_eq!(rows[widest(&rows)].label.as_deref(), Some("c"));
+        assert_eq!(widest(&[]), 0);
+    }
 
     #[test]
     fn keeps_numbers_as_written_and_decodes_strings() {
