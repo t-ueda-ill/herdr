@@ -32,6 +32,60 @@ pub struct Span {
 
 pub type Line = Vec<Span>;
 
+/// Columns a span's text takes as drawn, a tab as four.
+pub fn columns(text: &str) -> usize {
+    text.chars()
+        .map(|c| match c {
+            '\t' => 4,
+            c => unicode_width::UnicodeWidthChar::width(c).unwrap_or(0),
+        })
+        .sum()
+}
+
+/// The index of the line taking the most columns, which sets a row's width
+/// in a list that builds only the rows in view; 0 for no lines.
+pub fn widest(lines: &[Line]) -> usize {
+    lines
+        .iter()
+        .enumerate()
+        .max_by_key(|(index, line)| {
+            let width: usize = line.iter().map(|span| columns(&span.text)).sum();
+            (width, std::cmp::Reverse(*index))
+        })
+        .map_or(0, |(index, _)| index)
+}
+
+/// `lines` with each kept to its first `max` characters, a longer one
+/// ending in an unstyled `…`.
+pub fn clip(mut lines: Vec<Line>, max: usize) -> Vec<Line> {
+    for line in &mut lines {
+        let mut left = max;
+        let Some(cut) = line.iter().position(|span| {
+            let count = span.text.chars().count();
+            let over = count > left;
+            if !over {
+                left -= count;
+            }
+            over
+        }) else {
+            continue;
+        };
+        line.truncate(cut + 1);
+        let span = &mut line[cut];
+        if let Some((at, _)) = span.text.char_indices().nth(left) {
+            span.text.truncate(at);
+        }
+        if span.text.is_empty() {
+            line.pop();
+        }
+        line.push(Span {
+            text: "…".into(),
+            style: Style::default(),
+        });
+    }
+    lines
+}
+
 /// Reads `text` into lines of styled spans. The style carries across lines,
 /// as it does in a terminal.
 pub fn parse(text: &str) -> Vec<Line> {
@@ -192,6 +246,22 @@ mod tests {
             .iter()
             .map(|line| line.iter().map(|span| span.text.as_str()).collect())
             .collect()
+    }
+
+    #[test]
+    fn a_clipped_line_keeps_its_first_characters_across_spans_then_an_ellipsis() {
+        let lines = clip(parse("ab\u{1b}[31mcdef\nxy\n"), 3);
+        assert_eq!(texts(&lines), [vec!["ab", "c", "…"], vec!["xy"]]);
+        assert_eq!(lines[0][1].style.foreground, Color::Indexed(1));
+        assert_eq!(lines[0][2].style, Style::default());
+    }
+
+    #[test]
+    fn the_widest_line_counts_columns_of_every_span_not_bytes_or_spans() {
+        let lines = parse("abcdef\n\u{1b}[31m日本\u{1b}[0m語x\n\tz\n");
+        assert_eq!(widest(&lines), 1);
+        assert_eq!(widest(&parse("a\n\tb\n")), 1);
+        assert_eq!(widest(&[]), 0);
     }
 
     #[test]

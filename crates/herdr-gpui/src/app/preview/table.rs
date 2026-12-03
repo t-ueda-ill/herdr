@@ -39,7 +39,7 @@ impl TableView {
 
     /// Re-reads the rows from `source`, keeping the sort.
     pub fn set_source(&mut self, source: &str, delimiter: char) {
-        let (shown, truncated) = crate::model::preview_text(source);
+        let (shown, truncated) = crate::model::preview_text(source, crate::model::LISTED);
         self.source = source.to_owned();
         self.truncated = truncated;
         self.delimiter = delimiter;
@@ -99,6 +99,11 @@ impl TableView {
         self.table.edit(row, column, value, self.delimiter)
     }
 
+    /// Column `column`'s name as drawn, clipped like a cell.
+    fn header(&self, column: usize) -> std::borrow::Cow<'_, str> {
+        crate::model::clip_row(self.table.cell(0, column), crate::model::ROW_MAX_CHARS)
+    }
+
     fn body_cell(&self, row: usize, column: usize) -> &str {
         self.order
             .get(row)
@@ -116,7 +121,7 @@ impl TableDelegate for TableView {
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
-        let name = self.table.cell(0, col_ix).to_owned();
+        let name = self.header(col_ix).into_owned();
         Column::new(format!("c{col_ix}"), name)
             .width(px(140.))
             .min_width(px(40.))
@@ -145,10 +150,11 @@ impl TableDelegate for TableView {
         // the row taller than its neighbours.
         let text = self.body_cell(row_ix, col_ix);
         let first = text.lines().next().unwrap_or_default();
-        let shown = if first.len() < text.len() {
+        let clipped = crate::model::clip_row(first, crate::model::ROW_MAX_CHARS);
+        let shown = if first.len() < text.len() && clipped.len() == first.len() {
             format!("{first} …")
         } else {
-            first.to_owned()
+            clipped.into_owned()
         };
         div().whitespace_nowrap().overflow_hidden().child(shown)
     }
@@ -344,7 +350,7 @@ impl HerdrApp {
                     .child(div().text_color(rgb(color::muted())).child(format!(
                         "row {}, {}",
                         edit.row,
-                        view.table.cell(0, edit.column)
+                        view.header(edit.column)
                     )))
                     .child(div().flex_1().child(Input::new(&edit.input)))
                     .child(
@@ -382,7 +388,7 @@ impl HerdrApp {
                     .child(gpui_component::table::DataTable::new(&table.state).stripe(true)),
             )
             .when(view.truncated, |this| {
-                this.child(div().px_3().child(truncated_note()))
+                this.child(div().px_3().child(truncated_note(crate::model::LISTED)))
             })
             .into_any_element()
     }
@@ -415,7 +421,7 @@ mod tests {
 
     #[test]
     fn a_record_the_cut_ends_inside_is_left_out() {
-        let filler = "x\n".repeat(crate::model::PREVIEW_MAX_LINES);
+        let filler = "x\n".repeat(crate::model::LISTED.lines);
         let view = TableView::new(&format!("a,b\n1,2\n3,\"open\n{filler}end\"\n"), ',');
         assert!(view.truncated);
         assert_eq!(view.body_rows(), 1);
@@ -423,7 +429,18 @@ mod tests {
         assert!(view.edit(2, 1, "z").is_none());
         let whole = TableView::new(&format!("a\n{filler}"), ',');
         assert!(whole.truncated);
-        assert_eq!(whole.body_rows(), crate::model::PREVIEW_MAX_LINES - 1);
+        assert_eq!(whole.body_rows(), crate::model::LISTED.lines - 1);
+    }
+
+    #[test]
+    fn a_long_header_is_clipped_like_a_cell() {
+        let long = "h".repeat(crate::model::ROW_MAX_CHARS + 5);
+        let view = TableView::new(&format!("{long},b\n1,2\n"), ',');
+        assert_eq!(
+            view.header(0).chars().count(),
+            crate::model::ROW_MAX_CHARS + 1
+        );
+        assert_eq!(view.header(1), "b");
     }
 
     #[test]

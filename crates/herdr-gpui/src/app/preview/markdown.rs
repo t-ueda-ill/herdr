@@ -12,6 +12,8 @@ pub(super) fn render(path: &str, text: &PreviewText) -> AnyElement {
             SharedString::from(format!("preview-{path}")),
             text.shown.clone(),
         ))
-        .when(text.truncated, |this| this.child(truncated_note()))
+        .when(text.truncated, |this| {
+            this.child(truncated_note(text.limits))
+        })
         .into_any_element()
 }

@@ -676,21 +676,71 @@ pub fn is_image(path: &str) -> bool {
     preview_kind(path) == Some(PreviewKind::Image)
 }
 
-/// Most lines a text preview draws; the rest is left out and said so.
-pub const PREVIEW_MAX_LINES: usize = 50_000;
-/// Most bytes a text preview draws: the size the changes view's diffs are
-/// cut at.
-pub const PREVIEW_MAX_BYTES: usize = 1024 * 1024;
+/// How much text a preview reads; the rest is left out and said so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextLimits {
+    pub lines: usize,
+    pub bytes: usize,
+}
+
+impl TextLimits {
+    /// The limits in words, for the note under a cut preview.
+    pub fn describe(self) -> String {
+        if self.bytes == usize::MAX {
+            format!("{} lines", self.lines)
+        } else {
+            format!("{} lines or {} MiB", self.lines, self.bytes / (1024 * 1024))
+        }
+    }
+}
+
+/// For a preview laid out whole on every frame: Markdown, and a file of
+/// no known kind, which shows as Markdown.
+pub const LAID_OUT: TextLimits = TextLimits {
+    lines: 50_000,
+    bytes: 1024 * 1024,
+};
 // Why below 8 MiB: the server refuses to read text past that, so a limit
 // there would never cut anything.
-const _: () = assert!(PREVIEW_MAX_BYTES < 8 * 1024 * 1024);
+const _: () = assert!(LAID_OUT.bytes < 8 * 1024 * 1024);
 
-/// The part of `text` a preview draws, cut at a line end within the line and
-/// byte limits, and whether anything was left out.
-pub fn preview_text(text: &str) -> (&str, bool) {
+/// For a preview that builds only the rows in view. Why no byte limit: the
+/// server reads at most 8 MiB of text, which such a preview draws in full.
+/// Why a line limit: list offsets are f32 pixels, which past 2^24 no longer
+/// hold every whole pixel. A million rows of 23 px end near 2.3e7 and still
+/// lay out evenly; far more would not.
+pub const LISTED: TextLimits = TextLimits {
+    lines: 1_000_000,
+    bytes: usize::MAX,
+};
+
+/// The limits of the preview `path` opens in.
+pub fn text_limits(path: &str) -> TextLimits {
+    match preview_kind(path) {
+        Some(PreviewKind::Markdown | PreviewKind::Html) | None => LAID_OUT,
+        Some(_) => LISTED,
+    }
+}
+
+/// Most characters a row of a listed preview draws; the rest shows as `…`.
+/// Why: a row is laid out whole even when only part of it is in view, and
+/// one line of a few MiB (a log without line breaks) took gigabytes.
+pub const ROW_MAX_CHARS: usize = 10_000;
+
+/// `text` within `max` characters, ending in `…` when it was longer.
+pub fn clip_row(text: &str, max: usize) -> std::borrow::Cow<'_, str> {
+    match text.char_indices().nth(max) {
+        Some((at, _)) => format!("{}…", &text[..at]).into(),
+        None => text.into(),
+    }
+}
+
+/// The part of `text` a preview draws, cut at a line end within `limits`,
+/// and whether anything was left out.
+pub fn preview_text(text: &str, limits: TextLimits) -> (&str, bool) {
     let mut end = 0;
     for (count, line) in text.split_inclusive('\n').enumerate() {
-        if count == PREVIEW_MAX_LINES || end + line.len() > PREVIEW_MAX_BYTES {
+        if count == limits.lines || end + line.len() > limits.bytes {
             return (&text[..end], true);
         }
         end += line.len();
@@ -700,8 +750,8 @@ pub fn preview_text(text: &str) -> (&str, bool) {
 
 /// The byte ranges of the lines a preview draws, without their line ends,
 /// and whether anything was left out.
-pub fn preview_lines(text: &str) -> (Vec<std::ops::Range<usize>>, bool) {
-    let (shown, cut) = preview_text(text);
+pub fn preview_lines(text: &str, limits: TextLimits) -> (Vec<std::ops::Range<usize>>, bool) {
+    let (shown, cut) = preview_text(text, limits);
     let mut start = 0;
     let lines = shown
         .split_inclusive('\n')
@@ -728,23 +778,26 @@ pub struct PreviewText {
     /// The line taking the most columns, which sets a row's width.
     pub widest: usize,
     pub truncated: bool,
+    /// The limits it was cut at, for the note saying so.
+    pub limits: TextLimits,
 }
 
 impl PreviewText {
-    pub fn new(text: &str) -> Self {
-        let (lines, truncated) = preview_lines(text);
+    pub fn new(text: &str, limits: TextLimits) -> Self {
+        let (lines, truncated) = preview_lines(text, limits);
         let widest = lines
             .iter()
             .enumerate()
             .max_by_key(|(_, line)| unicode_width::UnicodeWidthStr::width(&text[(*line).clone()]))
             .map_or(0, |(index, _)| index);
-        let (shown, _) = preview_text(text);
+        let (shown, _) = preview_text(text, limits);
         Self {
             source: text.to_owned(),
             shown: shown.to_owned().into(),
             lines: lines.into(),
             widest,
             truncated,
+            limits,
         }
     }
 
@@ -3566,31 +3619,77 @@ mod tests {
         assert!(!PreviewKind::Html.draws_in_tab());
     }
 
+    const SMALL: TextLimits = TextLimits {
+        lines: 3,
+        bytes: 10,
+    };
+
     #[test]
     fn preview_text_stops_at_a_line_end_within_the_limits() {
-        assert_eq!(preview_text("a\nb"), ("a\nb", false));
-        let many = "x\n".repeat(PREVIEW_MAX_LINES + 3);
-        let (shown, cut) = preview_text(&many);
+        assert_eq!(preview_text("a\nb", SMALL), ("a\nb", false));
+        let (shown, cut) = preview_text("x\nx\nx\nx\nx\n", SMALL);
         assert!(cut);
-        assert_eq!(shown.lines().count(), PREVIEW_MAX_LINES);
-        assert!(shown.ends_with('\n'));
-        let long = format!("{}\nrest", "y".repeat(PREVIEW_MAX_BYTES));
-        assert_eq!(preview_text(&long), ("", true));
+        assert_eq!(shown, "x\nx\nx\n");
+        assert_eq!(preview_text("yyyyyyyyyyy\nrest", SMALL), ("", true));
+    }
+
+    #[test]
+    fn only_markdown_keeps_the_limits_of_a_preview_laid_out_whole() {
+        assert_eq!(text_limits("/r/a.md"), LAID_OUT);
+        assert_eq!(text_limits("/r/notes"), LAID_OUT);
+        for path in [
+            "/r/a.diff",
+            "/r/a.log",
+            "/r/a.json",
+            "/r/a.csv",
+            "/r/a.ipynb",
+        ] {
+            assert_eq!(text_limits(path), LISTED, "{path}");
+        }
+        assert_eq!(LISTED.lines, 1_000_000);
+        assert!(LISTED.bytes > crate_server_read_limit());
+        assert_eq!(
+            LAID_OUT,
+            TextLimits {
+                lines: 50_000,
+                bytes: 1024 * 1024
+            }
+        );
+    }
+
+    /// The most text the server reads, which a byte limit at or past it
+    /// never cuts.
+    fn crate_server_read_limit() -> usize {
+        8 * 1024 * 1024
+    }
+
+    #[test]
+    fn a_row_past_its_character_limit_ends_in_an_ellipsis() {
+        assert_eq!(clip_row("abc", 3), "abc");
+        assert_eq!(clip_row("abcd", 3), "abc…");
+        assert_eq!(clip_row("日本語です", 2), "日本…");
+        assert_eq!(ROW_MAX_CHARS, 10_000);
+    }
+
+    #[test]
+    fn the_limits_read_as_words_without_a_byte_limit_that_never_cuts() {
+        assert_eq!(LAID_OUT.describe(), "50000 lines or 1 MiB");
+        assert_eq!(LISTED.describe(), "1000000 lines");
     }
 
     #[test]
     fn a_preview_text_is_kept_until_its_source_changes() {
-        let many = "x\n".repeat(PREVIEW_MAX_LINES + 1);
-        let preview = PreviewText::new(&many);
+        let many = "x\n".repeat(4);
+        let preview = PreviewText::new(&many, SMALL);
         assert!(preview.truncated);
-        assert_eq!(preview.lines.len(), PREVIEW_MAX_LINES);
-        assert_eq!(preview.shown.len(), PREVIEW_MAX_LINES * 2);
+        assert_eq!(preview.lines.len(), 3);
+        assert_eq!(preview.shown.len(), 6);
         assert!(preview.is_of(&many));
         assert!(!preview.is_of("x\n"));
-        let small = PreviewText::new("a\nlongest\nb");
+        let small = PreviewText::new("a\nlongest\nb", LAID_OUT);
         assert!(!small.truncated);
         assert_eq!(small.widest, 1);
-        let wide = PreviewText::new("abcdefgh\n日本語の行");
+        let wide = PreviewText::new("abcdefgh\n日本語の行", LAID_OUT);
         assert_eq!(wide.widest, 1, "full-width characters take two columns");
         assert_eq!(small.shown.as_ref(), "a\nlongest\nb");
         assert_eq!(&small.shown[small.lines[2].clone()], "b");
@@ -3599,7 +3698,7 @@ mod tests {
     #[test]
     fn preview_lines_are_the_ranges_of_the_shown_lines_without_their_ends() {
         let text = "a\r\n\nbc";
-        let (lines, cut) = preview_lines(text);
+        let (lines, cut) = preview_lines(text, SMALL);
         assert!(!cut);
         assert_eq!(
             lines
@@ -3608,10 +3707,9 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["a", "", "bc"]
         );
-        assert_eq!(preview_lines(""), (Vec::new(), false));
-        let many = "x\n".repeat(PREVIEW_MAX_LINES + 1);
-        let (lines, cut) = preview_lines(&many);
+        assert_eq!(preview_lines("", SMALL), (Vec::new(), false));
+        let (lines, cut) = preview_lines("x\nx\nx\nx\n", SMALL);
         assert!(cut);
-        assert_eq!(lines.len(), PREVIEW_MAX_LINES);
+        assert_eq!(lines.len(), 3);
     }
 }

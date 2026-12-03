@@ -3,12 +3,16 @@
 use super::*;
 use crate::ansi::{self, Color, Line};
 use crate::cells::{indexed, Palette, Rgb};
+use gpui::{uniform_list, ListHorizontalSizingBehavior};
+use std::sync::Arc;
 
 pub(in crate::app) struct AnsiView {
     /// The text the lines were read from, so a change re-reads them.
     source: String,
     truncated: bool,
-    lines: Vec<Line>,
+    lines: Arc<[Line]>,
+    /// The line taking the most columns, which sets a row's width.
+    widest: usize,
 }
 
 impl HerdrApp {
@@ -24,72 +28,85 @@ impl HerdrApp {
             return;
         }
         let source = source.to_owned();
-        let (shown, truncated) = crate::model::preview_text(&source);
-        let lines = ansi::parse(shown);
+        let (shown, truncated) = crate::model::preview_text(&source, crate::model::LISTED);
+        let lines: Arc<[Line]> = ansi::clip(ansi::parse(shown), crate::model::ROW_MAX_CHARS).into();
+        let widest = ansi::widest(&lines);
         self.ansi_views.insert(
             path.to_owned(),
             AnsiView {
                 source,
                 truncated,
                 lines,
+                widest,
             },
         );
     }
 
+    /// Only the rows in view are built, so a long log costs what a
+    /// screenful does; rows as wide as the widest line scroll sideways.
     pub(super) fn render_ansi_preview(&self, path: &str, cx: &mut Context<Self>) -> AnyElement {
         let Some(view) = self.ansi_views.get(path) else {
             return div().into_any_element();
         };
         let terminal = self.terminal.read(cx);
-        let palette = terminal.palette();
+        let palette = *terminal.palette();
+        let lines = view.lines.clone();
         div()
-            .id(SharedString::from(format!("ansi-preview-{path}")))
             .flex_1()
             .flex()
             .flex_col()
             .px_3()
             .py_2()
-            .overflow_scroll()
             .bg(rgb(palette.background))
             .font(terminal.font())
             .text_sm()
-            .children(draw_lines(&view.lines, palette))
-            .when(view.truncated, |this| this.child(truncated_note()))
+            .child(
+                uniform_list(
+                    SharedString::from(format!("ansi-preview-{path}")),
+                    lines.len(),
+                    move |range, _, _| {
+                        lines[range]
+                            .iter()
+                            .map(|line| draw_line(line, &palette))
+                            .collect()
+                    },
+                )
+                .with_width_from_item(Some(view.widest))
+                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+                .flex_1(),
+            )
+            .when(view.truncated, |this| {
+                this.child(truncated_note(crate::model::LISTED))
+            })
             .into_any_element()
     }
 }
 
-/// One row per line, each span in its colours and weight.
-pub(super) fn draw_lines<'a>(
-    lines: &'a [Line],
-    palette: &'a Palette,
-) -> impl Iterator<Item = gpui::Div> + 'a {
-    lines.iter().map(move |line| {
-        div()
-            .flex()
-            .flex_row()
-            .whitespace_nowrap()
-            .min_h(px(16.))
-            .children(line.iter().map(|span| {
-                let style = span.style;
-                let mut foreground =
-                    resolve(style.foreground, palette).unwrap_or(palette.foreground);
-                let mut background = resolve(style.background, palette);
-                if style.inverse {
-                    let swapped = background.unwrap_or(palette.background);
-                    background = Some(foreground);
-                    foreground = swapped;
-                }
-                div()
-                    .text_color(rgb(foreground))
-                    .when_some(background, |this, background| this.bg(rgb(background)))
-                    .when(style.bold, |this| this.font_weight(gpui::FontWeight::BOLD))
-                    .when(style.italic, |this| this.italic())
-                    .when(style.underline, |this| this.underline())
-                    .when(style.dim, |this| this.opacity(0.6))
-                    .child(span.text.replace('\t', "    "))
-            }))
-    })
+/// A line as one row of its spans, each in its colours and weight.
+pub(super) fn draw_line(line: &Line, palette: &Palette) -> gpui::Div {
+    div()
+        .flex()
+        .flex_row()
+        .whitespace_nowrap()
+        .min_h(px(16.))
+        .children(line.iter().map(|span| {
+            let style = span.style;
+            let mut foreground = resolve(style.foreground, palette).unwrap_or(palette.foreground);
+            let mut background = resolve(style.background, palette);
+            if style.inverse {
+                let swapped = background.unwrap_or(palette.background);
+                background = Some(foreground);
+                foreground = swapped;
+            }
+            div()
+                .text_color(rgb(foreground))
+                .when_some(background, |this, background| this.bg(rgb(background)))
+                .when(style.bold, |this| this.font_weight(gpui::FontWeight::BOLD))
+                .when(style.italic, |this| this.italic())
+                .when(style.underline, |this| this.underline())
+                .when(style.dim, |this| this.opacity(0.6))
+                .child(span.text.replace('\t', "    "))
+        }))
 }
 
 fn resolve(color: Color, palette: &Palette) -> Option<Rgb> {
