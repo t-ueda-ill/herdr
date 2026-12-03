@@ -56,6 +56,13 @@ fn read_within(bytes: &[u8], limit: u64) -> Result<Cast, String> {
     }
 }
 
+/// A recorded width or height kept to what the player draws. Why bounded:
+/// the emulator allocates the whole grid, and a few bytes of a recording
+/// could otherwise ask for billions of cells.
+fn screen_size(value: u64) -> u16 {
+    value.clamp(1, 1000) as u16
+}
+
 /// Reads an asciicast v2 text: a header line, then one event per line.
 pub fn parse(text: &str) -> Result<Cast, String> {
     let mut lines = text.lines().filter(|line| !line.trim().is_empty());
@@ -70,7 +77,7 @@ pub fn parse(text: &str) -> Result<Cast, String> {
         header
             .get(key)
             .and_then(serde_json::Value::as_u64)
-            .map(|value| value.clamp(1, 1000) as u16)
+            .map(screen_size)
             .ok_or_else(|| format!("the header has no {key}"))
     };
     let (width, height) = (size("width")?, size("height")?);
@@ -91,7 +98,13 @@ pub fn parse(text: &str) -> Result<Cast, String> {
             "r" => {
                 if let Some((w, h)) = data.split_once('x') {
                     if let (Ok(width), Ok(height)) = (w.trim().parse(), h.trim().parse()) {
-                        events.push((time, Event::Resize { width, height }));
+                        events.push((
+                            time,
+                            Event::Resize {
+                                width: screen_size(width),
+                                height: screen_size(height),
+                            },
+                        ));
                     }
                 }
             }
@@ -180,6 +193,22 @@ mod tests {
         let error = read_within(&bytes, SAMPLE.len() as u64 - 1).expect_err("over the limit");
         assert!(error.contains("larger than"), "{error}");
         assert_eq!(read_within(&bytes, SAMPLE.len() as u64), parse(SAMPLE));
+    }
+
+    #[test]
+    fn resizes_keep_to_the_sizes_a_header_may_give() {
+        let text = "{\"version\": 2, \"width\": 80, \"height\": 24}\n[0.5, \"r\", \"65535x0\"]\n";
+        let cast = parse(text).expect("valid");
+        assert_eq!(
+            cast.events,
+            [(
+                0.5,
+                Event::Resize {
+                    width: 1000,
+                    height: 1
+                }
+            )]
+        );
     }
 
     #[test]

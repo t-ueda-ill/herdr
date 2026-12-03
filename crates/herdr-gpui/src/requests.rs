@@ -105,6 +105,22 @@ pub fn document_host(
         .unwrap_or_else(|| file_host(snapshot, workspace_id))
 }
 
+/// A name for where `host` keeps its files that stays the same while the
+/// pane does not: the ssh alias or container behind it, else the pane's id.
+/// Why not the pane's id alone: two panes can reach one host, and one
+/// pane id can later lead to another.
+pub fn host_name(snapshot: &ClientShellSnapshot, host: &FileHost) -> String {
+    let FileHost::Pane(pane_id) = host else {
+        return "host".into();
+    };
+    let pane = snapshot.panes.iter().find(|pane| pane.pane_id == *pane_id);
+    match pane.map(|pane| (&pane.ssh_host, &pane.container)) {
+        Some((Some(alias), _)) => format!("ssh {alias}"),
+        Some((None, Some(container))) => format!("container {container}"),
+        _ => format!("pane {pane_id}"),
+    }
+}
+
 /// Whether the snapshot lists `host`'s pane under the id it was recorded by.
 pub fn host_listed(snapshot: &ClientShellSnapshot, host: &FileHost) -> bool {
     match host {
@@ -1323,6 +1339,22 @@ mod tests {
         assert!(
             matches!(pane_recent("p1", 40), Some(Method::PaneRead(p)) if p.pane_id == "p1" && p.lines == Some(40))
         );
+    }
+
+    #[test]
+    fn a_host_is_named_by_the_ssh_alias_or_container_behind_its_pane() {
+        let mut snapshot = crate::model::tests_support::snapshot();
+        let pane = FileHost::Pane("pa".into());
+        snapshot.panes[0].ssh_host = Some("buildbox".into());
+        assert_eq!(host_name(&snapshot, &pane), "ssh buildbox");
+        snapshot.panes[0].ssh_host = None;
+        snapshot.panes[0].container = Some("docker://api".into());
+        assert_eq!(host_name(&snapshot, &pane), "container docker://api");
+        assert_eq!(
+            host_name(&snapshot, &FileHost::Pane("gone".into())),
+            "pane gone"
+        );
+        assert_eq!(host_name(&snapshot, &FileHost::Local), "host");
     }
 
     #[test]

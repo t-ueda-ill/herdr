@@ -309,6 +309,10 @@ impl HerdrApp {
         // path on this machine until its own bytes arrive.
         self.cast_bytes.clear();
         self.casts.clear();
+        // Why dropped: typing in the bar does not mark the document changed,
+        // so the switch is allowed, and saving would write into a document of
+        // the same path on this machine.
+        self.cell_edit = None;
         self.downloads.clear();
         self.details = None;
         self.not_git = None;

@@ -151,10 +151,13 @@ impl HerdrApp {
             return;
         };
         let label = self.links[link].label.clone();
-        let mut place = vec![label.as_str()];
-        if matches!(origin.host, crate::model::FileHost::Pane(_)) {
-            place.push(origin.workspace.as_str());
-        }
+        // Why the host's name, not the space: two panes of one space can
+        // reach different hosts holding the same path.
+        let host = self.links[link].snapshot.as_ref().map_or_else(
+            || "host".to_owned(),
+            |snapshot| requests::host_name(snapshot, &origin.host),
+        );
+        let place = [label.as_str(), host.as_str()];
         let local = copies::local_path(&root, &place, &path);
         self.next_copy += 1;
         let id = self.next_copy;
