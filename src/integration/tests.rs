@@ -1132,7 +1132,7 @@ fn claude_v9_integration_status_is_outdated_until_reinstalled() {
 
     assert_eq!(claude.path, hook_path);
     assert_eq!(claude.installed_version, Some(9));
-    assert_eq!(claude.expected_version, 11);
+    assert_eq!(claude.expected_version, 12);
     assert_eq!(claude.state, IntegrationStatusKind::Outdated);
 
     install_claude().unwrap();
@@ -1141,7 +1141,7 @@ fn claude_v9_integration_status_is_outdated_until_reinstalled() {
         hook_path,
         CLAUDE_INTEGRATION_VERSION,
     );
-    assert_eq!(status.installed_version, Some(11));
+    assert_eq!(status.installed_version, Some(12));
     assert_eq!(status.state, IntegrationStatusKind::Current);
 
     std::env::remove_var("HOME");
@@ -1171,7 +1171,7 @@ fn claude_v2_integration_status_is_outdated() {
 
     assert_eq!(claude.path, hook_path);
     assert_eq!(claude.installed_version, Some(2));
-    assert_eq!(claude.expected_version, 11);
+    assert_eq!(claude.expected_version, 12);
     assert_eq!(claude.state, IntegrationStatusKind::Outdated);
 
     std::env::remove_var("HOME");
@@ -1388,6 +1388,129 @@ fn uninstall_claude_removes_herdr_hooks_and_preserves_others() {
     assert!(settings["hooks"].get("SessionEnd").is_none());
 
     std::env::remove_var("HOME");
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn install_claude_adds_the_status_line_only_when_there_is_none() {
+    let _lock = integration_env_lock();
+    let base = unique_base();
+    let home = base.join("home");
+    let claude_dir = home.join(".claude");
+    fs::create_dir_all(&claude_dir).unwrap();
+    std::env::set_var("HOME", &home);
+
+    let installed = install_claude().unwrap();
+    let settings: Value =
+        serde_json::from_str(&fs::read_to_string(&installed.settings_path).unwrap()).unwrap();
+    assert_eq!(settings["statusLine"]["type"], "command");
+    assert_eq!(
+        settings["statusLine"]["command"],
+        hook_command(&installed.hook_path, Some("statusline"))
+    );
+
+    let own = r#"{"statusLine":{"type":"command","command":"~/my-line.sh"}}"#;
+    fs::write(&installed.settings_path, own).unwrap();
+    install_claude().unwrap();
+    let settings: Value =
+        serde_json::from_str(&fs::read_to_string(&installed.settings_path).unwrap()).unwrap();
+    assert_eq!(settings["statusLine"]["command"], "~/my-line.sh");
+
+    std::env::remove_var("HOME");
+    let _ = fs::remove_dir_all(base);
+}
+
+#[test]
+fn uninstall_claude_removes_only_herdrs_status_line() {
+    let _lock = integration_env_lock();
+    let base = unique_base();
+    let home = base.join("home");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    std::env::set_var("HOME", &home);
+
+    let installed = install_claude().unwrap();
+    uninstall_claude().unwrap();
+    let settings: Value =
+        serde_json::from_str(&fs::read_to_string(&installed.settings_path).unwrap()).unwrap();
+    assert!(settings.get("statusLine").is_none());
+
+    install_claude().unwrap();
+    let own = r#"{"statusLine":{"type":"command","command":"~/my-line.sh"}}"#;
+    fs::write(&installed.settings_path, own).unwrap();
+    uninstall_claude().unwrap();
+    let settings: Value =
+        serde_json::from_str(&fs::read_to_string(&installed.settings_path).unwrap()).unwrap();
+    assert_eq!(settings["statusLine"]["command"], "~/my-line.sh");
+
+    std::env::remove_var("HOME");
+    let _ = fs::remove_dir_all(base);
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_status_line_prints_nothing_and_reports_the_rate_limits() {
+    use std::io::{BufRead, Write};
+    use std::os::unix::net::UnixListener;
+    use std::process::{Command, Stdio};
+
+    if !command_available("python3") {
+        return;
+    }
+    // Why /tmp: a socket path must fit in 104 bytes on macOS, and its
+    // temp directory alone takes half of that.
+    let base = PathBuf::from(format!("/tmp/hsl-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&base);
+    fs::create_dir_all(&base).unwrap();
+    let hook_path = base.join(CLAUDE_HOOK_INSTALL_NAME);
+    fs::write(&hook_path, CLAUDE_HOOK_ASSET).unwrap();
+    let socket_path = base.join("s");
+    let listener = UnixListener::bind(&socket_path).unwrap();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(&stream)
+            .read_line(&mut line)
+            .unwrap();
+        let _ = (&stream).write_all(b"{}\n");
+        line
+    });
+
+    let mut child = Command::new("sh")
+        .arg(&hook_path)
+        .arg("statusline")
+        .env("HERDR_ENV", "1")
+        .env("HERDR_PANE_ID", "w1:p2")
+        .env("HERDR_SOCKET_PATH", &socket_path)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(
+            br#"{"session_id":"s","rate_limits":{"five_hour":{"used_percentage":42.5,"resets_at":1796301952},"seven_day":{"used_percentage":18,"resets_at":"2026-12-12T00:00:00Z"}}}"#,
+        )
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty());
+
+    let request: Value = serde_json::from_str(&server.join().unwrap()).unwrap();
+    assert_eq!(request["method"], "agent.report_usage");
+    assert_eq!(
+        request["params"],
+        json!({
+            "pane_id": "w1:p2",
+            "agent": "claude",
+            "windows": [
+                {"window_minutes": 300, "used_percent": 43, "resets_at": 1796301952},
+                {"window_minutes": 10080, "used_percent": 18, "resets_at": 1797033600},
+            ],
+        })
+    );
     let _ = fs::remove_dir_all(base);
 }
 

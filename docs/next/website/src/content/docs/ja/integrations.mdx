@@ -117,6 +117,8 @@ Claude 統合 v10 は、文書化された `SessionStart` の source 値 `startu
 
 Herdr はデフォルトで `~/.claude` を使い、`CLAUDE_CONFIG_DIR` が設定されていればそちらを使います。Claude の設定ディレクトリはあらかじめ存在している必要があります。インストールは `hooks/herdr-agent-state.sh` を書き込み、`settings.json` に Herdr のフックエントリを追加します。アンインストールは一致するフックエントリを削除し、フックスクリプトを削除します。
 
+`settings.json` に `statusLine` がなければ、インストールはフックスクリプトを Claude の `statusLine` にも設定します。何も出力しないので Claude のステータスラインは表示されず、Claude の[使用量](/docs/ja/configuration#エージェントの使用量)を Herdr に報告します。設定済みの `statusLine` は置き換えません。アンインストールが削除するのは Herdr の `statusLine` だけです。
+
 ## Codex
 
 Codex フックをインストールします:
