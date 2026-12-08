@@ -62,7 +62,124 @@ const HOOK_REMOVALS: &[HookRemoval] = &[
     },
 ];
 
+/// Installs the hooks, then herdr's statusLine when there is none.
 pub(crate) fn install(content: &str, settings_path: &Path, hook_path: &Path) -> io::Result<String> {
+    let hooked = install_hooks(content, settings_path, hook_path)?;
+    install_status_line(&hooked, settings_path, hook_path)
+}
+
+/// Removes the hooks, then the statusLine when it is herdr's.
+pub(crate) fn uninstall(
+    content: &str,
+    settings_path: &Path,
+    hook_path: &Path,
+) -> io::Result<String> {
+    let unhooked = uninstall_hooks(content, settings_path, hook_path)?;
+    uninstall_status_line(&unhooked, settings_path, hook_path)
+}
+
+const STATUS_LINE_KEY: &str = "statusLine";
+const STATUS_LINE_ACTION: &str = "statusline";
+
+fn status_line_value(hook_path: &Path) -> Value {
+    serde_json_value!({
+        "type": "command",
+        "command": hook_command(hook_path, Some(STATUS_LINE_ACTION)),
+    })
+}
+
+fn status_line_input(hook_path: &Path) -> CstInputValue {
+    let command = hook_command(hook_path, Some(STATUS_LINE_ACTION));
+    json!({
+        "type": "command",
+        command: command,
+    })
+}
+
+fn status_line_json(hook_path: &Path) -> io::Result<String> {
+    let command = serde_json::to_string(&hook_command(hook_path, Some(STATUS_LINE_ACTION)))?;
+    Ok(format!("{{\"type\":\"command\",\"command\":{command}}}"))
+}
+
+/// Why only when absent: a statusLine is the user's own, and Claude takes
+/// one. Herdr's prints nothing, so Claude shows no line for it.
+fn install_status_line(
+    content: &str,
+    settings_path: &Path,
+    hook_path: &Path,
+) -> io::Result<String> {
+    let mut desired = parse_value(content, settings_path)?;
+    let Some(settings) = desired.as_object_mut() else {
+        return Ok(content.to_string());
+    };
+    if settings.contains_key(STATUS_LINE_KEY) {
+        return Ok(content.to_string());
+    }
+    settings.insert(STATUS_LINE_KEY.to_owned(), status_line_value(hook_path));
+    let root = parse_cst_root(content, settings_path)?;
+    let Some(object) = root.value().and_then(|value| value.as_object()) else {
+        return Ok(content.to_string());
+    };
+    // Why two ways: the CST writes a compact object across lines, so a
+    // compact file is appended to as text, as the hooks are.
+    let updated = if direct_children_are_compact(&object.children()) {
+        let ast = parse_ast_root_object(content, settings_path)?;
+        append_object_property(
+            content,
+            &ast,
+            STATUS_LINE_KEY,
+            &status_line_json(hook_path)?,
+        )
+    } else {
+        object.append(STATUS_LINE_KEY, status_line_input(hook_path));
+        root.to_string()
+    };
+    verify_updated(updated, settings_path, &desired)
+}
+
+fn parse_cst_root(content: &str, settings_path: &Path) -> io::Result<CstRootNode> {
+    CstRootNode::parse(content, &strict_parse_options()).map_err(|err| {
+        io::Error::other(format!(
+            "failed to parse {}: {err}",
+            settings_path.display()
+        ))
+    })
+}
+
+fn uninstall_status_line(
+    content: &str,
+    settings_path: &Path,
+    hook_path: &Path,
+) -> io::Result<String> {
+    let mut desired = parse_value(content, settings_path)?;
+    let Some(settings) = desired.as_object_mut() else {
+        return Ok(content.to_string());
+    };
+    let ours = settings
+        .get(STATUS_LINE_KEY)
+        .and_then(|status_line| status_line.get("command"))
+        .and_then(Value::as_str)
+        .is_some_and(|command| {
+            hook_command_variants(hook_path, Some(STATUS_LINE_ACTION))
+                .iter()
+                .any(|variant| variant == command)
+        });
+    if !ours {
+        return Ok(content.to_string());
+    }
+    settings.remove(STATUS_LINE_KEY);
+    let root = parse_cst_root(content, settings_path)?;
+    if let Some(property) = root
+        .value()
+        .and_then(|value| value.as_object())
+        .and_then(|object| object.get(STATUS_LINE_KEY))
+    {
+        property.remove();
+    }
+    verify_updated(root.to_string(), settings_path, &desired)
+}
+
+fn install_hooks(content: &str, settings_path: &Path, hook_path: &Path) -> io::Result<String> {
     let original = parse_value(content, settings_path)?;
     let mut desired = original.clone();
     let hooks = ensure_hooks_object(
@@ -94,11 +211,7 @@ pub(crate) fn install(content: &str, settings_path: &Path, hook_path: &Path) -> 
     )
 }
 
-pub(crate) fn uninstall(
-    content: &str,
-    settings_path: &Path,
-    hook_path: &Path,
-) -> io::Result<String> {
+fn uninstall_hooks(content: &str, settings_path: &Path, hook_path: &Path) -> io::Result<String> {
     let original = parse_value(content, settings_path)?;
     let mut desired = original.clone();
     let mut removed = false;
@@ -610,7 +723,7 @@ mod tests {
             "}\r\n\r\n",
         );
 
-        let updated = install(input, settings_path, hook_path).unwrap();
+        let updated = install_hooks(input, settings_path, hook_path).unwrap();
 
         assert!(updated.starts_with(concat!(
             "{\r\n",
@@ -675,8 +788,76 @@ mod tests {
         ];
 
         for (input, expected) in cases {
-            assert_eq!(install(input, settings_path, hook_path).unwrap(), expected);
+            assert_eq!(
+                install_hooks(input, settings_path, hook_path).unwrap(),
+                expected
+            );
         }
+    }
+
+    #[test]
+    fn install_adds_the_status_line_last_and_uninstall_restores_the_bytes() {
+        let (settings_path, hook_path) = paths();
+        let input = "{\n  \"theme\": \"dark\"\n}\n";
+        let hooked = install_hooks(input, settings_path, hook_path).unwrap();
+        let command = serde_json::to_string(&hook_command(hook_path, Some("statusline"))).unwrap();
+
+        let installed = install(input, settings_path, hook_path).unwrap();
+
+        assert_eq!(
+            installed,
+            format!(
+                "{}\"statusLine\": {{\n    \"type\": \"command\",\n    \"command\": {command}\n  }}\n}}\n",
+                hooked.trim_end().trim_end_matches('}').trim_end().to_owned() + ",\n  "
+            )
+        );
+        assert_eq!(
+            install(&installed, settings_path, hook_path).unwrap(),
+            installed
+        );
+        assert_eq!(
+            uninstall_status_line(&installed, settings_path, hook_path).unwrap(),
+            hooked
+        );
+    }
+
+    #[test]
+    fn install_keeps_crlf_line_endings_with_the_status_line() {
+        let (settings_path, hook_path) = paths();
+        let input = concat!(
+            "{\r\n",
+            "    \"hooks\" : {\r\n",
+            "        \"Notification\" : [{\"matcher\":\"keep\",\"hooks\":[]}]\r\n",
+            "    },\r\n",
+            "    \"alpha\" : 1\r\n",
+            "}\r\n\r\n",
+        );
+
+        let updated = install(input, settings_path, hook_path).unwrap();
+
+        assert!(!updated.replace("\r\n", "").contains('\n'), "{updated:?}");
+        assert!(updated.ends_with("}\r\n\r\n"), "{updated:?}");
+        let settings: Value = serde_json::from_str(&updated).unwrap();
+        assert_eq!(settings["statusLine"], status_line_value(hook_path));
+        assert_eq!(settings["alpha"], 1);
+    }
+
+    #[test]
+    fn install_appends_the_status_line_compactly_to_a_compact_file() {
+        let (settings_path, hook_path) = paths();
+        let input = "{\"theme\":\"dark\"}";
+        let command = serde_json::to_string(&hook_command(hook_path, Some("statusline"))).unwrap();
+
+        let installed = install_status_line(input, settings_path, hook_path).unwrap();
+
+        assert_eq!(
+            installed,
+            format!("{{\"theme\":\"dark\",\"statusLine\":{{\"type\":\"command\",\"command\":{command}}}}}")
+        );
+        assert_eq!(
+            uninstall_status_line(&installed, settings_path, hook_path).unwrap(),
+            input
+        );
     }
 
     #[test]
@@ -705,7 +886,7 @@ mod tests {
             "{{\"hooks\":{{\"SessionStart\":[{{\"hooks\":[{{\"timeout\":10,\"command\":{command},\"type\":\"command\"}}],\"matcher\":\"{SESSION_START_MATCHER}\"}}]}},\"escaped\":\"\\u0061\"}}  \r\n\r\n"
         );
 
-        let updated = install(&input, settings_path, hook_path).unwrap();
+        let updated = install_hooks(&input, settings_path, hook_path).unwrap();
 
         assert_eq!(updated, input);
     }
@@ -760,7 +941,7 @@ mod tests {
         let input = ["{\"hooks\":{", &session_start, ",", &old_event, "}}"].concat();
         let expected = ["{\"hooks\":{", &session_start, "}}"].concat();
 
-        let updated = install(&input, settings_path, hook_path).unwrap();
+        let updated = install_hooks(&input, settings_path, hook_path).unwrap();
 
         assert_eq!(updated, expected);
     }
