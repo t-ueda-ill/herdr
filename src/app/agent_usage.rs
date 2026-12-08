@@ -114,6 +114,10 @@ impl App {
             },
             Some(RunningOffHostShell::Container(launch)) => UsagePlace::Container {
                 name: launch.canonical.clone(),
+                instance: match &launch.user {
+                    Some(user) => format!("{} -u {user}", launch.id),
+                    None => launch.id.clone(),
+                },
                 ssh_host: launch.ssh.as_ref().map(|ssh| ssh.canonical.clone()),
                 ssh_login: launch.ssh.as_ref().map(ssh_login),
             },
