@@ -68,19 +68,11 @@ pub(super) fn render_agent_panel(
     }
 
     // Usage rows sit under the heading; the list below gives up their height.
-    let usage_rows = super::agent_usage_rows::line_count(&snapshot.agent_usage)
-        .min(area.height.saturating_sub(3) / 2);
-    super::agent_usage_rows::render(
+    let list_area = super::agent_usage_rows::render_under_heading(
         buffer,
-        Rect::new(area.x, area.y.saturating_add(2), area.width, usage_rows),
+        area,
         &snapshot.agent_usage,
         &config.palette,
-    );
-    let list_area = Rect::new(
-        area.x,
-        area.y.saturating_add(usage_rows),
-        area.width,
-        area.height.saturating_sub(usage_rows),
     );
     let rows = agent_rows(snapshot, config, None);
     render_agent_list(

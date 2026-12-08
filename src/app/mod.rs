@@ -966,8 +966,6 @@ impl App {
                     &config.ui.tab_bar_right_separator,
                 );
                 self.configure_window_title(&config.ui.window_title);
-                self.state.agent_usage_labels = config.agent_usage.account_labels.clone();
-                self.set_agent_usage_read_codex_email(config.agent_usage.read_codex_email);
                 self.state.agent_panel_sort =
                     agent_panel_sort_from_config(config.ui.agent_panel_sort);
                 self.state.sidebar_agents = config.ui.sidebar.agents.clone();
@@ -975,6 +973,11 @@ impl App {
                 self.state.sound = config.ui.sound.clone();
                 self.state.toast_config = config.ui.toast.clone();
             }
+        }
+
+        if !invalid_section("agent_usage") {
+            self.state.agent_usage_labels = config.agent_usage.account_labels.clone();
+            self.set_agent_usage_read_codex_email(config.agent_usage.read_codex_email);
         }
 
         if !invalid_section("session")

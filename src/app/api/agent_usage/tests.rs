@@ -236,3 +236,25 @@ async fn a_new_agent_is_read_at_once_without_waiting_for_the_next_poll() {
             host: "devbox".into()
         }));
 }
+
+#[tokio::test]
+async fn usage_settings_follow_their_own_section_on_reload() {
+    let (mut app, _pane) = app_with_claude_pane();
+    let mut config = Config::default();
+    config.agent_usage.read_codex_email = true;
+    config.agent_usage.account_labels = [("u-1".to_owned(), "work".to_owned())].into();
+
+    app.apply_live_config(&config, &[], &["ui".to_owned()], false);
+    assert!(app.state.agent_usage_read_codex_email);
+    assert_eq!(
+        app.state.agent_usage_labels.get("u-1").map(String::as_str),
+        Some("work")
+    );
+
+    app.apply_live_config(&Config::default(), &[], &["agent_usage".to_owned()], false);
+    assert!(app.state.agent_usage_read_codex_email);
+    assert_eq!(
+        app.state.agent_usage_labels.get("u-1").map(String::as_str),
+        Some("work")
+    );
+}

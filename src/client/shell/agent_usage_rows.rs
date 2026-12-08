@@ -72,7 +72,7 @@ pub(super) fn usage_lines(
         let label_cells = width
             .saturating_sub(ACCOUNT_INDENT + values_cells)
             .clamp(MIN_LABEL_CELLS, MAX_LABEL_CELLS);
-        let label: String = account.account_label.chars().take(label_cells).collect();
+        let label = take_cells(&account.account_label, label_cells);
         let pad = label_cells.saturating_sub(display_width(&label) as usize);
         let mut line = vec![span(
             format!("{}{label}{}", " ".repeat(ACCOUNT_INDENT), " ".repeat(pad)),
@@ -82,6 +82,17 @@ pub(super) fn usage_lines(
         lines.push(line);
     }
     lines
+}
+
+/// The longest start of `text` that fits in `cells` terminal cells.
+fn take_cells(text: &str, cells: usize) -> String {
+    let mut used = 0;
+    text.chars()
+        .take_while(|c| {
+            used += unicode_width::UnicodeWidthChar::width(*c).unwrap_or(0);
+            used <= cells
+        })
+        .collect()
 }
 
 fn window_spans(
@@ -162,6 +173,48 @@ pub(super) fn render(
         used += 1;
     }
     used
+}
+
+/// Draws the rows under the agents heading of `area`, a panel whose first
+/// two rows are the heading. Returns the area left for the agent list.
+pub(super) fn render_under_heading(
+    buffer: &mut Buffer,
+    area: Rect,
+    usage: &[ClientShellAgentUsage],
+    palette: &Palette,
+) -> Rect {
+    let rows = line_count(usage).min(area.height.saturating_sub(3) / 2);
+    render(
+        buffer,
+        Rect::new(area.x, area.y.saturating_add(2), area.width, rows),
+        usage,
+        palette,
+    );
+    Rect::new(
+        area.x,
+        area.y.saturating_add(rows),
+        area.width,
+        area.height.saturating_sub(rows),
+    )
+}
+
+/// Draws the rows at the bottom of a nested sidebar `body`, which has no
+/// agents heading. Returns the body left for the spaces.
+pub(super) fn render_above_footer(
+    buffer: &mut Buffer,
+    body: Rect,
+    usage: &[ClientShellAgentUsage],
+    palette: &Palette,
+) -> Rect {
+    let rows = line_count(usage).min(body.height / 2);
+    let left = Rect::new(body.x, body.y, body.width, body.height.saturating_sub(rows));
+    render(
+        buffer,
+        Rect::new(body.x, left.bottom(), body.width, rows),
+        usage,
+        palette,
+    );
+    left
 }
 
 /// Rows `render` will use for `usage` in an area this tall.

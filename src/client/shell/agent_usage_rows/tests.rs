@@ -141,3 +141,19 @@ fn each_kind_heading_and_each_account_take_one_row() {
 
     assert_eq!(line_count(&usage), 4);
 }
+
+#[test]
+fn a_wide_label_is_cut_by_cells_so_the_row_still_fits() {
+    let usage = vec![account(
+        "claude",
+        "仕事用アカウント",
+        vec![
+            window(300, 42, NOW + 60),
+            window(10_080, 18, NOW + 86_400 * 2),
+        ],
+    )];
+
+    let line = text(&usage_lines(&usage, 26, NOW, utc)[1]);
+    assert_eq!(line, "  仕事用 42% 12:01 18% Thu");
+    assert_eq!(crate::client::shell::render::display_width(&line), 26);
+}

@@ -280,3 +280,37 @@ fn the_remote_script_prints_the_codex_login_email_but_no_token() {
         with_codex_email(expected(ReadMode::Usage))
     );
 }
+
+#[test]
+fn a_resumed_session_in_an_old_date_folder_is_the_newest() {
+    let home = fixture_home("usage-resumed");
+    let resumed = home.join(".codex/sessions/2026/11/01/rollout-2026-11-01T10-00-00-resumed.jsonl");
+    write(
+        &resumed,
+        &NEW_ROLLOUT.replace("acct-9f3a21bc", "acct-resumed"),
+    );
+
+    let read = read_host(home.path(), |_| None, ReadMode::Identity, false);
+    assert_eq!(
+        read.codex.account.map(|account| account.id).as_deref(),
+        Some("acct-resumed")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_remote_script_finds_a_resumed_session_in_an_old_date_folder() {
+    let home = fixture_home("usage-script-resumed");
+    let resumed = home.join(".codex/sessions/2026/11/01/rollout-2026-11-01T10-00-00-resumed.jsonl");
+    write(
+        &resumed,
+        &NEW_ROLLOUT.replace("acct-9f3a21bc", "acct-resumed"),
+    );
+
+    let output = run_script(home.path(), ReadMode::Identity);
+    let read = parse_script_output(&output, ReadMode::Identity);
+    assert_eq!(
+        read.codex.account.map(|account| account.id).as_deref(),
+        Some("acct-resumed")
+    );
+}

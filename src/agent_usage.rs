@@ -51,6 +51,12 @@ impl UsageAgent {
         }
     }
 
+    /// Claude's usage file holds no account: a statusline writes it for
+    /// whichever account was logged in then.
+    pub fn usage_file_lacks_account(self) -> bool {
+        self == Self::Claude
+    }
+
     pub fn parse(label: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|agent| agent.label() == label)
     }
@@ -173,6 +179,9 @@ pub struct AgentRead {
 pub struct AgentUsageTable {
     identities: HashMap<(UsageAgent, UsagePlace), Identity>,
     usage: BTreeMap<AccountKey, StoredUsage>,
+    /// Windows a place's file held when its account changed. They belong
+    /// to the account before, so reads are skipped until the file changes.
+    stale_files: HashMap<(UsageAgent, UsagePlace), Vec<UsageWindow>>,
 }
 
 /// Two resets this close are the same window: a reported time can move by
@@ -262,13 +271,15 @@ impl AgentUsageTable {
         // Usage read before the account was known belongs to that account.
         if let AccountKey::Unknown { .. } = before {
             if let Some(moved) = self.usage.remove(&before) {
-                let newer = self
-                    .usage
-                    .get(&after)
-                    .is_none_or(|kept| kept.reported_at <= moved.reported_at);
-                if newer {
-                    self.usage.insert(after, moved);
-                }
+                // Why merge: either record can hold the newer of a window.
+                let merged = match self.usage.get(&after) {
+                    Some(kept) => StoredUsage {
+                        windows: merge_windows(&kept.windows, moved.windows),
+                        reported_at: kept.reported_at.max(moved.reported_at),
+                    },
+                    None => moved,
+                };
+                self.usage.insert(after, merged);
             }
         }
         true
@@ -317,31 +328,53 @@ impl AgentUsageTable {
         now: i64,
     ) -> bool {
         let mut changed = false;
+        let before = self.key_for(agent, place);
         if identity_checked {
             changed |= self.record_identity(agent, place, read.account, now);
         }
-        if let Some(windows) = read.windows.filter(|windows| !windows.is_empty()) {
-            changed |= self.apply_windows(agent, place, windows, now);
+        let Some(windows) = read.windows.filter(|windows| !windows.is_empty()) else {
+            return changed;
+        };
+        let slot = (agent, place.clone());
+        // Why Claude only: Codex reads its account and usage from one file.
+        let switched = agent.usage_file_lacks_account()
+            && matches!(before, AccountKey::Known { .. })
+            && before != self.key_for(agent, place);
+        if switched {
+            self.stale_files.insert(slot, windows);
+            return changed;
         }
-        changed
+        if self.stale_files.get(&slot) == Some(&windows) {
+            return changed;
+        }
+        self.stale_files.remove(&slot);
+        changed | self.apply_windows(agent, place, windows, now)
     }
 
     /// The places to read so each running account is read at one place only:
-    /// the host when the account runs there, else the first place in order.
-    /// Why a fixed choice: alternating places would read every one of them.
+    /// a place where it works now, the host before others, else the first
+    /// place in order. Why not every place: N places would read N times.
     pub fn reader_places(
         &self,
         running: &BTreeSet<(UsageAgent, UsagePlace)>,
+        active: &BTreeSet<(UsageAgent, UsagePlace)>,
     ) -> BTreeSet<(UsageAgent, UsagePlace)> {
+        // Lower ranks first: a place whose agent works now writes fresh
+        // usage, and the host costs no ssh round trip.
+        let rank = |agent: UsageAgent, place: &UsagePlace| {
+            (
+                !active.contains(&(agent, place.clone())),
+                *place != UsagePlace::Host,
+            )
+        };
         let mut chosen: BTreeMap<AccountKey, UsagePlace> = BTreeMap::new();
         for (agent, place) in running {
             let key = self.key_for(*agent, place);
-            match chosen.get(&key) {
-                Some(UsagePlace::Host) => {}
-                Some(_) if *place != UsagePlace::Host => {}
-                _ => {
-                    chosen.insert(key, place.clone());
-                }
+            let better = chosen
+                .get(&key)
+                .is_none_or(|kept| rank(*agent, place) < rank(*agent, kept));
+            if better {
+                chosen.insert(key, place.clone());
             }
         }
         chosen
@@ -391,8 +424,9 @@ impl AgentUsageTable {
             .iter()
             .filter(|((identity_agent, _), _)| identity_agent == agent)
             .filter_map(|(_, identity)| identity.account.as_ref())
-            .find(|account| &account.id == id)
-            .and_then(|account| account.email.clone())
+            .filter(|account| &account.id == id)
+            // Why any place: Codex's email can be readable in one place only.
+            .find_map(|account| account.email.clone())
     }
 
     fn label_for(&self, key: &AccountKey, labels: &BTreeMap<String, String>) -> String {

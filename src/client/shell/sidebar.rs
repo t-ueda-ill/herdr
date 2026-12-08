@@ -256,24 +256,18 @@ pub(crate) fn render_sidebar(
     let body_height = workspace_area
         .height
         .saturating_sub(WORKSPACE_HEADER_ROWS + 1);
-    // Nested has no agents heading, so the usage rows sit above the footer.
-    let usage_rows = if nested {
-        super::agent_usage_rows::line_count(&snapshot.agent_usage).min(body_height / 2)
-    } else {
-        0
-    };
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
         workspace_area.width,
-        body_height.saturating_sub(usage_rows),
+        body_height,
     );
-    super::agent_usage_rows::render(
-        buffer,
-        Rect::new(body.x, body.bottom(), body.width, usage_rows),
-        &snapshot.agent_usage,
-        palette,
-    );
+    // Nested has no agents heading, so the usage rows sit above the footer.
+    let body = if nested {
+        super::agent_usage_rows::render_above_footer(buffer, body, &snapshot.agent_usage, palette)
+    } else {
+        body
+    };
     hits.workspace_body = body;
     let blocks = entries
         .iter()

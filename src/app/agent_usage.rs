@@ -35,6 +35,8 @@ pub(crate) struct AgentUsagePoll {
 /// A place with an agent herdr reads usage for.
 pub(crate) struct UsagePlaceInfo {
     pub(crate) agents: BTreeSet<UsageAgent>,
+    /// Agents working or waiting on input here: their files change now.
+    pub(crate) active: BTreeSet<UsageAgent>,
     /// How to run a command there; `None` on this host.
     pub(crate) environment: Option<PaneEnvironment>,
 }
@@ -46,7 +48,7 @@ fn unix_now() -> i64 {
 impl App {
     /// The panes running an agent herdr reads usage for. Panes on protected
     /// ssh hosts are left out, as `pane.file.read` refuses them.
-    fn usage_panes(&self) -> Vec<(UsageAgent, usize, crate::layout::PaneId)> {
+    fn usage_panes(&self) -> Vec<(UsageAgent, bool, usize, crate::layout::PaneId)> {
         let mut panes = Vec::new();
         for (ws_idx, workspace) in self.state.workspaces.iter().enumerate() {
             for tab in &workspace.tabs {
@@ -64,7 +66,11 @@ impl App {
                     if super::api::protected_hosts::terminal_is_protected(terminal) {
                         continue;
                     }
-                    panes.push((agent, ws_idx, *pane_id));
+                    let active = matches!(
+                        terminal.state,
+                        crate::detect::AgentState::Working | crate::detect::AgentState::Blocked
+                    );
+                    panes.push((agent, active, ws_idx, *pane_id));
                 }
             }
         }
@@ -119,18 +125,19 @@ impl App {
     /// The places to poll, each with its agents and one way to reach it.
     pub(crate) fn usage_places(&self) -> BTreeMap<UsagePlace, UsagePlaceInfo> {
         let mut places: BTreeMap<UsagePlace, UsagePlaceInfo> = BTreeMap::new();
-        for (agent, ws_idx, pane_id) in self.usage_panes() {
+        for (agent, active, ws_idx, pane_id) in self.usage_panes() {
             let Some(place) = self.pane_usage_place(ws_idx, pane_id) else {
                 continue;
             };
-            places
-                .entry(place)
-                .or_insert_with(|| UsagePlaceInfo {
-                    agents: BTreeSet::new(),
-                    environment: self.pane_environment(ws_idx, pane_id),
-                })
-                .agents
-                .insert(agent);
+            let info = places.entry(place).or_insert_with(|| UsagePlaceInfo {
+                agents: BTreeSet::new(),
+                active: BTreeSet::new(),
+                environment: self.pane_environment(ws_idx, pane_id),
+            });
+            info.agents.insert(agent);
+            if active {
+                info.active.insert(agent);
+            }
         }
         places
     }
@@ -138,7 +145,7 @@ impl App {
     pub(crate) fn running_usage_agents(&self) -> BTreeSet<(UsageAgent, UsagePlace)> {
         self.usage_panes()
             .into_iter()
-            .filter_map(|(agent, ws_idx, pane_id)| {
+            .filter_map(|(agent, _, ws_idx, pane_id)| {
                 Some((agent, self.pane_usage_place(ws_idx, pane_id)?))
             })
             .collect()
@@ -217,7 +224,11 @@ impl App {
             .iter()
             .flat_map(|(place, info)| info.agents.iter().map(|agent| (*agent, place.clone())))
             .collect();
-        let readers = self.state.agent_usage.reader_places(&running);
+        let active: BTreeSet<(UsageAgent, UsagePlace)> = places
+            .iter()
+            .flat_map(|(place, info)| info.active.iter().map(|agent| (*agent, place.clone())))
+            .collect();
+        let readers = self.state.agent_usage.reader_places(&running, &active);
         places
             .into_iter()
             .filter_map(|(place, info)| {

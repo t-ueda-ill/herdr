@@ -64,6 +64,9 @@ impl PlaceRead {
 }
 
 /// Runs as `sh -c USAGE_SCRIPT sh <ids|usage> [codex-email]` on the remote.
+/// Codex's newest session file is the newest changed in the last week, else
+/// the newest in the two newest date folders, where a `find` without
+/// `-mmin` leaves it.
 /// POSIX sh and BusyBox only: no `jq`. Each output line is `<tag> <value>`.
 /// With `codex-email` it prints the account id and email of Codex's login,
 /// and never a token.
@@ -74,12 +77,12 @@ impl PlaceRead {
 pub const USAGE_SCRIPT: &str = r#"mode=$1
 codex_email=$2
 codex_home=${CODEX_HOME:-$HOME/.codex}
+latest=$(find "$codex_home/sessions" -name 'rollout-*.jsonl' -mmin -10080 -exec ls -t {} + 2>/dev/null | head -n 1)
 prev= last=
-for d in "$codex_home"/sessions/*/*/*; do
+[ -n "$latest" ] || for d in "$codex_home"/sessions/*/*/*; do
   [ -d "$d" ] && { prev=$last; last=$d; }
 done
-latest=
-if [ -n "$last" ]; then
+if [ -z "$latest" ] && [ -n "$last" ]; then
   if [ -n "$prev" ]; then
     set -- "$last"/rollout-*.jsonl "$prev"/rollout-*.jsonl
   else
@@ -223,8 +226,8 @@ pub fn read_host(
     PlaceRead { claude, codex }
 }
 
-/// The newest `rollout-*.jsonl` in the two newest date folders. Why two: a
-/// session that started yesterday keeps writing to yesterday's folder.
+/// The newest `rollout-*.jsonl` in any date folder. Why every folder: a
+/// resumed session keeps writing to the folder of the day it started.
 fn newest_rollout(sessions: &Path) -> Option<PathBuf> {
     let mut days = Vec::new();
     for year in sorted_dirs(sessions) {
@@ -232,10 +235,7 @@ fn newest_rollout(sessions: &Path) -> Option<PathBuf> {
             days.extend(sorted_dirs(&month));
         }
     }
-    days.sort();
     days.iter()
-        .rev()
-        .take(2)
         .filter_map(|day| std::fs::read_dir(day).ok())
         .flatten()
         .filter_map(Result::ok)

@@ -127,7 +127,7 @@ fn one_account_on_several_places_is_read_at_one_place_and_shown_once() {
     let running = running(&places.map(|place| (UsageAgent::Codex, place)));
 
     assert_eq!(
-        table.reader_places(&running),
+        table.reader_places(&running, &BTreeSet::new()),
         [(UsageAgent::Codex, UsagePlace::Host)]
             .into_iter()
             .collect()
@@ -176,7 +176,7 @@ fn different_accounts_are_read_and_shown_separately() {
         (UsageAgent::Claude, ssh("coding")),
     ]);
 
-    assert_eq!(table.reader_places(&running).len(), 2);
+    assert_eq!(table.reader_places(&running, &BTreeSet::new()).len(), 2);
     let labels: Vec<_> = table
         .rows(&running, &BTreeMap::new())
         .into_iter()
@@ -197,7 +197,7 @@ fn without_a_host_the_first_remote_place_reads_the_account() {
     ]);
 
     assert_eq!(
-        table.reader_places(&running),
+        table.reader_places(&running, &BTreeSet::new()),
         [(UsageAgent::Codex, ssh("a-host"))].into_iter().collect()
     );
 }
@@ -337,5 +337,98 @@ fn an_older_read_never_replaces_newer_usage() {
     assert_eq!(
         table.usage[&key].windows,
         vec![window(300, 5, 38_000), window(10_080, 12, 90_000)]
+    );
+}
+
+#[test]
+fn an_email_known_in_any_place_names_the_account() {
+    let mut table = AgentUsageTable::default();
+    let codex = UsageAgent::Codex;
+    for (place, email) in [
+        (UsagePlace::Host, None),
+        (ssh("a"), None),
+        (ssh("b"), Some("coder@example.com")),
+        (ssh("c"), None),
+    ] {
+        table.record_identity(codex, &place, Some(account("acct-1", email)), 1);
+    }
+    table.apply_windows(codex, &UsagePlace::Host, vec![window(300, 1, 20_000)], 1);
+    let running = running(&[(codex, UsagePlace::Host), (codex, ssh("a"))]);
+
+    let rows = table.rows(&running, &BTreeMap::new());
+    assert_eq!(rows[0].label, "coder");
+}
+
+#[test]
+fn usage_read_before_the_account_is_known_merges_with_what_the_account_has() {
+    let mut table = AgentUsageTable::default();
+    let claude = UsageAgent::Claude;
+    let host = UsagePlace::Host;
+    table.record_identity(claude, &host, Some(account("u-1", None)), 1);
+    table.apply_windows(
+        claude,
+        &host,
+        vec![window(300, 40, 20_000), window(10_080, 10, 90_000)],
+        1,
+    );
+    // A remote place reads an older 5h window before its account is known.
+    table.apply_windows(claude, &ssh("a"), vec![window(300, 90, 2_000)], 5);
+
+    table.record_identity(claude, &ssh("a"), Some(account("u-1", None)), 6);
+
+    let key = table.key_for(claude, &host);
+    assert_eq!(
+        table.usage[&key].windows,
+        vec![window(300, 40, 20_000), window(10_080, 10, 90_000)]
+    );
+}
+
+#[test]
+fn after_a_claude_login_changes_the_old_file_is_not_given_to_the_new_account() {
+    let mut table = AgentUsageTable::default();
+    let claude = UsageAgent::Claude;
+    let place = ssh("a");
+    let old_file = vec![window(300, 80, 20_000)];
+    let read = |id: &str, windows: &Vec<UsageWindow>| AgentRead {
+        account: Some(account(id, None)),
+        windows: Some(windows.clone()),
+    };
+    table.apply_read(claude, &place, read("u-a", &old_file), true, 1);
+
+    // The login is now u-b; the file still holds u-a's limits.
+    table.apply_read(claude, &place, read("u-b", &old_file), true, 2);
+    table.apply_read(claude, &place, read("u-b", &old_file), true, 3);
+    let u_b = AccountKey::Known {
+        agent: claude,
+        id: "u-b".into(),
+    };
+    assert!(!table.usage.contains_key(&u_b));
+
+    // u-b's statusline writes the file.
+    let new_file = vec![window(300, 5, 21_000)];
+    table.apply_read(claude, &place, read("u-b", &new_file), true, 4);
+    assert_eq!(table.usage[&u_b].windows, new_file);
+}
+
+#[test]
+fn a_shared_account_is_read_where_its_agent_works_now() {
+    let mut table = AgentUsageTable::default();
+    let codex = UsageAgent::Codex;
+    for place in [UsagePlace::Host, ssh("a"), ssh("b")] {
+        table.record_identity(codex, &place, Some(account("acct-1", None)), 1);
+    }
+    let running = running(&[
+        (codex, UsagePlace::Host),
+        (codex, ssh("a")),
+        (codex, ssh("b")),
+    ]);
+
+    assert_eq!(
+        table.reader_places(&running, &BTreeSet::new()),
+        [(codex, UsagePlace::Host)].into()
+    );
+    assert_eq!(
+        table.reader_places(&running, &[(codex, ssh("b"))].into()),
+        [(codex, ssh("b"))].into()
     );
 }
