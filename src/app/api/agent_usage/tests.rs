@@ -122,6 +122,8 @@ async fn the_poll_wakes_the_server_only_while_an_agent_it_reads_runs() {
     assert_eq!(app.next_agent_usage_deadline(), None);
 }
 
+// Why Unix only: off-host reads are, so Windows never plans one.
+#[cfg(unix)]
 /// Adds a Claude pane whose shell runs on the ssh host `host`.
 fn add_ssh_claude_pane(app: &mut App, host: &str, protected: bool) {
     let pane = app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
@@ -137,6 +139,8 @@ fn add_ssh_claude_pane(app: &mut App, host: &str, protected: bool) {
     app.state.insert_test_runtime(pane, runtime);
 }
 
+// Why Unix only: off-host reads are, so Windows never plans one.
+#[cfg(unix)]
 #[tokio::test]
 async fn the_poll_reads_usage_once_per_account_and_skips_protected_hosts() {
     use crate::agent_usage::read::ReadMode;
@@ -213,6 +217,8 @@ async fn a_finished_read_shows_its_account_and_usage() {
     assert_eq!(rows[0].account_id.as_deref(), Some("u-1"));
 }
 
+// Why Unix only: off-host reads are, so Windows never plans one.
+#[cfg(unix)]
 #[tokio::test]
 async fn a_new_agent_is_read_at_once_without_waiting_for_the_next_poll() {
     let (mut app, _pane) = app_with_claude_pane();
