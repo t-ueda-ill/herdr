@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 mod agent_declare;
+mod agent_usage;
 mod agent_view;
 mod agents;
 mod assist;
@@ -57,6 +58,7 @@ impl App {
                 segment_index,
                 result,
             } => self.handle_tab_bar_command_finished(generation, segment_index, result),
+            AppEvent::AgentUsageRead { place, read } => self.handle_agent_usage_read(place, read),
             AppEvent::WorktreeReadFinished(result) => {
                 let changes_workspace = matches!(
                     &result.request.method,
@@ -233,6 +235,11 @@ impl App {
         } = ev
         {
             let _ = self.handle_tab_bar_command_finished(generation, segment_index, result);
+            return Vec::new();
+        }
+
+        if let AppEvent::AgentUsageRead { place, read } = ev {
+            let _ = self.handle_agent_usage_read(place, read);
             return Vec::new();
         }
 
@@ -1348,6 +1355,10 @@ impl App {
             Method::TabMove(params) => return self.handle_tab_move(request.id, params),
             Method::TabClose(target) => return self.handle_tab_close(request.id, target),
             Method::AgentList(_) => return self.handle_agent_list(request.id),
+            Method::AgentUsage(_) => return self.handle_agent_usage(request.id),
+            Method::AgentReportUsage(params) => {
+                return self.handle_agent_report_usage(request.id, params);
+            }
             Method::TaskSubmit(params) => return self.handle_task_submit(request.id, params),
             Method::TaskGet(target) => return self.handle_task_get(request.id, target),
             Method::TaskList(params) => return self.handle_task_list(request.id, params),

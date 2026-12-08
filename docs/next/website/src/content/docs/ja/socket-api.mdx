@@ -105,7 +105,7 @@ herdr pane read w1:p2 --source recent --lines 50
 | ペイン | `pane.split`、`pane.split_inherit`、`pane.swap`、`pane.move`、`pane.zoom`、`pane.layout`、`pane.process_info`、`pane.neighbor`、`pane.edges`、`pane.focus_direction`、`pane.resize`、`pane.list`、`pane.current`、`pane.get`、`pane.rename`、`pane.send_text`、`pane.send_keys`、`pane.send_input`、`pane.read`、`pane.report_agent`、`pane.report_agent_session`、`pane.report_metadata`、`pane.clear_agent_authority`、`pane.release_agent`、`pane.declare_agent`、`pane.close`、`pane.reconnect`、`pane.wait_for_output` |
 | ポップアップ | `popup.close` |
 | レイアウト | `layout.export`、`layout.apply`、`layout.set_split_ratio` |
-| エージェント | `agent.list`、`agent.get`、`agent.read`、`agent.explain`、`agent.send_keys`、`agent.prompt`、`agent.wait`、`agent.rename`、`agent.focus`、`agent.start` |
+| エージェント | `agent.list`、`agent.get`、`agent.read`、`agent.explain`、`agent.send_keys`、`agent.prompt`、`agent.wait`、`agent.rename`、`agent.focus`、`agent.start`、`agent.usage`、`agent.report_usage` |
 | アシスト | `assist.products`、`assist.list`、`assist.start`、`assist.refresh` |
 | タスク | `task.submit`、`task.get`、`task.list`、`task.wait`、`task.cancel`、`task.result` |
 | イベント | `events.subscribe`、`events.wait` |
@@ -636,6 +636,16 @@ worktree コマンドはライフサイクルイベントも発行します。`w
 | `assist_start_failed` | CLI を起動できなかった |
 | `assist_not_found` | ペインにアシストが無いか、アシストが閉じた |
 | `assist_target_closed` | アシストが読むペインが閉じた |
+
+### エージェントの使用量
+
+`agent.usage` と `agent.report_usage` は、サイドバーに出す 5 時間と 1 週間の使用量を扱います。`herdr agent usage` と `herdr agent report-usage` が使います。
+
+```json
+{ "id": "u1", "method": "agent.report_usage", "params": { "pane_id": "w1:p2", "agent": "claude", "windows": [{ "window_minutes": 300, "used_percent": 42, "resets_at": 1796301952 }] } }
+```
+
+`usage` は引数を取らず、`agent_usage` と `accounts` で答えます。`accounts` は `claude` か `codex` が動いているアカウントごとに、`agent`、`account_label`、`account_id`（Herdr がアカウントを読むまでは無い）、`locations`（`agent list --location` が取る id）、`windows` を持ちます。`report_usage` は `pane_id`、`agent`（`claude` か `codex`）、`windows` を取り、そのペインが動く場所のアカウントの使用量として記録し、`ok` で答えます。Herdr が持つ枠よりリセットが早い枠は無視します。知らない `agent` は `invalid_agent`、知らないペインは `pane_not_found` で断ります。
 
 ## プロンプトタスク
 

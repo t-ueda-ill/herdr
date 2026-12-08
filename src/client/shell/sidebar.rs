@@ -253,14 +253,21 @@ pub(crate) fn render_sidebar(
 
     let entries = workspace_entries(snapshot, state.collapsed_groups);
     let labels = super::space_label::SpaceLabels::new(snapshot);
+    let body_height = workspace_area
+        .height
+        .saturating_sub(WORKSPACE_HEADER_ROWS + 1);
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
         workspace_area.width,
-        workspace_area
-            .height
-            .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
+        body_height,
     );
+    // Nested has no agents heading, so the usage rows sit above the footer.
+    let body = if nested {
+        super::agent_usage_rows::render_above_footer(buffer, body, &snapshot.agent_usage, palette)
+    } else {
+        body
+    };
     hits.workspace_body = body;
     let blocks = entries
         .iter()

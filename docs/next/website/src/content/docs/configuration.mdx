@@ -588,6 +588,43 @@ Metadata reporters provide values only; styling stays in the local sidebar confi
 
 Sidebar row settings affect only the expanded desktop sidebar. Collapsed and mobile views keep their compact layouts.
 
+### Agent usage
+
+While Claude Code or Codex runs in a pane, the sidebar shows each account's 5-hour and 1-week usage and when each window resets: under the agents header with `layout = "panel"`, otherwise above the footer. The 5-hour window shows the time it resets, the 1-week window the weekday. A window past its reset shows `–`. Yellow marks 80% and red 95%.
+
+Herdr reads usage once a minute from the agents' own files, on the server host and in SSH and container panes. It never reads a file that holds a token, and skips [protected SSH hosts](#protected-ssh-hosts).
+
+- Codex: the newest session file under `$CODEX_HOME/sessions` (default `~/.codex/sessions`).
+- Claude: the account in `~/.claude.json`, and the usage its statusLine command receives. Claude gives usage only to statusLine commands, so add one line to your statusLine script. The lines below assume the script reads its input with `input=$(cat)`; neither needs `jq`.
+
+On the server host, report it directly:
+
+```sh
+printf '%s' "$input" | herdr agent report-usage --from claude-statusline >/dev/null 2>&1 &
+```
+
+In an SSH host or container, where `herdr` does not run, write only the usage part of the input, readable by you alone, to the file Herdr reads there:
+
+```sh
+{ umask 077; mkdir -p ~/.cache/herdr/usage && printf '%s' "$input" | tr -d '\n' | grep -oE '"rate_limits" *: *\{([^{}]*\{[^{}]*\})*[^{}]*\}' | sed 's/^"rate_limits" *: *//' > ~/.cache/herdr/usage/claude.json.tmp && [ -s ~/.cache/herdr/usage/claude.json.tmp ] && mv ~/.cache/herdr/usage/claude.json.tmp ~/.cache/herdr/usage/claude.json; } 2>/dev/null
+```
+
+Herdr reads `CODEX_HOME` and `CLAUDE_CONFIG_DIR` as the server, or the SSH login, has them. An agent started with another value in its pane is not read separately, as Herdr cannot see a pane's environment.
+
+An account that runs in several places is read in one place and shown once; different accounts get separate rows. A row is named after the part of the account's email before `@`, or the start of its id, in at most six characters. `herdr agent usage` prints each `account_id`; name accounts with it:
+
+```toml
+[agent_usage]
+account_labels = { "acct-9f3a21bc" = "work" }
+```
+
+Codex keeps its email only in `$CODEX_HOME/auth.json`, beside its tokens, so a Codex row is named after its id by default. `read_codex_email = true` reads the email claim of the `id_token` there, on the server host and in SSH and container panes, and names Codex rows like Claude's. Herdr drops the tokens unread, the remote read returns only the account id and email, and the email is used only when the login is the account of the newest session.
+
+```toml
+[agent_usage]
+read_codex_email = true
+```
+
 ## Notifications
 
 Herdr can notify you when a background agent finishes or needs input:

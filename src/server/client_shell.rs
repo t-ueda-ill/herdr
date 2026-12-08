@@ -351,6 +351,7 @@ pub(super) fn snapshot_with_completions(
         panes,
         agents,
         commands: app.client_shell_command_manifest(),
+        agent_usage: crate::app::client_shell_usage(app.agent_usage_rows()),
     };
     (shell, completions)
 }

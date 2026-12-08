@@ -12,6 +12,7 @@ const NESTED_HERDR_MESSAGES: [&str; 6] = [
 ];
 
 mod agent_resume;
+mod agent_usage;
 mod agent_view_eval;
 /// The JSON API's request and response schema, shared with other clients.
 pub mod api;

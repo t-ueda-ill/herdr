@@ -1039,6 +1039,40 @@ fn sidebar_renders_local_and_saved_ssh_endpoints_with_status() {
 }
 
 #[test]
+fn sidebar_with_several_endpoints_shows_the_active_machines_usage() {
+    let (mut state, _) = state_with_remote();
+    state
+        .snapshot
+        .as_mut()
+        .expect("active snapshot")
+        .agent_usage = vec![crate::protocol::ClientShellAgentUsage {
+        agent: "claude".into(),
+        account_label: "me".into(),
+        windows: vec![crate::protocol::ClientShellUsageWindow {
+            minutes: 300,
+            used_percent: 42,
+            resets_at: i64::MAX / 2,
+        }],
+    }];
+
+    let frame = state.compose(100, 28).expect("combined endpoint frame");
+    let text = frame
+        .cells
+        .chunks(frame.width as usize)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    assert!(text.contains(" claude"), "{text}");
+    assert!(text.contains("  me"), "{text}");
+    assert!(text.contains("42%"), "{text}");
+}
+
+#[test]
 fn saved_machine_preserves_endpoint_scoped_worktree_collapses() {
     fn add_worktree_group(snapshot: &mut ClientShellSnapshot, parent_id: &str, child_id: &str) {
         snapshot.workspaces[0].workspace_id = parent_id.into();

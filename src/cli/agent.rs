@@ -1,9 +1,9 @@
 use std::time::{Duration, Instant};
 
 use crate::api::schema::{
-    AgentPromptParams, AgentReadParams, AgentRenameParams, AgentSendKeysParams, AgentStartParams,
-    AgentTarget, AgentWaitParams, EmptyParams, ErrorBody, ErrorResponse, Method,
-    PaneProcessInfoParams, PaneTarget, Request,
+    AgentPromptParams, AgentReadParams, AgentRenameParams, AgentReportUsageParams,
+    AgentSendKeysParams, AgentStartParams, AgentTarget, AgentUsageWindowInfo, AgentWaitParams,
+    EmptyParams, ErrorBody, ErrorResponse, Method, PaneProcessInfoParams, PaneTarget, Request,
 };
 
 const AGENT_START_POLL_INTERVAL: Duration = Duration::from_millis(100);
@@ -62,7 +62,56 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         Operation::Start(params) => agent_start(params),
         Operation::Attach(params) => agent_attach(params),
         Operation::Explain(params) => agent_explain(params),
+        Operation::Usage => agent_usage(),
+        Operation::ReportUsage { pane } => agent_report_usage(pane),
     }
+}
+
+/// The statusline input is a few KiB; more means it is not one.
+const REPORT_USAGE_INPUT_LIMIT: u64 = 1024 * 1024;
+
+fn agent_usage() -> std::io::Result<i32> {
+    super::print_response(&super::send_request(&Request {
+        id: "cli:agent:usage".into(),
+        method: Method::AgentUsage(EmptyParams::default()),
+    })?)
+}
+
+/// Why it prints nothing on success and exits 0 outside a pane: it runs
+/// inside a statusLine command, whose output Claude shows.
+fn agent_report_usage(pane: Option<String>) -> std::io::Result<i32> {
+    use std::io::Read;
+
+    let Some(pane_id) = pane.or_else(super::target::caller_pane_id) else {
+        return Ok(0);
+    };
+    let mut input = String::new();
+    std::io::stdin()
+        .take(REPORT_USAGE_INPUT_LIMIT)
+        .read_to_string(&mut input)?;
+    let windows = crate::agent_usage::claude_statusline_windows(&input);
+    if windows.is_empty() {
+        return Ok(0);
+    }
+    let response = super::send_request(&Request {
+        id: "cli:agent:report-usage".into(),
+        method: Method::AgentReportUsage(AgentReportUsageParams {
+            pane_id,
+            agent: crate::agent_usage::UsageAgent::Claude.label().into(),
+            windows: windows
+                .into_iter()
+                .map(|window| AgentUsageWindowInfo {
+                    window_minutes: window.minutes,
+                    used_percent: window.used_percent,
+                    resets_at: window.resets_at,
+                })
+                .collect(),
+        }),
+    })?;
+    if response.get("error").is_some() {
+        return super::print_response(&response);
+    }
+    Ok(0)
 }
 
 fn agent_explain(params: bindings::Explain) -> std::io::Result<i32> {

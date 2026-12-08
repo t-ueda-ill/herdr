@@ -348,6 +348,17 @@ pub(super) fn render_expanded(
             .height
             .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
     );
+    // Why the active machine's usage only: each machine reads its own
+    // agents, so two machines can list the same account.
+    let body = match active_snapshot {
+        Some(snapshot) if nested => super::agent_usage_rows::render_above_footer(
+            buffer,
+            body,
+            &snapshot.agent_usage,
+            palette,
+        ),
+        _ => body,
+    };
     hits.workspace_body = body;
     let blocks = rows
         .iter()
@@ -750,6 +761,7 @@ pub(super) fn render_expanded(
             buffer,
             detail_area,
             active_snapshot.and_then(|snapshot| snapshot.agent_view_label.as_deref()),
+            active_snapshot.map_or(&[], |snapshot| snapshot.agent_usage.as_slice()),
             state.endpoints,
             state.active_endpoint_id,
             config,

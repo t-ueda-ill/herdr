@@ -46,6 +46,7 @@ pub(super) fn render_expanded(
     buffer: &mut Buffer,
     area: Rect,
     agent_view_label: Option<&str>,
+    usage: &[crate::protocol::ClientShellAgentUsage],
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     config: &ClientShellConfig,
@@ -61,10 +62,12 @@ pub(super) fn render_expanded(
     ) {
         return;
     }
+    let list_area =
+        super::agent_usage_rows::render_under_heading(buffer, area, usage, &config.palette);
     let rows = agent_rows(endpoints, active_endpoint_id, config);
     super::agent_sidebar::render_agent_list(
         buffer,
-        area,
+        list_area,
         &rows,
         agent_view_label.map(|_| " no matching agents"),
         config,
