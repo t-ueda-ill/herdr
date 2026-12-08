@@ -1514,6 +1514,70 @@ fn claude_status_line_prints_nothing_and_reports_the_rate_limits() {
     let _ = fs::remove_dir_all(base);
 }
 
+#[cfg(unix)]
+#[test]
+fn claude_status_line_without_python_reports_through_herdr() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Stdio};
+
+    let base = unique_base();
+    let bin = base.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    // Why only these: the hook needs them, and python3 must not be found.
+    for tool in ["mktemp", "cat", "rm"] {
+        let found = ["/usr/bin", "/bin"]
+            .iter()
+            .map(|dir| Path::new(dir).join(tool))
+            .find(|path| path.exists())
+            .unwrap();
+        std::os::unix::fs::symlink(found, bin.join(tool)).unwrap();
+    }
+    let capture = base.join("capture");
+    let fake_herdr = bin.join("herdr");
+    fs::write(
+        &fake_herdr,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" > '{0}'\n/bin/cat >> '{0}'\n",
+            capture.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&fake_herdr, fs::Permissions::from_mode(0o755)).unwrap();
+    let hook_path = base.join(CLAUDE_HOOK_INSTALL_NAME);
+    fs::write(&hook_path, CLAUDE_HOOK_ASSET).unwrap();
+    let input = r#"{"rate_limits":{"five_hour":{"used_percentage":42,"resets_at":1796301952}}}"#;
+
+    let mut child = Command::new("/bin/sh")
+        .arg(&hook_path)
+        .arg("statusline")
+        .env_clear()
+        .env("PATH", &bin)
+        .env("HERDR_ENV", "1")
+        .env("HERDR_PANE_ID", "w1:p2")
+        .env("HERDR_SOCKET_PATH", base.join("s"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        fs::read_to_string(&capture).unwrap(),
+        format!("agent report-usage --from claude-statusline --pane w1:p2\n{input}")
+    );
+    let _ = fs::remove_dir_all(base);
+}
+
 #[test]
 fn install_claude_errors_when_claude_dir_missing() {
     let _lock = integration_env_lock();

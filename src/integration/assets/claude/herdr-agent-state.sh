@@ -22,6 +22,14 @@ esac
 [ "${HERDR_ENV:-}" = "1" ] || exit 0
 [ -n "${HERDR_SOCKET_PATH:-}" ] || exit 0
 [ -n "${HERDR_PANE_ID:-}" ] || exit 0
+# Without python3 the statusline goes through herdr's own command instead.
+if [ "$action" = statusline ] && ! command -v python3 >/dev/null 2>&1; then
+  herdr_bin=${HERDR_BIN_PATH:-herdr}
+  command -v "$herdr_bin" >/dev/null 2>&1 || exit 0
+  "$herdr_bin" agent report-usage --from claude-statusline --pane "$HERDR_PANE_ID" \
+    <"$hook_input_file" >/dev/null 2>&1 || true
+  exit 0
+fi
 command -v python3 >/dev/null 2>&1 || exit 0
 
 HERDR_ACTION="$action" HERDR_HOOK_INPUT_FILE="$hook_input_file" python3 - <<'PY'
