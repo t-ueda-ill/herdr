@@ -115,6 +115,8 @@ Claude integration v10 matches only the documented `SessionStart` sources: `star
 
 Herdr uses `~/.claude` by default, or `CLAUDE_CONFIG_DIR` when set. The Claude config directory must already exist. Install writes `hooks/herdr-agent-state.sh` and updates `settings.json` with Herdr hook entries. Uninstall removes the matching hook entries and deletes the hook script.
 
+When `settings.json` has no `statusLine`, install also sets the hook script as Claude's `statusLine`. It prints nothing, so Claude shows no status line, and it reports Claude's [rate-limit usage](/docs/configuration#agent-usage) to Herdr. Install never replaces a `statusLine` you set; uninstall removes it only when it is Herdr's.
+
 ## Codex
 
 Install the Codex hook:

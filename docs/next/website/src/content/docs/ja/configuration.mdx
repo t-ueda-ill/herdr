@@ -601,7 +601,7 @@ agent_usage_style = "countdown"
 使用量は 1 分ごとに、エージェント自身のファイルから読みます。サーバーのホストのほか、SSH とコンテナのペインでも読みます。トークンを含むファイルは読まず、[保護する SSH ホスト](#保護する-ssh-ホスト)は読みに行きません。
 
 - Codex: `$CODEX_HOME/sessions`（既定は `~/.codex/sessions`）の最新のセッションファイル。
-- Claude: `~/.claude.json` のアカウントと、statusLine コマンドが受け取る使用量。Claude は使用量を statusLine コマンドにしか渡さないため、statusLine のスクリプトに 1 行足します。次の行は、スクリプトが入力を `input=$(cat)` で読んでいる前提です。どちらも `jq` は要りません。
+- Claude: `~/.claude.json` のアカウントと、statusLine コマンドが受け取る使用量。Claude は使用量を statusLine コマンドにしか渡さないため、statusLine がなければ `herdr integration install claude` が設定します。自分の statusLine がある場合は、そのスクリプトに 1 行足します。次の行は、スクリプトが入力を `input=$(cat)` で読んでいる前提です。どちらも `jq` は要りません。
 
 サーバーのホストでは、直接報告します。
 

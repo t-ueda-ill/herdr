@@ -609,7 +609,7 @@ agent_usage_style = "countdown"
 Herdr reads usage once a minute from the agents' own files, on the server host and in SSH and container panes. It never reads a file that holds a token, and skips [protected SSH hosts](#protected-ssh-hosts).
 
 - Codex: the newest session file under `$CODEX_HOME/sessions` (default `~/.codex/sessions`).
-- Claude: the account in `~/.claude.json`, and the usage its statusLine command receives. Claude gives usage only to statusLine commands, so add one line to your statusLine script. The lines below assume the script reads its input with `input=$(cat)`; neither needs `jq`.
+- Claude: the account in `~/.claude.json`, and the usage its statusLine command receives. Claude gives usage only to statusLine commands, so `herdr integration install claude` sets one up when you have none. If you have your own, add one line to your statusLine script. The lines below assume the script reads its input with `input=$(cat)`; neither needs `jq`.
 
 On the server host, report it directly:
 
