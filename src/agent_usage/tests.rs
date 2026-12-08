@@ -13,7 +13,10 @@ fn window(minutes: u32, used_percent: u8, resets_at: i64) -> UsageWindow {
 }
 
 fn ssh(host: &str) -> UsagePlace {
-    UsagePlace::Ssh { host: host.into() }
+    UsagePlace::Ssh {
+        host: host.into(),
+        login: host.into(),
+    }
 }
 
 fn account(id: &str, email: Option<&str>) -> AccountInfo {

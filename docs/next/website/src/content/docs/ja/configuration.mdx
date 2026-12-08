@@ -601,6 +601,8 @@ printf '%s' "$input" | herdr agent report-usage --from claude-statusline >/dev/n
 { umask 077; mkdir -p ~/.cache/herdr/usage && printf '%s' "$input" | tr -d '\n' | grep -oE '"rate_limits" *: *\{([^{}]*\{[^{}]*\})*[^{}]*\}' | sed 's/^"rate_limits" *: *//' > ~/.cache/herdr/usage/claude.json.tmp && [ -s ~/.cache/herdr/usage/claude.json.tmp ] && mv ~/.cache/herdr/usage/claude.json.tmp ~/.cache/herdr/usage/claude.json; } 2>/dev/null
 ```
 
+`CODEX_HOME` と `CLAUDE_CONFIG_DIR` は、サーバーまたは SSH のログインが持つ値で読みます。ペインの中で別の値を設定して起動したエージェントは別には読みません。Herdr からはペインの環境変数が見えないためです。
+
 複数の場所で動く同じアカウントは 1 か所でだけ読み、1 行で表示します。アカウントが違えば行を分けます。行の名前は、アカウントのメールアドレスの `@` より前、または id の先頭で、6 文字までです。`herdr agent usage` が表示する `account_id` で名前を付けられます。
 
 ```toml

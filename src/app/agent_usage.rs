@@ -22,14 +22,15 @@ pub(crate) struct AgentUsagePoll {
     /// `None` while no agent herdr reads runs, so an idle server never
     /// wakes for this.
     next_at: Option<Instant>,
-    /// Agent panes at the last poll. More now means a new agent, whose row
-    /// is read at once instead of at the next poll.
-    agents_seen: usize,
-    in_flight: HashSet<UsagePlace>,
+    /// Agents by terminal at the last loop turn. One not seen before, even
+    /// in a terminal that ran another agent, is read at once instead of at
+    /// the next poll.
+    agents_seen: HashSet<(crate::terminal::TerminalId, UsageAgent)>,
+    pub(crate) in_flight: HashSet<UsagePlace>,
     /// Reads the poll would start. Why tests never start them: they would
     /// read the real `$HOME` and ssh hosts.
     #[cfg(test)]
-    pub(crate) started: Vec<(UsagePlace, ReadMode)>,
+    pub(crate) started: Vec<(UsagePlace, ReadMode, BTreeSet<UsageAgent>)>,
 }
 
 /// A place with an agent herdr reads usage for.
@@ -39,6 +40,15 @@ pub(crate) struct UsagePlaceInfo {
     pub(crate) active: BTreeSet<UsageAgent>,
     /// How to run a command there; `None` on this host.
     pub(crate) environment: Option<PaneEnvironment>,
+}
+
+/// The destination with its user, and the ssh config file, as `ssh` gets
+/// them. Why not `canonical`: it drops the user.
+pub(crate) fn ssh_login(launch: &crate::ssh_host::SshLaunch) -> String {
+    match &launch.config {
+        Some(config) => format!("{} -F {}", launch.host, config.display()),
+        None => launch.host.clone(),
+    }
 }
 
 fn unix_now() -> i64 {
@@ -100,10 +110,12 @@ impl App {
             None => UsagePlace::Host,
             Some(RunningOffHostShell::Ssh(launch)) => UsagePlace::Ssh {
                 host: launch.canonical.clone(),
+                login: ssh_login(launch),
             },
             Some(RunningOffHostShell::Container(launch)) => UsagePlace::Container {
                 name: launch.canonical.clone(),
                 ssh_host: launch.ssh.as_ref().map(|ssh| ssh.canonical.clone()),
+                ssh_login: launch.ssh.as_ref().map(ssh_login),
             },
         })
     }
@@ -161,24 +173,28 @@ impl App {
         self.agent_usage_poll.next_at
     }
 
-    fn usage_agent_count(&self) -> usize {
+    /// Cheap: no place is worked out, as this runs on every loop turn.
+    fn usage_agents_by_terminal(&self) -> HashSet<(crate::terminal::TerminalId, UsageAgent)> {
         self.state
             .terminals
-            .values()
-            .filter(|terminal| {
-                terminal
+            .iter()
+            .filter_map(|(id, terminal)| {
+                let agent = terminal
                     .effective_known_agent()
-                    .and_then(UsageAgent::from_agent)
-                    .is_some()
+                    .and_then(UsageAgent::from_agent)?;
+                Some((id.clone(), agent))
             })
-            .count()
+            .collect()
     }
 
     /// Starts the reads that are due. Never changes what is shown by itself.
     pub(crate) fn handle_agent_usage_tasks(&mut self, now: Instant) {
-        let agents = self.usage_agent_count();
-        let new_agent = agents > self.agent_usage_poll.agents_seen;
-        self.agent_usage_poll.agents_seen = agents;
+        let seen = self.usage_agents_by_terminal();
+        let agents = seen.len();
+        let new_agent = seen
+            .iter()
+            .any(|pair| !self.agent_usage_poll.agents_seen.contains(pair));
+        self.agent_usage_poll.agents_seen = seen;
         let due = self
             .agent_usage_poll
             .next_at
@@ -193,20 +209,24 @@ impl App {
         // Why not `places`: agents only on protected hosts would poll on
         // every loop turn.
         self.agent_usage_poll.next_at = (agents > 0).then_some(now + POLL_INTERVAL);
-        for (place, mode, environment) in self.planned_usage_reads(places, unix_now()) {
+        for (place, mode, usage_agents, environment) in self.planned_usage_reads(places, unix_now())
+        {
             if !self.agent_usage_poll.in_flight.insert(place.clone()) {
                 continue;
             }
             #[cfg(test)]
             {
                 let _ = environment;
-                self.agent_usage_poll.started.push((place, mode));
+                self.agent_usage_poll
+                    .started
+                    .push((place, mode, usage_agents));
             }
             #[cfg(not(test))]
             spawn_usage_read(
                 self.event_tx.clone(),
                 place,
                 mode,
+                usage_agents,
                 self.state.agent_usage_read_codex_email,
                 environment,
             );
@@ -214,12 +234,18 @@ impl App {
     }
 
     /// What to read at each place: usage where the place reads an account
-    /// for the others, accounts alone where only those are due.
+    /// for the others, with the agents it reads usage for, and accounts
+    /// alone where only those are due.
     fn planned_usage_reads(
         &self,
         places: BTreeMap<UsagePlace, UsagePlaceInfo>,
         now: i64,
-    ) -> Vec<(UsagePlace, ReadMode, Option<PaneEnvironment>)> {
+    ) -> Vec<(
+        UsagePlace,
+        ReadMode,
+        BTreeSet<UsageAgent>,
+        Option<PaneEnvironment>,
+    )> {
         let running: BTreeSet<(UsageAgent, UsagePlace)> = places
             .iter()
             .flat_map(|(place, info)| info.agents.iter().map(|agent| (*agent, place.clone())))
@@ -235,22 +261,24 @@ impl App {
                 if !place_supported(&place) {
                     return None;
                 }
-                let reads_usage = info
+                let usage_agents: BTreeSet<UsageAgent> = info
                     .agents
                     .iter()
-                    .any(|agent| readers.contains(&(*agent, place.clone())));
+                    .copied()
+                    .filter(|agent| readers.contains(&(*agent, place.clone())))
+                    .collect();
                 let identity_due = info
                     .agents
                     .iter()
                     .any(|agent| self.state.agent_usage.identity_due(*agent, &place, now));
-                let mode = if reads_usage {
+                let mode = if !usage_agents.is_empty() {
                     ReadMode::Usage
                 } else if identity_due {
                     ReadMode::Identity
                 } else {
                     return None;
                 };
-                Some((place, mode, info.environment))
+                Some((place, mode, usage_agents, info.environment))
             })
             .collect()
     }
@@ -316,6 +344,7 @@ fn spawn_usage_read(
     event_tx: tokio::sync::mpsc::Sender<crate::events::AppEvent>,
     place: UsagePlace,
     mode: ReadMode,
+    usage_agents: BTreeSet<UsageAgent>,
     codex_email: bool,
     environment: Option<PaneEnvironment>,
 ) {
@@ -354,6 +383,7 @@ fn spawn_usage_read(
                 }
             }
         };
+        let read = read.with_windows_of(&usage_agents);
         let _ = event_tx.blocking_send(crate::events::AppEvent::AgentUsageRead { place, read });
     });
 }

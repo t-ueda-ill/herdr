@@ -55,6 +55,19 @@ pub struct PlaceRead {
 }
 
 impl PlaceRead {
+    /// Drops the usage of agents another place reads for, so each account's
+    /// usage comes from one place. Why not skip their files: one script
+    /// reads both agents, and the reads cost no more.
+    pub fn with_windows_of(mut self, agents: &std::collections::BTreeSet<UsageAgent>) -> Self {
+        if !agents.contains(&UsageAgent::Claude) {
+            self.claude.windows = None;
+        }
+        if !agents.contains(&UsageAgent::Codex) {
+            self.codex.windows = None;
+        }
+        self
+    }
+
     pub fn for_agent(&self, agent: UsageAgent) -> AgentRead {
         match agent {
             UsageAgent::Claude => self.claude.clone(),
@@ -64,7 +77,9 @@ impl PlaceRead {
 }
 
 /// Runs as `sh -c USAGE_SCRIPT sh <ids|usage> [codex-email]` on the remote.
-/// Codex's newest session file is the newest changed in the last week, else
+/// Codex's newest session file is the newest changed in the last week,
+/// compared one by one with `-nt` (why not `ls -t`: `find -exec ... +` can
+/// split the files into batches, each sorted alone), else
 /// the newest in the two newest date folders, where a `find` without
 /// `-mmin` leaves it.
 /// POSIX sh and BusyBox only: no `jq`. Each output line is `<tag> <value>`.
@@ -77,7 +92,13 @@ impl PlaceRead {
 pub const USAGE_SCRIPT: &str = r#"mode=$1
 codex_email=$2
 codex_home=${CODEX_HOME:-$HOME/.codex}
-latest=$(find "$codex_home/sessions" -name 'rollout-*.jsonl' -mmin -10080 -exec ls -t {} + 2>/dev/null | head -n 1)
+latest=$(find "$codex_home/sessions" -name 'rollout-*.jsonl' -mmin -10080 2>/dev/null | {
+  l=
+  while IFS= read -r f; do
+    if [ -z "$l" ] || [ "$f" -nt "$l" ]; then l=$f; fi
+  done
+  printf '%s' "$l"
+})
 prev= last=
 [ -n "$latest" ] || for d in "$codex_home"/sessions/*/*/*; do
   [ -d "$d" ] && { prev=$last; last=$d; }
@@ -93,7 +114,7 @@ fi
 if [ -n "$latest" ] && [ -f "$latest" ]; then
   head -n 1 "$latest" | grep -o '"creator_account_id":"[^"]*"' | head -n 1 | sed 's/^/codex-account /'
   if [ "$mode" = usage ]; then
-    tail -c 65536 "$latest" | grep '"token_count"' | tail -n 5 | sed 's/^/codex-limits /'
+    tail -c 65536 "$latest" | grep '"token_count"' | sed 's/^/codex-limits /'
   fi
 fi
 if [ "$codex_email" = codex-email ] && [ -f "$codex_home/auth.json" ]; then

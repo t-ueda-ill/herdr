@@ -78,12 +78,16 @@ pub struct UsageWindow {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum UsagePlace {
     Host,
+    /// `host` is the alias shown; `login` tells apart users and ssh config
+    /// files that reach one alias, which have different home directories.
     Ssh {
         host: String,
+        login: String,
     },
     Container {
         name: String,
         ssh_host: Option<String>,
+        ssh_login: Option<String>,
     },
 }
 
@@ -91,7 +95,7 @@ impl UsagePlace {
     pub fn label(&self) -> String {
         match self {
             Self::Host => "host".to_owned(),
-            Self::Ssh { host } => host.clone(),
+            Self::Ssh { host, .. } => host.clone(),
             Self::Container { name, .. } => name.clone(),
         }
     }
@@ -101,14 +105,16 @@ impl UsagePlace {
     pub fn location_id(&self) -> String {
         match self {
             Self::Host => "local".to_owned(),
-            Self::Ssh { host } => format!("ssh:{host}"),
+            Self::Ssh { host, .. } => format!("ssh:{host}"),
             Self::Container {
                 name,
                 ssh_host: None,
+                ..
             } => format!("container:{name}"),
             Self::Container {
                 name,
                 ssh_host: Some(host),
+                ..
             } => format!("ssh:{host}/container:{name}"),
         }
     }

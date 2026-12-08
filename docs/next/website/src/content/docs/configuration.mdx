@@ -609,6 +609,8 @@ In an SSH host or container, where `herdr` does not run, write only the usage pa
 { umask 077; mkdir -p ~/.cache/herdr/usage && printf '%s' "$input" | tr -d '\n' | grep -oE '"rate_limits" *: *\{([^{}]*\{[^{}]*\})*[^{}]*\}' | sed 's/^"rate_limits" *: *//' > ~/.cache/herdr/usage/claude.json.tmp && [ -s ~/.cache/herdr/usage/claude.json.tmp ] && mv ~/.cache/herdr/usage/claude.json.tmp ~/.cache/herdr/usage/claude.json; } 2>/dev/null
 ```
 
+Herdr reads `CODEX_HOME` and `CLAUDE_CONFIG_DIR` as the server, or the SSH login, has them. An agent started with another value in its pane is not read separately, as Herdr cannot see a pane's environment.
+
 An account that runs in several places is read in one place and shown once; different accounts get separate rows. A row is named after the part of the account's email before `@`, or the start of its id, in at most six characters. `herdr agent usage` prints each `account_id`; name accounts with it:
 
 ```toml

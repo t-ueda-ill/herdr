@@ -126,6 +126,17 @@ async fn the_poll_wakes_the_server_only_while_an_agent_it_reads_runs() {
 #[cfg(unix)]
 /// Adds a Claude pane whose shell runs on the ssh host `host`.
 fn add_ssh_claude_pane(app: &mut App, host: &str, protected: bool) {
+    add_ssh_agent_pane(app, host, protected, Agent::Claude);
+}
+
+#[cfg(unix)]
+/// Adds a pane running `agent` whose shell runs on the ssh host `host`.
+fn add_ssh_agent_pane(
+    app: &mut App,
+    host: &str,
+    protected: bool,
+    agent: Agent,
+) -> crate::terminal::TerminalId {
     let pane = app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
     app.state.ensure_test_terminals();
     let terminal_id = app.state.workspaces[0].terminal_id(pane).unwrap().clone();
@@ -133,10 +144,11 @@ fn add_ssh_claude_pane(app: &mut App, host: &str, protected: bool) {
     let mut launch = crate::ssh_host::SshLaunch::new(host.into(), None).unwrap();
     launch.protected = protected;
     terminal.ssh = Some(launch);
-    terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
+    terminal.set_detected_state(Some(agent), AgentState::Idle);
     let (mut runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
     runtime.test_set_in_ssh(true);
     app.state.insert_test_runtime(pane, runtime);
+    terminal_id
 }
 
 // Why Unix only: off-host reads are, so Windows never plans one.
@@ -151,6 +163,7 @@ async fn the_poll_reads_usage_once_per_account_and_skips_protected_hosts() {
     add_ssh_claude_pane(&mut app, "secret", true);
     let devbox = UsagePlace::Ssh {
         host: "devbox".into(),
+        login: "devbox".into(),
     };
     let account = Some(AccountInfo {
         id: "u-1".into(),
@@ -173,12 +186,16 @@ async fn the_poll_reads_usage_once_per_account_and_skips_protected_hosts() {
     app.handle_agent_usage_tasks(std::time::Instant::now());
 
     let mut started = app.agent_usage_poll.started.clone();
-    started.sort_by_key(|(place, _)| place.clone());
+    started.sort_by_key(|(place, ..)| place.clone());
     assert_eq!(
         started,
         vec![
-            (UsagePlace::Host, ReadMode::Usage),
-            (devbox, ReadMode::Identity),
+            (
+                UsagePlace::Host,
+                ReadMode::Usage,
+                [UsageAgent::Claude].into()
+            ),
+            (devbox, ReadMode::Identity, Default::default()),
         ]
     );
 }
@@ -231,9 +248,10 @@ async fn a_new_agent_is_read_at_once_without_waiting_for_the_next_poll() {
 
     add_ssh_claude_pane(&mut app, "devbox", false);
     app.handle_agent_usage_tasks(now + std::time::Duration::from_secs(2));
-    assert!(app.agent_usage_poll.started.iter().any(|(place, _)| *place
+    assert!(app.agent_usage_poll.started.iter().any(|(place, ..)| *place
         == crate::agent_usage::UsagePlace::Ssh {
-            host: "devbox".into()
+            host: "devbox".into(),
+            login: "devbox".into(),
         }));
 }
 
@@ -257,4 +275,94 @@ async fn usage_settings_follow_their_own_section_on_reload() {
         app.state.agent_usage_labels.get("u-1").map(String::as_str),
         Some("work")
     );
+}
+
+// Why Unix only: off-host reads are, so Windows never plans one.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_place_reads_usage_only_for_the_agents_it_reads_accounts_for() {
+    use crate::agent_usage::read::ReadMode;
+    use crate::agent_usage::{AccountInfo, UsageAgent, UsagePlace};
+
+    let (mut app, _pane) = app_with_claude_pane();
+    add_ssh_claude_pane(&mut app, "devbox", false);
+    add_ssh_agent_pane(&mut app, "devbox", false, Agent::Codex);
+    let devbox = UsagePlace::Ssh {
+        host: "devbox".into(),
+        login: "devbox".into(),
+    };
+    let now = crate::protocol::usage_now();
+    for place in [&UsagePlace::Host, &devbox] {
+        app.state.agent_usage.record_identity(
+            UsageAgent::Claude,
+            place,
+            Some(AccountInfo {
+                id: "u-1".into(),
+                email: None,
+            }),
+            now,
+        );
+    }
+
+    app.handle_agent_usage_tasks(std::time::Instant::now());
+
+    let mut started = app.agent_usage_poll.started.clone();
+    started.sort_by_key(|(place, ..)| place.clone());
+    assert_eq!(
+        started,
+        vec![
+            (
+                UsagePlace::Host,
+                ReadMode::Usage,
+                [UsageAgent::Claude].into()
+            ),
+            (devbox, ReadMode::Usage, [UsageAgent::Codex].into()),
+        ]
+    );
+}
+
+// Why Unix only: off-host reads are, so Windows never plans one.
+#[cfg(unix)]
+#[tokio::test]
+async fn users_of_one_ssh_alias_are_read_as_different_places() {
+    let (mut app, _pane) = app_with_claude_pane();
+    add_ssh_claude_pane(&mut app, "alice@devbox", false);
+    add_ssh_claude_pane(&mut app, "bob@devbox", false);
+
+    app.handle_agent_usage_tasks(std::time::Instant::now());
+
+    let mut logins: Vec<String> = app
+        .agent_usage_poll
+        .started
+        .iter()
+        .filter_map(|(place, ..)| match place {
+            crate::agent_usage::UsagePlace::Ssh { host, login } => {
+                assert_eq!(host, "devbox");
+                Some(login.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    logins.sort();
+    assert_eq!(logins, ["alice@devbox", "bob@devbox"]);
+}
+
+#[tokio::test]
+async fn an_agent_replacing_another_in_a_terminal_is_read_at_once() {
+    let (mut app, _pane) = app_with_claude_pane();
+    let now = std::time::Instant::now();
+    app.handle_agent_usage_tasks(now);
+    let reads = app.agent_usage_poll.started.len();
+    assert_eq!(reads, 1);
+    app.agent_usage_poll.in_flight.clear();
+
+    let terminal_id = app.state.terminals.keys().next().unwrap().clone();
+    app.state
+        .terminals
+        .get_mut(&terminal_id)
+        .unwrap()
+        .set_detected_state(Some(Agent::Codex), AgentState::Idle);
+    app.handle_agent_usage_tasks(now + std::time::Duration::from_secs(1));
+
+    assert_eq!(app.agent_usage_poll.started.len(), reads + 1);
 }

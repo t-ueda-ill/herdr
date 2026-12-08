@@ -48,20 +48,26 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+fn set_modified(path: &Path, at: std::time::SystemTime) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(at)
+        .unwrap();
+}
+
 fn fixture_home(label: &str) -> TempDir {
     let home = TempDir::new(label);
     let old = home.join(".codex/sessions/2026/12/07/rollout-2026-12-07T10-00-00-old.jsonl");
     let new = home.join(".codex/sessions/2026/12/08/rollout-2026-12-08T10-00-00-new.jsonl");
     write(&old, OLD_ROLLOUT);
     write(&new, NEW_ROLLOUT);
-    // Why set the times: the newest file wins by modification time.
-    let past = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
-    std::fs::File::options()
-        .write(true)
-        .open(&old)
-        .unwrap()
-        .set_modified(past)
-        .unwrap();
+    // Why set the times: the newest file wins by modification time, and a
+    // file a test writes later must be newer than both.
+    let now = std::time::SystemTime::now();
+    set_modified(&old, now - std::time::Duration::from_secs(3600));
+    set_modified(&new, now - std::time::Duration::from_secs(1800));
     write(&home.join(".claude.json"), CLAUDE_JSON);
     write(&home.join(CLAUDE_USAGE_FILE), CLAUDE_STATUSLINE_INPUT);
     home
@@ -312,5 +318,82 @@ fn the_remote_script_finds_a_resumed_session_in_an_old_date_folder() {
     assert_eq!(
         read.codex.account.map(|account| account.id).as_deref(),
         Some("acct-resumed")
+    );
+}
+
+#[test]
+fn a_read_keeps_the_usage_only_of_the_agents_it_reads_for() {
+    let read =
+        expected(ReadMode::Usage).with_windows_of(&[crate::agent_usage::UsageAgent::Codex].into());
+
+    assert_eq!(read.claude.windows, None);
+    assert_eq!(
+        read.claude.account,
+        expected(ReadMode::Usage).claude.account
+    );
+    assert_eq!(read.codex, expected(ReadMode::Usage).codex);
+}
+
+/// Limits events with no limits after the last that has them, as Codex
+/// writes when a reply carries none.
+fn rollout_with_empty_limits_last() -> String {
+    let empty = r#"{"type":"event_msg","payload":{"type":"token_count","rate_limits":null}}"#;
+    let mut text = NEW_ROLLOUT.to_owned();
+    for _ in 0..6 {
+        text.push_str(empty);
+        text.push('\n');
+    }
+    text
+}
+
+#[test]
+fn the_host_read_finds_limits_before_events_without_them() {
+    let home = fixture_home("usage-empty-limits");
+    write(
+        &home.join(".codex/sessions/2026/12/08/rollout-2026-12-08T10-00-00-new.jsonl"),
+        &rollout_with_empty_limits_last(),
+    );
+
+    assert_eq!(
+        read_host(home.path(), |_| None, ReadMode::Usage, false),
+        expected(ReadMode::Usage)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_remote_script_finds_limits_before_events_without_them() {
+    let home = fixture_home("usage-script-empty-limits");
+    write(
+        &home.join(".codex/sessions/2026/12/08/rollout-2026-12-08T10-00-00-new.jsonl"),
+        &rollout_with_empty_limits_last(),
+    );
+
+    let output = run_script(home.path(), ReadMode::Usage);
+    assert_eq!(
+        parse_script_output(&output, ReadMode::Usage),
+        expected(ReadMode::Usage)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn the_remote_script_finds_the_newest_of_many_recent_sessions() {
+    let home = fixture_home("usage-script-many");
+    let day = home.join(".codex/sessions/2026/12/06");
+    let older = std::time::SystemTime::now() - std::time::Duration::from_secs(2400);
+    for index in 0..300 {
+        let path = day.join(format!(
+            "rollout-2026-12-06T10-00-00-{index:04}-{}.jsonl",
+            "x".repeat(200)
+        ));
+        write(&path, &NEW_ROLLOUT.replace("acct-9f3a21bc", "acct-older"));
+        set_modified(&path, older);
+    }
+
+    let output = run_script(home.path(), ReadMode::Identity);
+    assert_eq!(
+        parse_script_output(&output, ReadMode::Identity),
+        expected(ReadMode::Identity)
     );
 }
