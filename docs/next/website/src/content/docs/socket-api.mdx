@@ -726,7 +726,7 @@ Read failures in a container or over SSH show in the browser as the page, not as
 { "id": "u1", "method": "agent.report_usage", "params": { "pane_id": "w1:p2", "agent": "claude", "windows": [{ "window_minutes": 300, "used_percent": 42, "resets_at": 1796301952 }] } }
 ```
 
-`usage` takes no params and answers `agent_usage` with `accounts`, one for each account with a running `claude` or `codex` agent: `agent`, `account_label`, `account_id` (absent until Herdr has read the account), `locations` (ids as `agent list --location` takes), and `windows`. `report_usage` takes `pane_id`, `agent` (`claude` or `codex`), and `windows`, records them for the account where that pane runs, and answers `ok`. A window with an earlier reset than the one Herdr has is ignored. It refuses an unknown `agent` with `invalid_agent` and an unknown pane with `pane_not_found`.
+`usage` takes no params and answers `agent_usage` with `accounts`, one for each account with a running `claude` or `codex` agent: `agent`, `account_label`, `account_id` (absent until Herdr has read the account), `locations` (ids as `agent list --location` takes), and `windows`. `report_usage` takes `pane_id`, `agent` (`claude` or `codex`), and `windows`, records them for the account where that pane runs, and answers `ok`. A window with an earlier reset than the one Herdr has is ignored. It refuses an unknown `agent` with `invalid_agent`. A pane that no longer exists counts as this host, as only local processes reach the socket; a Claude Code background session keeps the pane id of the pane that started it.
 
 ## Prompt tasks
 

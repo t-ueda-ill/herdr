@@ -1685,7 +1685,7 @@ fn semantic_notifications_use_client_policy_and_stable_navigation_targets() {
 }
 
 #[test]
-fn a_click_on_the_usage_heading_steps_the_style_and_is_remembered() {
+fn a_click_on_an_account_row_of_the_usage_steps_the_style_and_is_remembered() {
     let path = std::env::temp_dir().join(format!(
         "herdr-shell-usage-style-{}-{}.json",
         std::process::id(),
@@ -1710,14 +1710,14 @@ fn a_click_on_the_usage_heading_steps_the_style_and_is_remembered() {
     state.set_snapshot(Box::new(projected));
     state.set_pane_surface(surface());
     state.compose(106, 30).expect("agent sidebar frame");
-    let [heading] = state.hits.usage_headings[..] else {
-        panic!("one usage heading: {:?}", state.hits.usage_headings);
+    let [_heading, account] = state.hits.usage_rows[..] else {
+        panic!("a heading and an account row: {:?}", state.hits.usage_rows);
     };
 
     let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: heading.x + 1,
-        row: heading.y,
+        column: account.right() - 1,
+        row: account.y,
         modifiers: KeyModifiers::empty(),
     })]);
 

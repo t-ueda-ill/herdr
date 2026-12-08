@@ -148,8 +148,8 @@ fn window_spans(
     ]
 }
 
-/// Draws the rows from the top of `area` and records each heading for a
-/// click. Returns how many rows it used.
+/// Draws the rows from the top of `area` and records each row for a click
+/// that steps the style. Returns how many rows it used.
 pub(super) fn render(
     buffer: &mut Buffer,
     area: Rect,
@@ -168,9 +168,8 @@ pub(super) fn render(
     let mut used = 0;
     for line in lines.iter().take(area.height as usize) {
         let y = area.y + used;
-        if config.mouse_capture && line.first().is_some_and(|part| part.tone == Tone::Heading) {
-            hits.usage_headings
-                .push(Rect::new(area.x, y, area.width, 1));
+        if config.mouse_capture {
+            hits.usage_rows.push(Rect::new(area.x, y, area.width, 1));
         }
         let mut x = area.x;
         for part in line {

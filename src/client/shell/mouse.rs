@@ -2255,9 +2255,9 @@ impl ClientShellState {
                 }
                 if self
                     .hits
-                    .usage_headings
+                    .usage_rows
                     .iter()
-                    .any(|heading| super::contains(*heading, point))
+                    .any(|row| super::contains(*row, point))
                 {
                     self.config.agent_usage_style = self.config.agent_usage_style.next();
                     self.agent_usage_style_manual = true;

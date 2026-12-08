@@ -1,4 +1,4 @@
-use crate::agent_usage::{UsageAgent, UsageWindow};
+use crate::agent_usage::{UsageAgent, UsagePlace, UsageWindow};
 use crate::api::schema::{
     AgentReportUsageParams, AgentUsageInfo, AgentUsageWindowInfo, ResponseResult,
 };
@@ -42,20 +42,13 @@ impl App {
                 format!("agent {} has no usage herdr can show", params.agent),
             );
         };
-        let Some((ws_idx, pane_id)) = self.parse_pane_id(&params.pane_id) else {
-            return encode_error(
-                id,
-                "pane_not_found",
-                format!("pane {} not found", params.pane_id),
-            );
-        };
-        let Some(place) = self.pane_usage_place(ws_idx, pane_id) else {
-            return encode_error(
-                id,
-                "pane_not_found",
-                format!("pane {} not found", params.pane_id),
-            );
-        };
+        // Why this host for a pane that is gone: only processes here reach
+        // the socket, and a Claude Code background session keeps the pane id
+        // of the pane that started its daemon after that pane closes.
+        let place = self
+            .parse_pane_id(&params.pane_id)
+            .and_then(|(ws_idx, pane_id)| self.pane_usage_place(ws_idx, pane_id))
+            .unwrap_or(UsagePlace::Host);
         let windows = params
             .windows
             .into_iter()

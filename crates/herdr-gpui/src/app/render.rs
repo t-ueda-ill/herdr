@@ -429,6 +429,12 @@ impl HerdrApp {
         };
         let mut block = div()
             .id("agent-usage")
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings.usage_style = this.settings.usage_style.next();
+                this.save_settings();
+                cx.notify();
+            }))
             .mt_auto()
             .flex()
             .flex_col()
@@ -439,20 +445,13 @@ impl HerdrApp {
             .border_color(rgb(color::border()))
             .text_xs();
         let mut previous: Option<&str> = None;
-        for (index, account) in usage.iter().enumerate() {
+        for account in usage {
             if previous != Some(account.agent.as_str()) {
                 block = block.child(
                     div()
-                        .id(("usage-heading", index))
-                        .cursor_pointer()
                         .text_color(rgb(color::muted()))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(account.agent.clone())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.settings.usage_style = this.settings.usage_style.next();
-                            this.save_settings();
-                            cx.notify();
-                        })),
+                        .child(account.agent.clone()),
                 );
                 previous = Some(account.agent.as_str());
             }

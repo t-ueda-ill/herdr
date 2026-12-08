@@ -645,7 +645,7 @@ worktree コマンドはライフサイクルイベントも発行します。`w
 { "id": "u1", "method": "agent.report_usage", "params": { "pane_id": "w1:p2", "agent": "claude", "windows": [{ "window_minutes": 300, "used_percent": 42, "resets_at": 1796301952 }] } }
 ```
 
-`usage` は引数を取らず、`agent_usage` と `accounts` で答えます。`accounts` は `claude` か `codex` が動いているアカウントごとに、`agent`、`account_label`、`account_id`（Herdr がアカウントを読むまでは無い）、`locations`（`agent list --location` が取る id）、`windows` を持ちます。`report_usage` は `pane_id`、`agent`（`claude` か `codex`）、`windows` を取り、そのペインが動く場所のアカウントの使用量として記録し、`ok` で答えます。Herdr が持つ枠よりリセットが早い枠は無視します。知らない `agent` は `invalid_agent`、知らないペインは `pane_not_found` で断ります。
+`usage` は引数を取らず、`agent_usage` と `accounts` で答えます。`accounts` は `claude` か `codex` が動いているアカウントごとに、`agent`、`account_label`、`account_id`（Herdr がアカウントを読むまでは無い）、`locations`（`agent list --location` が取る id）、`windows` を持ちます。`report_usage` は `pane_id`、`agent`（`claude` か `codex`）、`windows` を取り、そのペインが動く場所のアカウントの使用量として記録し、`ok` で答えます。Herdr が持つ枠よりリセットが早い枠は無視します。知らない `agent` は `invalid_agent` で断ります。もう無いペインはこのホストとして扱います。ソケットに届くのはこのホストのプロセスだけで、Claude Code のバックグラウンドセッションは起動したペインの id を持ち続けるためです。
 
 ## プロンプトタスク
 

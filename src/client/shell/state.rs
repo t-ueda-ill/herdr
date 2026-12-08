@@ -119,8 +119,8 @@ pub(super) struct ShellHitMap {
     pub(super) agent_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) agent_max_scroll: usize,
     pub(super) agent_sort_toggle: Rect,
-    /// The agent kind headings of the usage rows; a click steps the style.
-    pub(super) usage_headings: Vec<Rect>,
+    /// The usage rows, headings and accounts; a click steps the style.
+    pub(super) usage_rows: Vec<Rect>,
     pub(super) sidebar_divider: Rect,
     /// The line between the docked files region and the terminals.
     pub(super) files_divider: Rect,
