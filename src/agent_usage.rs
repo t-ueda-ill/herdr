@@ -84,8 +84,12 @@ pub enum UsagePlace {
         host: String,
         login: String,
     },
+    /// `name` is the reference shown; `instance` tells apart Compose
+    /// replicas and `docker exec` users, which have different home
+    /// directories.
     Container {
         name: String,
+        instance: String,
         ssh_host: Option<String>,
         ssh_login: Option<String>,
     },

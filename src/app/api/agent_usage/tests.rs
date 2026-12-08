@@ -366,3 +366,50 @@ async fn an_agent_replacing_another_in_a_terminal_is_read_at_once() {
 
     assert_eq!(app.agent_usage_poll.started.len(), reads + 1);
 }
+
+// Why Unix only: off-host reads are, so Windows never plans one.
+#[cfg(unix)]
+#[tokio::test]
+async fn replicas_of_one_compose_service_are_read_as_different_places() {
+    let (mut app, _pane) = app_with_claude_pane();
+    for id in ["cid-1", "cid-2"] {
+        let pane = app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
+        app.state.ensure_test_terminals();
+        let terminal_id = app.state.workspaces[0].terminal_id(pane).unwrap().clone();
+        let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
+        terminal.container = Some(crate::container::ContainerLaunch {
+            reference: crate::container::ContainerRef::Compose {
+                project: "app".into(),
+                service: "web".into(),
+            },
+            canonical: "app/web".into(),
+            id: id.into(),
+            workdir: None,
+            start_dir: None,
+            user: None,
+            shell: crate::container::ContainerShell::BashOrSh,
+            ssh: None,
+        });
+        terminal.set_detected_state(Some(Agent::Claude), AgentState::Idle);
+        let (mut runtime, _rx) = crate::terminal::TerminalRuntime::test_with_channel(80, 24);
+        runtime.test_set_in_container(true);
+        app.state.insert_test_runtime(pane, runtime);
+    }
+
+    app.handle_agent_usage_tasks(std::time::Instant::now());
+
+    let mut instances: Vec<String> = app
+        .agent_usage_poll
+        .started
+        .iter()
+        .filter_map(|(place, ..)| match place {
+            crate::agent_usage::UsagePlace::Container { name, instance, .. } => {
+                assert_eq!(name, "app/web");
+                Some(instance.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    instances.sort();
+    assert_eq!(instances, ["cid-1", "cid-2"]);
+}
