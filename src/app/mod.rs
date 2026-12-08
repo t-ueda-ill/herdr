@@ -5,6 +5,8 @@
 
 pub(crate) mod actions;
 mod agent_resume;
+mod agent_usage;
+pub(crate) use agent_usage::client_shell_usage;
 #[cfg(test)]
 mod agent_suspend_tests;
 pub(crate) mod agent_view;
@@ -175,6 +177,7 @@ pub struct App {
     tab_bar_datetimes: Vec<tab_bar_status::TabBarDatetimeRuntime>,
     tab_bar_commands: Vec<tab_bar_status::TabBarCommandRuntime>,
     next_tab_bar_datetime_refresh: Option<Instant>,
+    agent_usage_poll: agent_usage::AgentUsagePoll,
     /// Parsed `ui.window_title` plus the hostname resolved when it was applied.
     window_title_template: Option<(crate::config::WindowTitleTemplate, String)>,
     pub(crate) persist_pane_history: bool,
@@ -570,6 +573,9 @@ impl App {
             show_agent_labels_on_pane_borders: config.ui.show_agent_labels_on_pane_borders,
             tab_bar_right: Vec::new(),
             tab_bar_right_separator: String::new(),
+            agent_usage: Default::default(),
+            agent_usage_labels: config.agent_usage.account_labels.clone(),
+            agent_usage_read_codex_email: config.agent_usage.read_codex_email,
             reveal_hidden_cursor_for_cjk_ime: config.experimental.reveal_hidden_cursor_for_cjk_ime,
             cjk_ime_agent_filter_configured: !config.experimental.cjk_ime_agents.is_empty(),
             cjk_ime_agents: parse_cjk_ime_agents(&config.experimental.cjk_ime_agents),
@@ -705,6 +711,7 @@ impl App {
             tab_bar_datetimes: Vec::new(),
             tab_bar_commands: Vec::new(),
             next_tab_bar_datetime_refresh: None,
+            agent_usage_poll: agent_usage::AgentUsagePoll::default(),
             window_title_template: None,
             persist_pane_history: config.experimental.pane_history,
             last_render_at: None,
@@ -959,6 +966,8 @@ impl App {
                     &config.ui.tab_bar_right_separator,
                 );
                 self.configure_window_title(&config.ui.window_title);
+                self.state.agent_usage_labels = config.agent_usage.account_labels.clone();
+                self.set_agent_usage_read_codex_email(config.agent_usage.read_codex_email);
                 self.state.agent_panel_sort =
                     agent_panel_sort_from_config(config.ui.agent_panel_sort);
                 self.state.sidebar_agents = config.ui.sidebar.agents.clone();

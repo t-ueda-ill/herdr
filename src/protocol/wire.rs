@@ -965,6 +965,10 @@ pub struct ClientShellSnapshot {
     pub panes: Vec<ClientShellPane>,
     pub agents: Vec<ClientShellAgent>,
     pub commands: Vec<ClientShellCommand>,
+    /// Usage windows of the accounts with a running agent. Older servers
+    /// leave it out, which reads as no usage to show.
+    #[serde(default)]
+    pub agent_usage: Vec<ClientShellAgentUsage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1162,6 +1166,84 @@ pub struct ClientShellAgent {
     pub state_labels: Vec<(String, String)>,
     pub tokens: Vec<(String, String)>,
     pub focused: bool,
+}
+
+/// One account's rate-limit usage: `agent` is `claude` or `codex`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientShellAgentUsage {
+    pub agent: String,
+    pub account_label: String,
+    pub windows: Vec<ClientShellUsageWindow>,
+}
+
+/// Times are epoch seconds so the client formats them, and a reset passing
+/// never makes the server rebuild the snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientShellUsageWindow {
+    pub minutes: u32,
+    pub used_percent: u8,
+    pub resets_at: i64,
+}
+
+/// Usage from which a window is drawn as a warning, then as a danger.
+pub const USAGE_WARN_PERCENT: u8 = 80;
+pub const USAGE_DANGER_PERCENT: u8 = 95;
+
+impl ClientShellUsageWindow {
+    /// Windows up to a day long show the reset as `HH:MM`; longer ones show
+    /// the weekday, which is unambiguous within the week the window lasts.
+    pub const CLOCK_WINDOW_MINUTES: u32 = 24 * 60;
+
+    /// Cells the reset label takes: `14:30` or `Fri`.
+    pub fn reset_cells(&self) -> usize {
+        if self.minutes <= Self::CLOCK_WINDOW_MINUTES {
+            5
+        } else {
+            3
+        }
+    }
+
+    pub fn passed(&self, now: i64) -> bool {
+        self.resets_at <= now
+    }
+
+    /// The reset in local time, `None` once it has passed.
+    pub fn reset_label(&self, now: i64) -> Option<String> {
+        self.reset_label_at(now, crate::platform::local_datetime_at)
+    }
+
+    /// [`Self::reset_label`] with the clock zone given, for tests.
+    pub fn reset_label_at(
+        &self,
+        now: i64,
+        local_at: impl Fn(i64) -> Option<time::PrimitiveDateTime>,
+    ) -> Option<String> {
+        if self.passed(now) {
+            return None;
+        }
+        let local = local_at(self.resets_at)?;
+        Some(if self.minutes <= Self::CLOCK_WINDOW_MINUTES {
+            format!("{:02}:{:02}", local.hour(), local.minute())
+        } else {
+            match local.weekday() {
+                time::Weekday::Monday => "Mon",
+                time::Weekday::Tuesday => "Tue",
+                time::Weekday::Wednesday => "Wed",
+                time::Weekday::Thursday => "Thu",
+                time::Weekday::Friday => "Fri",
+                time::Weekday::Saturday => "Sat",
+                time::Weekday::Sunday => "Sun",
+            }
+            .to_owned()
+        })
+    }
+}
+
+/// Now in epoch seconds, the clock usage windows are compared with.
+pub fn usage_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
 }
 
 /// Origin-relative geometry for one pane in a rendered pane surface.
@@ -2943,6 +3025,7 @@ mod tests {
                 action: ClientShellCommandAction::Shell,
                 description: Some("deploy".into()),
             }],
+            agent_usage: Vec::new(),
         }));
         let encoded = bincode::serde::encode_to_vec(&msg, bincode::config::standard()).unwrap();
         let (decoded, _): (ServerMessage, _) =

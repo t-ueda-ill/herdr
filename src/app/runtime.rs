@@ -174,6 +174,7 @@ impl App {
             self.session_save_deadline,
             self.task_save.deadline,
             self.next_tab_bar_status_deadline(),
+            self.next_agent_usage_deadline(),
             render_deadline,
         ]
         .into_iter()

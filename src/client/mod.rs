@@ -2695,6 +2695,13 @@ async fn run_client_loop(
                 ) {
                     present_shell_repaint(&mut state);
                 }
+                if state
+                    .shell
+                    .as_mut()
+                    .is_some_and(|shell| shell.take_usage_reset_redraw())
+                {
+                    present_shell_repaint(&mut state);
+                }
                 #[cfg(unix)]
                 if let Ok(mut matcher) = state.direct_graphics_response.lock() {
                     matcher.expire();

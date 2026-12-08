@@ -1655,6 +1655,30 @@
           ],
           "type": "object"
         },
+        "AgentReportUsageParams": {
+          "description": "Usage the agent in `pane_id` read itself, such as Claude's statusline\ninput. The account is the one herdr found where that pane runs.",
+          "properties": {
+            "agent": {
+              "description": "`claude` or `codex`.",
+              "type": "string"
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "windows": {
+              "items": {
+                "$ref": "#/schemas/request/$defs/AgentUsageWindowInfo"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "pane_id",
+            "agent",
+            "windows"
+          ],
+          "type": "object"
+        },
         "AgentSendKeysParams": {
           "properties": {
             "keys": {
@@ -1725,6 +1749,34 @@
           },
           "required": [
             "target"
+          ],
+          "type": "object"
+        },
+        "AgentUsageWindowInfo": {
+          "properties": {
+            "resets_at": {
+              "description": "Unix epoch seconds.",
+              "format": "int64",
+              "type": "integer"
+            },
+            "used_percent": {
+              "description": "0 to 100.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "window_minutes": {
+              "description": "300 for the 5h window, 10080 for the 1w window.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "window_minutes",
+            "used_percent",
+            "resets_at"
           ],
           "type": "object"
         },
@@ -8933,6 +8985,38 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.usage",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.report_usage",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentReportUsageParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -9406,6 +9490,74 @@
             "unknown"
           ],
           "type": "string"
+        },
+        "AgentUsageInfo": {
+          "description": "One account of one agent kind. Only accounts with a running agent are\nlisted.",
+          "properties": {
+            "account_id": {
+              "description": "The key for `[agent_usage] account_labels`. Absent until herdr has\nread the account.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "account_label": {
+              "description": "The configured name, else the start of the account's email or id.",
+              "type": "string"
+            },
+            "agent": {
+              "description": "`claude` or `codex`.",
+              "type": "string"
+            },
+            "locations": {
+              "description": "Where this account's agents run, as `agent list --location` takes.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "windows": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/AgentUsageWindowInfo"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "agent",
+            "account_label",
+            "locations",
+            "windows"
+          ],
+          "type": "object"
+        },
+        "AgentUsageWindowInfo": {
+          "properties": {
+            "resets_at": {
+              "description": "Unix epoch seconds.",
+              "format": "int64",
+              "type": "integer"
+            },
+            "used_percent": {
+              "description": "0 to 100.",
+              "format": "uint8",
+              "maximum": 255,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "window_minutes": {
+              "description": "300 for the 5h window, 10080 for the 1w window.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "window_minutes",
+            "used_percent",
+            "resets_at"
+          ],
+          "type": "object"
         },
         "AssistInfo": {
           "properties": {
@@ -14812,6 +14964,25 @@
               "required": [
                 "type",
                 "assist"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "accounts": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/AgentUsageInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "agent_usage",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "accounts"
               ],
               "type": "object"
             }

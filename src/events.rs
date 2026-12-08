@@ -314,6 +314,11 @@ pub enum AppEvent {
         segment_index: usize,
         result: Result<Option<String>, String>,
     },
+    /// A read of the agents' accounts and usage at one place finished.
+    AgentUsageRead {
+        place: crate::agent_usage::UsagePlace,
+        read: crate::agent_usage::read::PlaceRead,
+    },
     /// A plugin action or event command finished.
     PluginCommandFinished {
         log_id: String,

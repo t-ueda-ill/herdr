@@ -68,6 +68,7 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
         }],
         agents: Vec::new(),
         commands: Vec::new(),
+        agent_usage: Vec::new(),
     }
 }
 

@@ -225,7 +225,9 @@ cli_projection! {
 }
 
 pub(crate) enum Operation {
-    List { location: Option<String> },
+    List {
+        location: Option<String>,
+    },
     Get(AgentTarget),
     Focus(AgentTarget),
     Read(AgentReadParams),
@@ -236,7 +238,15 @@ pub(crate) enum Operation {
     Start(AgentStartParams),
     Attach(Attach),
     Explain(Explain),
+    Usage,
+    /// `--from` has one value, which clap checks.
+    ReportUsage {
+        pane: Option<String>,
+    },
 }
+
+/// Inputs `report-usage --from` understands.
+const REPORT_USAGE_SOURCES: &[&str] = &["claude-statusline"];
 
 fn location_filter_arg() -> clap::Arg {
     clap::Arg::new("location")
@@ -278,6 +288,15 @@ pub(crate) fn command() -> Command {
             .override_usage("herdr agent attach <TARGET> [OPTIONS]"))
         .subcommand(leaf("explain", ExplainProjection::arguments(), "Explain agent detection state")
             .group(ArgGroup::new("explain_source").args(["target", "file"]).required(true)))
+        .subcommand(leaf("usage", Vec::new(), "Show 5h and 1w usage per agent account"))
+        .subcommand(leaf("report-usage", vec![
+                clap::Arg::new("from").long("from").value_name("SOURCE").required(true)
+                    .value_parser(clap::builder::PossibleValuesParser::new(REPORT_USAGE_SOURCES))
+                    .help("What stdin holds"),
+                clap::Arg::new("pane").long("pane").value_name("ID")
+                    .help("The agent's pane; defaults to HERDR_PANE_ID"),
+            ], "Report an agent's usage read from stdin")
+            .after_help("For a Claude statusLine command: printf '%s' \"$input\" | herdr agent report-usage --from claude-statusline\nOutside a herdr pane it does nothing."))
 }
 
 pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError> {
@@ -308,6 +327,10 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
         "start" => Operation::Start(AgentStartProjection::from_matches(matches)?),
         "attach" => Operation::Attach(AttachProjection::from_matches(matches)?),
         "explain" => Operation::Explain(ExplainProjection::from_matches(matches)?),
+        "usage" => Operation::Usage,
+        "report-usage" => Operation::ReportUsage {
+            pane: matches.get_one::<String>("pane").cloned(),
+        },
         _ => return Err(ParseError::Usage(format!("unknown agent command: {name}"))),
     })
 }

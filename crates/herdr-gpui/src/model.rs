@@ -2332,6 +2332,7 @@ pub(crate) mod tests_support {
                 agent("p3", "b", "third", AgentStatus::Blocked, 3),
             ],
             commands: Vec::new(),
+            agent_usage: Vec::new(),
         }
     }
 

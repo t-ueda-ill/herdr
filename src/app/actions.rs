@@ -1821,6 +1821,7 @@ impl AppState {
             AppEvent::SshOpenFinished(_) => Vec::new(),
             AppEvent::SshHostsFinished(_) => Vec::new(),
             AppEvent::TabBarCommandFinished { .. } => Vec::new(),
+            AppEvent::AgentUsageRead { .. } => Vec::new(),
             AppEvent::PluginCommandFinished { .. } => Vec::new(),
         }
     }

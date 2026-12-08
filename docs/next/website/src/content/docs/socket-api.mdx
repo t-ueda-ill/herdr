@@ -109,7 +109,7 @@ Raw socket method names use dot notation:
 | Pane | `pane.split`, `pane.split_inherit`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.declare_agent`, `pane.close`, `pane.reconnect`, `pane.wait_for_output` |
 | Popup | `popup.close` |
 | Layout | `layout.export`, `layout.apply`, `layout.set_split_ratio` |
-| Agent | `agent.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.start`, `agent.view.set`, `agent.view.clear` |
+| Agent | `agent.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.start`, `agent.view.set`, `agent.view.clear`, `agent.usage`, `agent.report_usage` |
 | Assist | `assist.products`, `assist.list`, `assist.start`, `assist.refresh` |
 | Task | `task.submit`, `task.get`, `task.list`, `task.wait`, `task.cancel`, `task.result` |
 | Events | `events.subscribe`, `events.wait` |
@@ -717,6 +717,16 @@ Read failures in a container or over SSH show in the browser as the page, not as
 | `assist_start_failed` | the CLI could not be started |
 | `assist_not_found` | the pane has no assist, or the assist has closed |
 | `assist_target_closed` | the pane the assist reads has closed |
+
+### Agent usage
+
+`agent.usage` and `agent.report_usage` carry the 5-hour and 1-week usage shown in the sidebar; `herdr agent usage` and `herdr agent report-usage` use them.
+
+```json
+{ "id": "u1", "method": "agent.report_usage", "params": { "pane_id": "w1:p2", "agent": "claude", "windows": [{ "window_minutes": 300, "used_percent": 42, "resets_at": 1796301952 }] } }
+```
+
+`usage` takes no params and answers `agent_usage` with `accounts`, one for each account with a running `claude` or `codex` agent: `agent`, `account_label`, `account_id` (absent until Herdr has read the account), `locations` (ids as `agent list --location` takes), and `windows`. `report_usage` takes `pane_id`, `agent` (`claude` or `codex`), and `windows`, records them for the account where that pane runs, and answers `ok`. A window with an earlier reset than the one Herdr has is ignored. It refuses an unknown `agent` with `invalid_agent` and an unknown pane with `pane_not_found`.
 
 ## Prompt tasks
 

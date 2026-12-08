@@ -392,6 +392,91 @@ impl HerdrApp {
             .into_any_element()
     }
 
+    /// The shown machine's agent accounts with their 5h and 1w usage, kept
+    /// at the bottom of the spaces so it does not scroll away with them.
+    fn render_agent_usage(&self) -> Option<AnyElement> {
+        let usage = &self.model.snapshot.as_ref()?.agent_usage;
+        if usage.is_empty() {
+            return None;
+        }
+        let now = herdr::protocol::usage_now();
+        let cell = |window: Option<&herdr::protocol::ClientShellUsageWindow>| {
+            let Some(window) = window else {
+                return div().w(px(64.));
+            };
+            let Some(reset) = window.reset_label(now) else {
+                return div().w(px(64.)).text_color(rgb(color::muted())).child("–");
+            };
+            let tone = if window.used_percent >= herdr::protocol::USAGE_DANGER_PERCENT {
+                color::blocked()
+            } else if window.used_percent >= herdr::protocol::USAGE_WARN_PERCENT {
+                color::working()
+            } else {
+                color::text()
+            };
+            div()
+                .w(px(64.))
+                .flex()
+                .flex_row()
+                .gap_1()
+                .child(
+                    div()
+                        .text_color(rgb(tone))
+                        .child(format!("{}%", window.used_percent)),
+                )
+                .child(div().text_color(rgb(color::muted())).child(reset))
+        };
+        let mut block = div()
+            .id("agent-usage")
+            .mt_auto()
+            .flex()
+            .flex_col()
+            .gap_px()
+            .px_4()
+            .py_2()
+            .border_t_1()
+            .border_color(rgb(color::border()))
+            .text_xs();
+        let mut previous: Option<&str> = None;
+        for account in usage {
+            if previous != Some(account.agent.as_str()) {
+                block = block.child(
+                    div()
+                        .text_color(rgb(color::muted()))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child(account.agent.clone()),
+                );
+                previous = Some(account.agent.as_str());
+            }
+            let mut windows = account.windows.clone();
+            windows.sort_by_key(|window| window.minutes);
+            let five_hours = windows.iter().find(|window| {
+                window.minutes <= herdr::protocol::ClientShellUsageWindow::CLOCK_WINDOW_MINUTES
+            });
+            let longer = windows.iter().find(|window| {
+                window.minutes > herdr::protocol::ClientShellUsageWindow::CLOCK_WINDOW_MINUTES
+            });
+            block = block.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_2()
+                    .pl_2()
+                    .child(
+                        div()
+                            .w(px(56.))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_color(rgb(color::muted()))
+                            .child(account.account_label.clone()),
+                    )
+                    .child(cell(five_hours))
+                    .child(cell(longer)),
+            );
+        }
+        Some(block.into_any_element())
+    }
+
     /// The field naming a terminal tab or a space, over the top of the main
     /// area. Why over it: pushing the terminals down would resize every
     /// pane for a moment's typing.
@@ -992,7 +1077,12 @@ impl Render for HerdrApp {
                                         .border_r_1()
                                         .border_color(rgb(color::border()))
                                         .child(self.render_layer_switch(cx))
-                                        .child(rail_body),
+                                        .child(rail_body)
+                                        .children(
+                                            matches!(self.model.layer, Layer::Spaces)
+                                                .then(|| self.render_agent_usage())
+                                                .flatten(),
+                                        ),
                                 ),
                         )
                         .child(

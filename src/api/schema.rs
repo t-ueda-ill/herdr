@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+pub mod agent_usage;
 pub mod agents;
 pub mod assist;
 pub mod commands;
@@ -26,6 +27,7 @@ pub mod tasks;
 pub mod workspaces;
 pub mod worktrees;
 
+pub use agent_usage::*;
 pub use agents::*;
 pub use assist::*;
 pub use commands::*;
@@ -222,6 +224,8 @@ operations::define_operations! {
     AssistList(EmptyParams) => "assist.list", false, true;
     AssistStart(AssistStartParams) => "assist.start", true, true;
     AssistRefresh(AssistRefreshParams) => "assist.refresh", true, true;
+    AgentUsage(EmptyParams) => "agent.usage", false, false;
+    AgentReportUsage(AgentReportUsageParams) => "agent.report_usage", false, false;
 }
 
 #[cfg(test)]

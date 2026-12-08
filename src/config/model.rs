@@ -326,6 +326,7 @@ pub struct Config {
     pub offhost: OffhostConfig,
     pub log: LogConfig,
     pub preview: PreviewConfig,
+    pub agent_usage: AgentUsageConfig,
 }
 
 #[derive(Debug)]
@@ -1149,6 +1150,23 @@ impl Default for OffhostConfig {
             protected_host_prefix: crate::ssh_host::protected::DEFAULT_PREFIX.to_owned(),
         }
     }
+}
+
+/// Rate-limit usage of agent accounts, shown under the agents header.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct AgentUsageConfig {
+    /// Names to show for accounts, keyed by account id: Claude's
+    /// `oauthAccount.accountUuid` in `~/.claude.json`, or Codex's
+    /// `creator_account_id` in its session files. Up to 6 characters show.
+    /// Default: empty, which shows the part of the email before `@` for
+    /// Claude and the first characters of the id for Codex.
+    pub account_labels: std::collections::BTreeMap<String, String>,
+    /// Reads the email of Codex's login from the `id_token` in
+    /// `$CODEX_HOME/auth.json`, here and in SSH and container panes, to name
+    /// its rows like Claude's. The file holds tokens, which are dropped
+    /// unread. Default: false.
+    pub read_codex_email: bool,
 }
 
 /// Browser previews of folders (`herdr preview`, `preview in browser`).

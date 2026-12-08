@@ -412,6 +412,9 @@ pub enum ResponseResult {
     AssistRefreshed {
         assist: super::assist::AssistInfo,
     },
+    AgentUsage {
+        accounts: Vec<super::agent_usage::AgentUsageInfo>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

@@ -580,6 +580,41 @@ herdr pane report-metadata <pane_id> \
 
 サイドバーの行設定は、展開されたデスクトップサイドバーにだけ適用されます。折りたたみ表示とモバイル表示はコンパクトなレイアウトを保ちます。
 
+### エージェントの使用量
+
+Claude Code か Codex がペインで動いている間、サイドバーにアカウントごとの 5 時間と 1 週間の使用量と、それぞれのリセット時刻を表示します。`layout = "panel"` ではエージェントの見出しの下に、それ以外ではフッターの上に出ます。5 時間の枠はリセットの時刻を、1 週間の枠は曜日を表示します。リセットを過ぎた枠は `–` になります。80% で黄色、95% で赤になります。
+
+使用量は 1 分ごとに、エージェント自身のファイルから読みます。サーバーのホストのほか、SSH とコンテナのペインでも読みます。トークンを含むファイルは読まず、[保護する SSH ホスト](#保護する-ssh-ホスト)は読みに行きません。
+
+- Codex: `$CODEX_HOME/sessions`（既定は `~/.codex/sessions`）の最新のセッションファイル。
+- Claude: `~/.claude.json` のアカウントと、statusLine コマンドが受け取る使用量。Claude は使用量を statusLine コマンドにしか渡さないため、statusLine のスクリプトに 1 行足します。次の行は、スクリプトが入力を `input=$(cat)` で読んでいる前提です。どちらも `jq` は要りません。
+
+サーバーのホストでは、直接報告します。
+
+```sh
+printf '%s' "$input" | herdr agent report-usage --from claude-statusline >/dev/null 2>&1 &
+```
+
+`herdr` が動かない SSH ホストやコンテナでは、入力のうち使用量の部分だけを、自分だけが読める権限で、Herdr がそこで読むファイルに書きます。
+
+```sh
+{ umask 077; mkdir -p ~/.cache/herdr/usage && printf '%s' "$input" | tr -d '\n' | grep -oE '"rate_limits" *: *\{([^{}]*\{[^{}]*\})*[^{}]*\}' | sed 's/^"rate_limits" *: *//' > ~/.cache/herdr/usage/claude.json.tmp && [ -s ~/.cache/herdr/usage/claude.json.tmp ] && mv ~/.cache/herdr/usage/claude.json.tmp ~/.cache/herdr/usage/claude.json; } 2>/dev/null
+```
+
+複数の場所で動く同じアカウントは 1 か所でだけ読み、1 行で表示します。アカウントが違えば行を分けます。行の名前は、アカウントのメールアドレスの `@` より前、または id の先頭で、6 文字までです。`herdr agent usage` が表示する `account_id` で名前を付けられます。
+
+```toml
+[agent_usage]
+account_labels = { "acct-9f3a21bc" = "work" }
+```
+
+Codex はメールアドレスを、トークンと同じ `$CODEX_HOME/auth.json` にしか持たないため、既定では Codex の行は id で名前が付きます。`read_codex_email = true` にすると、サーバーのホストと SSH・コンテナのペインで、そこにある `id_token` の email クレームを読み、Claude と同じように名前を付けます。Herdr はトークンを使わずに捨て、リモートの読み取りが返すのはアカウント id とメールアドレスだけです。メールアドレスは、ログイン中のアカウントが最新のセッションのアカウントと同じときだけ使います。
+
+```toml
+[agent_usage]
+read_codex_email = true
+```
+
 ## 通知
 
 Herdr は、バックグラウンドのエージェントが完了したり入力を必要としたりしたときに通知できます:

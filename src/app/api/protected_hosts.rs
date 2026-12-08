@@ -207,6 +207,7 @@ pub(crate) fn api_refs(method: &Method) -> Vec<ApiRef<'_>> {
         | Method::TabList(_)
         | Method::TabGet(_)
         | Method::AgentList(_)
+        | Method::AgentUsage(_)
         | Method::AgentGet(_)
         | Method::AgentWait(_)
         | Method::TaskList(_)
@@ -432,6 +433,7 @@ pub(crate) fn api_refs(method: &Method) -> Vec<ApiRef<'_>> {
         Method::PaneReportMetadata(params) => vec![ReportingPane(&params.pane_id)],
         Method::PaneClearAgentAuthority(params) => vec![ReportingPane(&params.pane_id)],
         Method::PaneReleaseAgent(params) => vec![ReportingPane(&params.pane_id)],
+        Method::AgentReportUsage(params) => vec![ReportingPane(&params.pane_id)],
         Method::PaneDeclareAgent(params) => vec![Pane(&params.pane_id)],
         Method::PaneWaitForOutput(params) => vec![Pane(&params.pane_id)],
         Method::EventsSubscribe(params) => params

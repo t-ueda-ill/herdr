@@ -1403,6 +1403,8 @@ pub(crate) struct ClientShellState {
     pub(super) last_composed_size: Option<(u16, u16)>,
     pub(super) last_composed_at: Option<std::time::Instant>,
     pub(super) selection_repaint_deadline: Option<std::time::Instant>,
+    /// Epoch seconds up to which passed usage resets were redrawn.
+    pub(super) usage_resets_drawn_until: i64,
     pub(super) hits: ShellHitMap,
     pub(super) endpoints: Vec<ClientShellEndpoint>,
     pub(super) active_endpoint_id: ClientEndpointId,
@@ -1604,6 +1606,7 @@ impl ClientShellState {
             last_composed_size: None,
             last_composed_at: None,
             selection_repaint_deadline: None,
+            usage_resets_drawn_until: 0,
             hits: ShellHitMap::default(),
             endpoints: vec![local_endpoint()],
             active_endpoint_id: ClientEndpointId::Local,
@@ -2557,6 +2560,21 @@ impl ClientShellState {
             .min()
             .map(|deadline| deadline.saturating_duration_since(now).min(default))
             .unwrap_or(default)
+    }
+
+    /// True once per passed usage reset, so its window redraws as "–".
+    /// Why on the timer and not by the server: a reset is a clock fact the
+    /// client can see, and the snapshot stays unchanged.
+    pub(crate) fn take_usage_reset_redraw(&mut self) -> bool {
+        let now = crate::protocol::usage_now();
+        let since = std::mem::replace(&mut self.usage_resets_drawn_until, now);
+        self.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot
+                .agent_usage
+                .iter()
+                .flat_map(|account| &account.windows)
+                .any(|window| window.resets_at > since && window.resets_at <= now)
+        })
     }
 
     pub(crate) fn invalidate_pane_surface(&mut self) {

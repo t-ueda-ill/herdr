@@ -1647,6 +1647,24 @@
       ]
     },
     {
+      "id": "agent_usage",
+      "title": "Agent usage",
+      "keys": [
+        {
+          "key": "agent_usage.account_labels",
+          "type": "table",
+          "default": "{}",
+          "description": "Names for the sidebar's usage rows, keyed by the `account_id` that `herdr agent usage` prints. A name is cut to six characters. Without one, a row uses the part of the account's email before `@`, or the start of its id. A config reload applies it."
+        },
+        {
+          "key": "agent_usage.read_codex_email",
+          "type": "boolean",
+          "default": "false",
+          "description": "Read the email claim of the `id_token` in `$CODEX_HOME/auth.json`, on the server host and in SSH and container panes, to name Codex rows by email like Claude's. The tokens are dropped unread, and a remote read returns only the account id and email. A config reload applies it."
+        }
+      ]
+    },
+    {
       "id": "advanced",
       "title": "Advanced",
       "keys": [
