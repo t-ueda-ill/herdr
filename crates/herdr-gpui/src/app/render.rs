@@ -394,18 +394,19 @@ impl HerdrApp {
 
     /// The shown machine's agent accounts with their 5h and 1w usage, kept
     /// at the bottom of the spaces so it does not scroll away with them.
-    fn render_agent_usage(&self) -> Option<AnyElement> {
+    fn render_agent_usage(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let usage = &self.model.snapshot.as_ref()?.agent_usage;
         if usage.is_empty() {
             return None;
         }
         let now = herdr::protocol::usage_now();
+        let style = self.settings.usage_style;
         let cell = |window: Option<&herdr::protocol::ClientShellUsageWindow>| {
             let Some(window) = window else {
-                return div().w(px(64.));
+                return div().w(px(72.));
             };
-            let Some(reset) = window.reset_label(now) else {
-                return div().w(px(64.)).text_color(rgb(color::muted())).child("–");
+            let Some(reset) = window.reset_text(style, now) else {
+                return div().w(px(72.)).text_color(rgb(color::muted())).child("–");
             };
             let tone = if window.used_percent >= herdr::protocol::USAGE_DANGER_PERCENT {
                 color::blocked()
@@ -415,14 +416,14 @@ impl HerdrApp {
                 color::text()
             };
             div()
-                .w(px(64.))
+                .w(px(72.))
                 .flex()
                 .flex_row()
                 .gap_1()
                 .child(
                     div()
                         .text_color(rgb(tone))
-                        .child(format!("{}%", window.used_percent)),
+                        .child(window.value_text(style, now)),
                 )
                 .child(div().text_color(rgb(color::muted())).child(reset))
         };
@@ -438,13 +439,20 @@ impl HerdrApp {
             .border_color(rgb(color::border()))
             .text_xs();
         let mut previous: Option<&str> = None;
-        for account in usage {
+        for (index, account) in usage.iter().enumerate() {
             if previous != Some(account.agent.as_str()) {
                 block = block.child(
                     div()
+                        .id(("usage-heading", index))
+                        .cursor_pointer()
                         .text_color(rgb(color::muted()))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .child(account.agent.clone()),
+                        .child(account.agent.clone())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.settings.usage_style = this.settings.usage_style.next();
+                            this.save_settings();
+                            cx.notify();
+                        })),
                 );
                 previous = Some(account.agent.as_str());
             }
@@ -1080,7 +1088,7 @@ impl Render for HerdrApp {
                                         .child(rail_body)
                                         .children(
                                             matches!(self.model.layer, Layer::Spaces)
-                                                .then(|| self.render_agent_usage())
+                                                .then(|| self.render_agent_usage(cx))
                                                 .flatten(),
                                         ),
                                 ),

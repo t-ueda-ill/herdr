@@ -501,6 +501,8 @@ pub struct HerdrApp {
     clear_card_input: bool,
     /// The window's own preferences.
     settings: crate::settings::Settings,
+    /// Epoch seconds the usage was last checked for a label to change.
+    usage_drawn_until: i64,
     /// Fonts given on the command line; one edited in the settings stops
     /// overriding for the rest of the run.
     font_overrides: crate::fonts::FontOverrides,
@@ -721,6 +723,7 @@ impl HerdrApp {
             copies: Vec::new(),
             next_copy: 0,
             settings,
+            usage_drawn_until: 0,
             font_overrides,
             font_input,
             font_size_input,

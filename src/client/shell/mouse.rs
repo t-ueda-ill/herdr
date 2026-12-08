@@ -2253,6 +2253,18 @@ impl ClientShellState {
                     }
                     return;
                 }
+                if self
+                    .hits
+                    .usage_headings
+                    .iter()
+                    .any(|heading| super::contains(*heading, point))
+                {
+                    self.config.agent_usage_style = self.config.agent_usage_style.next();
+                    self.agent_usage_style_manual = true;
+                    self.persist_chrome_preferences(outcome);
+                    outcome.repaint = true;
+                    return;
+                }
                 if super::contains(self.hits.agent_sort_toggle, point) {
                     let sort = match self.config.agent_panel_sort {
                         crate::config::AgentPanelSortConfig::Spaces => {

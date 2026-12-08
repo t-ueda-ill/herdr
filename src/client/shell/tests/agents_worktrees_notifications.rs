@@ -1683,3 +1683,56 @@ fn semantic_notifications_use_client_policy_and_stable_navigation_targets() {
     assert!(state.visible_notification.is_none());
     assert_eq!(state.pending_notifications.len(), 1);
 }
+
+#[test]
+fn a_click_on_the_usage_heading_steps_the_style_and_is_remembered() {
+    let path = std::env::temp_dir().join(format!(
+        "herdr-shell-usage-style-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos()
+    ));
+    let mut projected = snapshot();
+    projected.agent_usage = vec![crate::protocol::ClientShellAgentUsage {
+        agent: "claude".into(),
+        account_label: "me".into(),
+        windows: vec![crate::protocol::ClientShellUsageWindow {
+            minutes: 300,
+            used_percent: 42,
+            resets_at: crate::protocol::usage_now() + 3_600,
+        }],
+    }];
+    let config =
+        ClientShellConfig::from_config(&panel_config()).with_preferences_path(path.clone());
+    let mut state = ClientShellState::new(config);
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state.compose(106, 30).expect("agent sidebar frame");
+    let [heading] = state.hits.usage_headings[..] else {
+        panic!("one usage heading: {:?}", state.hits.usage_headings);
+    };
+
+    let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: heading.x + 1,
+        row: heading.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+
+    assert!(click.actions.is_empty());
+    assert_eq!(
+        state.config.agent_usage_style,
+        crate::protocol::UsageStyle::Countdown
+    );
+    let reloaded = ClientShellState::new(
+        ClientShellConfig::from_config(&panel_config()).with_preferences_path(path.clone()),
+    );
+    assert_eq!(
+        reloaded.config.agent_usage_style,
+        crate::protocol::UsageStyle::Countdown
+    );
+    assert!(reloaded.agent_usage_style_manual);
+    std::fs::remove_file(path).expect("remove usage style preferences");
+}

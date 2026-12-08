@@ -24,6 +24,7 @@ pub(crate) struct ClientShellConfig {
     pub(super) spaces: SpacesSidebarConfig,
     pub(super) agents: crate::config::AgentsSidebarConfig,
     pub(super) agent_panel_sort: crate::config::AgentPanelSortConfig,
+    pub(super) agent_usage_style: crate::protocol::UsageStyle,
     pub(super) status_indicators: crate::config::StatusIndicatorStyle,
     pub(super) sound_enabled: bool,
     pub(super) toast_delivery: crate::config::ToastDelivery,
@@ -118,6 +119,8 @@ pub(super) struct ShellHitMap {
     pub(super) agent_scroll_metrics: Option<crate::pane::ScrollMetrics>,
     pub(super) agent_max_scroll: usize,
     pub(super) agent_sort_toggle: Rect,
+    /// The agent kind headings of the usage rows; a click steps the style.
+    pub(super) usage_headings: Vec<Rect>,
     pub(super) sidebar_divider: Rect,
     /// The line between the docked files region and the terminals.
     pub(super) files_divider: Rect,
@@ -1383,6 +1386,8 @@ pub(crate) struct ClientShellState {
     pub(super) sidebar_section_split: f32,
     pub(super) sidebar_section_split_manual: bool,
     pub(super) agent_panel_sort_manual: bool,
+    /// Set once the usage heading is clicked, so a config reload keeps it.
+    pub(super) agent_usage_style_manual: bool,
     pub(super) last_sidebar_divider_click: Option<std::time::Instant>,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
@@ -1555,6 +1560,9 @@ impl ClientShellState {
         if let Some(sort) = preferences.agent_panel_sort {
             config.agent_panel_sort = sort;
         }
+        if let Some(style) = preferences.agent_usage_style {
+            config.agent_usage_style = style;
+        }
         let mut remote_collapsed_groups = HashMap::<ClientEndpointId, HashSet<String>>::new();
         for saved in preferences.remote_collapsed_groups {
             let Ok(profile_id) = crate::client::endpoint::ProfileId::parse(saved.profile_id) else {
@@ -1586,6 +1594,7 @@ impl ClientShellState {
             sidebar_section_split,
             sidebar_section_split_manual: preferences.sidebar_section_split.is_some(),
             agent_panel_sort_manual: preferences.agent_panel_sort.is_some(),
+            agent_usage_style_manual: preferences.agent_usage_style.is_some(),
             last_sidebar_divider_click: None,
             chrome_drag: None,
             workspace_press: None,
@@ -2569,11 +2578,12 @@ impl ClientShellState {
         let now = crate::protocol::usage_now();
         let since = std::mem::replace(&mut self.usage_resets_drawn_until, now);
         self.snapshot.as_ref().is_some_and(|snapshot| {
-            snapshot
-                .agent_usage
-                .iter()
-                .flat_map(|account| &account.windows)
-                .any(|window| window.resets_at > since && window.resets_at <= now)
+            crate::protocol::usage_redraw_due(
+                &snapshot.agent_usage,
+                self.config.agent_usage_style,
+                since,
+                now,
+            )
         })
     }
 

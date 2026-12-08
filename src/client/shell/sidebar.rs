@@ -264,7 +264,13 @@ pub(crate) fn render_sidebar(
     );
     // Nested has no agents heading, so the usage rows sit above the footer.
     let body = if nested {
-        super::agent_usage_rows::render_above_footer(buffer, body, &snapshot.agent_usage, palette)
+        super::agent_usage_rows::render_above_footer(
+            buffer,
+            body,
+            &snapshot.agent_usage,
+            config,
+            hits,
+        )
     } else {
         body
     };

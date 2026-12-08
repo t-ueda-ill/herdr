@@ -492,6 +492,18 @@ impl HerdrApp {
 
     pub(super) fn poll(&mut self, cx: &mut Context<Self>) {
         self.poll_copies();
+        let now = herdr::protocol::usage_now();
+        let since = std::mem::replace(&mut self.usage_drawn_until, now);
+        if self.model.snapshot.as_ref().is_some_and(|snapshot| {
+            herdr::protocol::usage_redraw_due(
+                &snapshot.agent_usage,
+                self.settings.usage_style,
+                since,
+                now,
+            )
+        }) {
+            cx.notify();
+        }
         if self.toasts.expire(std::time::Instant::now()) {
             cx.notify();
         }

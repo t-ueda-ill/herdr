@@ -72,7 +72,8 @@ pub(super) fn render_agent_panel(
         buffer,
         area,
         &snapshot.agent_usage,
-        &config.palette,
+        config,
+        hits,
     );
     let rows = agent_rows(snapshot, config, None);
     render_agent_list(

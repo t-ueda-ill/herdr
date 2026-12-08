@@ -47,7 +47,7 @@ fn each_kind_gets_a_heading_and_each_account_a_row_with_5h_then_1w() {
         account("codex", "9f3a21", vec![window(300, 5, NOW + 60)]),
     ];
 
-    let lines: Vec<String> = usage_lines(&usage, 26, NOW, utc)
+    let lines: Vec<String> = usage_lines(&usage, UsageStyle::Clock, 26, NOW, utc)
         .iter()
         .map(|line| text(line))
         .collect();
@@ -75,7 +75,7 @@ fn a_full_row_fits_the_default_26_cell_sidebar() {
         ],
     )];
 
-    let lines = usage_lines(&usage, 26, NOW, utc);
+    let lines = usage_lines(&usage, UsageStyle::Clock, 26, NOW, utc);
     assert_eq!(text(&lines[1]), "  abcd 100% 12:01 100% Thu");
 
     let usual = vec![account(
@@ -87,11 +87,11 @@ fn a_full_row_fits_the_default_26_cell_sidebar() {
         ],
     )];
     assert_eq!(
-        text(&usage_lines(&usual, 26, NOW, utc)[1]),
+        text(&usage_lines(&usual, UsageStyle::Clock, 26, NOW, utc)[1]),
         "  abcdef 42% 12:01 18% Thu"
     );
     assert_eq!(
-        text(&usage_lines(&usual, 24, NOW, utc)[1]),
+        text(&usage_lines(&usual, UsageStyle::Clock, 24, NOW, utc)[1]),
         "  abcd 42% 12:01 18% Thu"
     );
 }
@@ -107,7 +107,7 @@ fn a_window_past_its_reset_shows_a_dash_and_keeps_the_columns() {
         ],
     )];
 
-    let line = &usage_lines(&usage, 26, NOW, utc)[1];
+    let line = &usage_lines(&usage, UsageStyle::Clock, 26, NOW, utc)[1];
     assert_eq!(text(line), "  me       –       18% Thu");
     assert_eq!(line[1].tone, Tone::Dim);
 }
@@ -120,7 +120,7 @@ fn high_usage_is_marked_yellow_then_red() {
         vec![window(300, 83, NOW + 60), window(10_080, 96, NOW + 86_400)],
     )];
 
-    let line = &usage_lines(&usage, 26, NOW, utc)[1];
+    let line = &usage_lines(&usage, UsageStyle::Clock, 26, NOW, utc)[1];
     let tones: Vec<Tone> = line.iter().map(|span| span.tone).collect();
     assert_eq!(
         tones,
@@ -153,7 +153,49 @@ fn a_wide_label_is_cut_by_cells_so_the_row_still_fits() {
         ],
     )];
 
-    let line = text(&usage_lines(&usage, 26, NOW, utc)[1]);
+    let line = text(&usage_lines(&usage, UsageStyle::Clock, 26, NOW, utc)[1]);
     assert_eq!(line, "  仕事用 42% 12:01 18% Thu");
     assert_eq!(crate::client::shell::render::display_width(&line), 26);
+}
+
+/// A default sidebar is 26 cells, one of them its divider.
+const SIDEBAR_CONTENT_CELLS: usize = 25;
+
+#[test]
+fn each_style_fits_the_default_sidebar() {
+    let usage = vec![account(
+        "claude",
+        "me",
+        vec![
+            window(300, 42, NOW + 2 * 3_600 + 13 * 60),
+            window(10_080, 18, NOW + 3 * 86_400 + 4 * 3_600),
+        ],
+    )];
+    let row = |style| text(&usage_lines(&usage, style, SIDEBAR_CONTENT_CELLS, NOW, utc)[1]);
+
+    assert_eq!(row(UsageStyle::Clock), "  me    42% 14:13 18% Fri");
+    assert_eq!(row(UsageStyle::Countdown), "  me   42% 2h13m 18% 3d4h");
+    assert_eq!(row(UsageStyle::Bar), "  me  █▋░░ 14:13 ▊░░░ Fri");
+    assert_eq!(row(UsageStyle::Pace), "  me  42%▼ 14:13 18%▼ Fri");
+}
+
+#[test]
+fn full_windows_never_clip_their_values_in_any_style() {
+    let usage = vec![account(
+        "claude",
+        "abcdef",
+        vec![
+            window(300, 100, NOW + 9 * 3_600 + 59 * 60),
+            window(10_080, 100, NOW + 6 * 86_400 + 23 * 3_600),
+        ],
+    )];
+
+    for style in UsageStyle::ALL {
+        let row = text(&usage_lines(&usage, style, SIDEBAR_CONTENT_CELLS, NOW, utc)[1]);
+        assert!(
+            display_width(&row) as usize <= SIDEBAR_CONTENT_CELLS,
+            "{style:?}: {row:?}"
+        );
+        assert!(row.starts_with("  a"), "{style:?}: {row:?}");
+    }
 }

@@ -56,6 +56,20 @@ pub struct Settings {
     /// preferences.
     #[serde(deserialize_with = "any_list", skip_serializing_if = "Vec::is_empty")]
     pub open_with: Vec<serde_json::Value>,
+    /// How agent usage shows; a click on its heading steps through them.
+    #[serde(deserialize_with = "or_default")]
+    pub usage_style: herdr::protocol::UsageStyle,
+}
+
+/// The value, or its default when it does not read, such as a style a
+/// newer window saved.
+fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 /// A list, or nothing when the value is not one.
@@ -95,6 +109,7 @@ impl Default for Settings {
             font_size: None,
             fallback_fonts: Vec::new(),
             open_with: Vec::new(),
+            usage_style: herdr::protocol::UsageStyle::Clock,
         }
     }
 }
@@ -167,6 +182,7 @@ mod tests {
             font_size: Some(15.5),
             fallback_fonts: vec!["BIZ UDGothic".into()],
             open_with: vec![serde_json::json!({"pattern": "*.pdf", "open": "app"})],
+            usage_style: herdr::protocol::UsageStyle::Pace,
         };
         save_to(&file, &changed).unwrap();
         assert_eq!(load_from(&file), changed);
@@ -199,5 +215,14 @@ mod tests {
             ..Settings::default()
         };
         assert!(!off.sends_to_desktop(false));
+    }
+
+    #[test]
+    fn an_unknown_usage_style_keeps_the_other_preferences() {
+        let settings: Settings =
+            serde_json::from_str(r#"{"vim_mode": false, "usage_style": "sparkline"}"#).unwrap();
+
+        assert!(!settings.vim_mode);
+        assert_eq!(settings.usage_style, herdr::protocol::UsageStyle::Clock);
     }
 }

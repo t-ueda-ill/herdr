@@ -355,7 +355,8 @@ pub(super) fn render_expanded(
             buffer,
             body,
             &snapshot.agent_usage,
-            palette,
+            config,
+            hits,
         ),
         _ => body,
     };
