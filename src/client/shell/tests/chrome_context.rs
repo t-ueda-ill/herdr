@@ -239,7 +239,10 @@ fn client_owned_sidebar_dividers_resize_live() {
     );
     assert!(!waiting_text.contains(" machines"));
     assert!(!waiting_text.contains("Select a connected machine"));
-    assert!(!waiting_text.contains("LIVE"));
+    assert!(
+        waiting_text.contains("LIVE"),
+        "the last terminal content stays until the resized surface arrives"
+    );
     assert!(waiting_frame.cursor.is_none());
     assert!(state.pane_surface.is_none());
     assert!(state.hits.panes.is_empty());
@@ -292,6 +295,190 @@ fn client_owned_sidebar_dividers_resize_live() {
     assert!(state.sidebar_section_split > 0.6);
     assert!(split.repaint);
     assert!(!split.resize);
+}
+
+#[test]
+fn a_sidebar_drag_keeps_the_terminals_and_tabs_drawn_while_the_resized_surface_is_pending() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&panel_config()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    let before = state.compose(106, 30).expect("expanded sidebar");
+    let before_rows = frame_rows(&before);
+    let layout = state.layout(106, 30);
+    let tab_row = before_rows[layout.tab_bar.y as usize].clone();
+
+    let divider = state.hits.sidebar_divider;
+    let mouse = |kind, column| {
+        RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind,
+            column,
+            row: divider.y + 2,
+            modifiers: KeyModifiers::empty(),
+        })
+    };
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        divider.x,
+    )]);
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        divider.x + 4,
+    )]);
+    assert!(state.pane_surface.is_none());
+    let waiting = state.compose(106, 30).expect("waiting frame");
+    let rows = frame_rows(&waiting);
+    let moved = state.layout(106, 30);
+    let pane = moved.pane_surface;
+    let first_row: String = rows[pane.y as usize]
+        .chars()
+        .skip(pane.x as usize)
+        .take(4)
+        .collect();
+    assert_eq!(
+        first_row, "LIVE",
+        "the last surface is drawn at the new place"
+    );
+    let tabs: String = rows[moved.tab_bar.y as usize]
+        .chars()
+        .skip(moved.tab_bar.x as usize)
+        .collect();
+    assert_eq!(
+        tabs.trim_end(),
+        tab_row
+            .chars()
+            .skip(layout.tab_bar.x as usize)
+            .collect::<String>()
+            .trim_end(),
+        "the tab bar stays"
+    );
+    let blank =
+        &waiting.cells[usize::from(pane.bottom() - 1) * 106 + usize::from(pane.right() - 1)];
+    let reset = crate::protocol::CellData::from_ratatui_cell(&ratatui::buffer::Cell::default());
+    assert_eq!(
+        blank.bg, reset.bg,
+        "the pane area keeps the terminal background, not the panel's"
+    );
+}
+
+/// Presses the sidebar divider and drags it one step, leaving the resized
+/// surface pending.
+fn drag_sidebar_one_step(state: &mut ClientShellState) {
+    let divider = state.hits.sidebar_divider;
+    let mouse = |kind, column| {
+        RawInputEvent::Mouse(crossterm::event::MouseEvent {
+            kind,
+            column,
+            row: divider.y + 2,
+            modifiers: KeyModifiers::empty(),
+        })
+    };
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Down(MouseButton::Left),
+        divider.x,
+    )]);
+    state.handle_raw_events(vec![mouse(
+        MouseEventKind::Drag(MouseButton::Left),
+        divider.x + 4,
+    )]);
+    assert!(state.pane_surface.is_none());
+}
+
+fn first_pane_row(state: &mut ClientShellState) -> String {
+    let frame = state.compose(106, 30).expect("waiting frame");
+    let pane = state.layout(106, 30).pane_surface;
+    frame_rows(&frame)[pane.y as usize]
+        .chars()
+        .skip(pane.x as usize)
+        .take(4)
+        .collect()
+}
+
+#[test]
+fn a_pending_resize_does_not_show_the_last_tab_under_another_tab() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&panel_config()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(106, 30).expect("expanded sidebar");
+    drag_sidebar_one_step(&mut state);
+    assert_eq!(first_pane_row(&mut state), "LIVE");
+
+    let mut moved = state.snapshot.as_deref().expect("snapshot").clone();
+    moved.focused_tab_id = Some("tab_other".into());
+    state.set_snapshot(Box::new(moved));
+    assert_ne!(first_pane_row(&mut state), "LIVE");
+}
+
+#[test]
+fn a_resize_before_the_new_tab_surface_arrives_keeps_no_cells_for_it() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&panel_config()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(106, 30).expect("expanded sidebar");
+    let mut moved = state.snapshot.as_deref().expect("snapshot").clone();
+    moved.revision += 1;
+    moved.focused_tab_id = Some("tab_other".into());
+    state.set_snapshot(Box::new(moved));
+    state.invalidate_pane_surface();
+    assert!(
+        state.stale_pane_frame.is_none(),
+        "the surface still shows the last tab"
+    );
+}
+
+#[test]
+fn a_hidden_sidebar_leaves_no_hidden_controls_under_the_last_terminals() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&panel_config()));
+    state.config.sidebar_collapsed_mode = crate::config::SidebarCollapsedModeConfig::Hidden;
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(106, 30).expect("expanded sidebar");
+    state.sidebar_collapsed = true;
+    state.invalidate_pane_surface();
+    assert!(state.stale_pane_frame.is_some());
+    state.compose(106, 30).expect("waiting frame");
+    assert!(state.hits.workspaces.is_empty());
+    assert!(state.hits.machines.is_empty());
+    assert_eq!(state.hits.sidebar_divider, Rect::default());
+}
+
+#[test]
+fn the_mode_bar_stays_over_the_last_terminals_while_a_resize_is_pending() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&panel_config()));
+    state.set_snapshot(Box::new(snapshot()));
+    let mut full = surface();
+    let lines: Vec<String> = (0..30).map(|_| "X".repeat(106)).collect();
+    full.frame = FrameData::from_ratatui_buffer_with_hyperlinks(
+        &Buffer::with_lines(lines.iter().map(String::as_str)),
+        None,
+        &[],
+    );
+    state.set_pane_surface(full);
+    state.compose(106, 30).expect("expanded sidebar");
+    drag_sidebar_one_step(&mut state);
+    state.mode = ClientShellMode::Navigate;
+    let with_stale = frame_rows(&state.compose(106, 30).expect("waiting frame"));
+    let stale = state.stale_pane_frame.take();
+    let without = frame_rows(&state.compose(106, 30).expect("blank frame"));
+    state.stale_pane_frame = stale;
+    let bottom = state.layout(106, 30).pane_surface.bottom() as usize - 1;
+    let mode_bar = without[bottom].trim();
+    assert!(!mode_bar.is_empty(), "the mode bar is drawn");
+    assert!(
+        with_stale[bottom].contains(mode_bar),
+        "the last terminals do not cover the mode bar: {}",
+        with_stale[bottom]
+    );
+}
+
+#[test]
+fn a_new_machine_does_not_show_the_last_machine_terminals() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&panel_config()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(106, 30).expect("expanded sidebar");
+    state.invalidate_pane_surface();
+    state.reset_endpoint_projection();
+    assert!(state.stale_pane_frame.is_none());
 }
 
 #[test]

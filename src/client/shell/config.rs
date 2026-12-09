@@ -67,6 +67,7 @@ impl ClientShellState {
         let preferences = preferences::ClientChromePreferences {
             investigations: self.persisted_investigations(),
             sidebar_width: self.sidebar_width_manual.then_some(self.sidebar_width),
+            files_sidebar_width: self.files_sidebar_width,
             sidebar_section_split: self
                 .sidebar_section_split_manual
                 .then_some(self.sidebar_section_split),
@@ -425,6 +426,20 @@ impl ClientShellConfig {
         diagnostics
     }
 
+    /// The widest the sidebar may be while it shows the files: as wide as
+    /// leaves the terminals their minimum. Why not the configured maximum:
+    /// it is sized for the space list, and the files want room for long
+    /// names. Why never narrower than the space list's width: until the
+    /// files are dragged, switching layers must not resize the terminals.
+    pub(super) fn files_sidebar_max(&self, cols: u16, spaces_width: u16) -> u16 {
+        let (min, max) =
+            crate::config::validated_sidebar_bounds(self.sidebar_min_width, self.sidebar_max_width)
+                .unwrap_or((18, 36));
+        cols.saturating_sub(super::investigation::MIN_TERMINAL_COLS)
+            .max(min)
+            .max(spaces_width.clamp(min, max))
+    }
+
     pub(super) fn layout(
         &self,
         cols: u16,
@@ -432,6 +447,7 @@ impl ClientShellConfig {
         sidebar_collapsed: bool,
         tab_count: usize,
         sidebar_width: u16,
+        sidebar_max: Option<u16>,
     ) -> ClientShellLayout {
         if cols <= self.mobile_width_threshold {
             let header_height = rows.min(2);
@@ -456,7 +472,7 @@ impl ClientShellConfig {
                 self.sidebar_max_width,
             )
             .unwrap_or((18, 36));
-            sidebar_width.clamp(min, max)
+            sidebar_width.clamp(min, sidebar_max.unwrap_or(max).max(min))
         }
         .min(cols.saturating_sub(1));
         let main = Rect::new(sidebar_width, 0, cols.saturating_sub(sidebar_width), rows);
@@ -507,7 +523,7 @@ impl ClientShellConfig {
             .unwrap_or(self.sidebar_width)
             .clamp(min_width, max_width);
         let surface = self
-            .layout(cols, rows, sidebar_collapsed, 0, sidebar_width)
+            .layout(cols, rows, sidebar_collapsed, 0, sidebar_width, None)
             .pane_surface;
         ClientSurfaceSize {
             cols: surface.width.max(1),

@@ -238,6 +238,7 @@ impl ClientShellState {
             self.active_endpoint_id = endpoint_id.clone();
             self.pane_surface = None;
             self.pending_pane_surface = None;
+            self.stale_pane_frame = None;
         }
         self.apply_active_snapshot(snapshot, generation);
         if switching_endpoint {

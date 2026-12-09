@@ -24,6 +24,7 @@ mod files_layer;
 mod investigation;
 use file_viewer::{ClientFileViewerOverlay, FileViewerButton, FileViewerRequest};
 mod assists;
+mod divider_highlight;
 mod global_menu;
 mod goto_preview;
 mod goto_result;

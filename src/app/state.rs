@@ -73,7 +73,56 @@ pub struct Palette {
     pub peach: Color,
 }
 
+/// The least contrast a draggable line keeps against the panel background,
+/// which stands in for the terminal's: the sidebar has no background of its own.
+const DIVIDER_MIN_CONTRAST: f64 = 1.5;
+
+fn relative_luminance(color: Color) -> Option<f64> {
+    let Color::Rgb(r, g, b) = color else {
+        return None;
+    };
+    let channel = |value: u8| {
+        let value = f64::from(value) / 255.0;
+        if value <= 0.04045 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Some(0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b))
+}
+
+fn contrast(a: f64, b: f64) -> f64 {
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 impl Palette {
+    /// The color of draggable lines: `surface_dim` moved toward `overlay0`
+    /// just far enough to stand apart from the background. Why not
+    /// `surface_dim` itself: in most themes it equals the background.
+    /// Colors that are not RGB cannot be measured and stay as they are.
+    pub fn divider_line(&self) -> Color {
+        let (Color::Rgb(r0, g0, b0), Color::Rgb(r1, g1, b1), Some(background)) = (
+            self.surface_dim,
+            self.overlay0,
+            relative_luminance(self.panel_bg),
+        ) else {
+            return self.surface_dim;
+        };
+        const STEPS: u16 = 16;
+        let mix = |from: u8, to: u8, step: u16| {
+            let value = (u16::from(from) * (STEPS - step) + u16::from(to) * step) / STEPS;
+            u8::try_from(value).unwrap_or(u8::MAX)
+        };
+        (0..=STEPS)
+            .map(|step| Color::Rgb(mix(r0, r1, step), mix(g0, g1, step), mix(b0, b1, step)))
+            .find(|color| {
+                relative_luminance(*color)
+                    .is_some_and(|line| contrast(line, background) >= DIVIDER_MIN_CONTRAST)
+            })
+            .unwrap_or(self.overlay0)
+    }
+
     /// Catppuccin Mocha — the default.
     pub fn catppuccin() -> Self {
         Self {
@@ -1555,6 +1604,28 @@ mod tests {
                 "theme should resolve: {name}"
             );
         }
+    }
+
+    #[test]
+    fn built_in_dividers_stand_apart_from_matching_terminal_backgrounds() {
+        for name in crate::config::THEME_NAMES
+            .iter()
+            .copied()
+            .filter(|name| *name != "terminal")
+        {
+            let palette = Palette::from_name(name).unwrap();
+            let contrast = contrast_ratio(palette.panel_bg, palette.divider_line());
+            assert!(
+                contrast >= 1.5,
+                "dividers blend into the matching terminal background for {name}: {contrast:.2}:1"
+            );
+        }
+    }
+
+    #[test]
+    fn dividers_keep_the_separator_color_when_it_is_not_rgb() {
+        let palette = Palette::from_name("terminal").unwrap();
+        assert_eq!(palette.divider_line(), palette.surface_dim);
     }
 
     #[test]

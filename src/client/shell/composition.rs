@@ -55,6 +55,22 @@ impl ClientShellState {
                     == Some(ClientEndpointStatus::Online)
         });
         let files_in_sidebar = self.files_in_sidebar(&layout);
+        // Why only for the machine shown and online: the retired cells are
+        // that machine's, and an error or status message must stay readable.
+        let paint_stale = self
+            .stale_pane_frame
+            .as_ref()
+            .zip(self.snapshot.as_deref())
+            .is_some_and(|(stale, snapshot)| {
+                stale.tab_id == snapshot.focused_tab_id
+                    && layout.mobile_header.is_empty()
+                    && self.endpoint_error.is_none()
+                    && self.endpoint_status(&self.active_endpoint_id)
+                        == Some(ClientEndpointStatus::Online)
+            });
+        // Why no stand-in sidebar under a hidden one: the retired cells
+        // cover it, and its hit targets would take presses on them.
+        let draw_sidebar = !(paint_stale && layout.sidebar.width == 0);
         let mut render_state = render::ShellRenderState {
             machine_diagnostics: &self.machine_diagnostics,
             endpoints: &self.endpoints,
@@ -82,7 +98,9 @@ impl ClientShellState {
             workspace_drop_indicator_row: None,
         };
         let files_layer_snapshot = self.snapshot.as_deref().filter(|_| files_in_sidebar);
-        if let Some(snapshot) = files_layer_snapshot {
+        if !draw_sidebar {
+            // The retired cells fill the window; nothing to draw here.
+        } else if let Some(snapshot) = files_layer_snapshot {
             super::files_layer::render_files_layer_chrome(
                 &mut buffer,
                 sidebar,
@@ -111,6 +129,28 @@ impl ClientShellState {
                 &mut self.hits,
             );
         }
+        let stale = self
+            .stale_pane_frame
+            .as_ref()
+            .zip(self.snapshot.as_deref())
+            .filter(|_| paint_stale);
+        if let Some((stale, snapshot)) = stale {
+            // Why before the message, mode bar and notice: they are drawn
+            // over the terminals, and the retired cells must not cover them.
+            paint_stale_frame(&mut buffer, &stale.frame, layout.pane_surface);
+            if layout.tab_bar.height > 0 {
+                render::render_tab_bar(
+                    &mut buffer,
+                    layout.tab_bar,
+                    snapshot,
+                    &self.config,
+                    &mut self.tab_scroll,
+                    &mut self.reveal_focused_tab,
+                    None,
+                    &mut self.hits,
+                );
+            }
+        }
         if !self.config.mouse_capture {
             self.hits = ShellHitMap::default();
         }
@@ -129,7 +169,7 @@ impl ClientShellState {
         } else {
             Rect::new(0, 0, cols, 1)
         };
-        if local_snapshot.is_none() || self.endpoint_error.is_some() {
+        if !paint_stale && (local_snapshot.is_none() || self.endpoint_error.is_some()) {
             render::put_text(
                 &mut buffer,
                 message_area.x,
@@ -162,6 +202,17 @@ impl ClientShellState {
     }
 
     pub(crate) fn compose(
+        &mut self,
+        cols: u16,
+        rows: u16,
+    ) -> Option<crate::client::frame_output::ComposedFrame> {
+        let mut composed = self.compose_layers(cols, rows)?;
+        self.refresh_divider_hover();
+        self.paint_divider_highlight(&mut composed.frame);
+        Some(composed)
+    }
+
+    fn compose_layers(
         &mut self,
         cols: u16,
         rows: u16,
@@ -949,6 +1000,34 @@ impl ClientShellState {
     }
 }
 
+/// Clears `area` to the terminal's own background and copies the retired
+/// surface's cells to its top left, cut to it. Links are dropped: the
+/// buffer carries none.
+fn paint_stale_frame(buffer: &mut Buffer, stale: &FrameData, area: Rect) {
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            if let Some(cell) = buffer.cell_mut((x, y)) {
+                cell.reset();
+            }
+        }
+    }
+    let Some(cells) = stale.to_ratatui_buffer() else {
+        return;
+    };
+    let width = area.width.min(stale.width);
+    let height = area.height.min(stale.height);
+    for row in 0..height {
+        for column in 0..width {
+            if let (Some(cell), Some(target)) = (
+                cells.cell((column, row)),
+                buffer.cell_mut((area.x + column, area.y + row)),
+            ) {
+                *target = cell.clone();
+            }
+        }
+    }
+}
+
 /// The line between the docked files region and the terminals, drawn like
 /// the sidebar's edge.
 fn render_files_divider(
@@ -963,7 +1042,7 @@ fn render_files_divider(
         "│"
     };
     let style = Style::default()
-        .fg(palette.surface_dim)
+        .fg(palette.divider_line())
         .bg(palette.panel_bg);
     for y in divider.y..divider.bottom() {
         for x in divider.x..divider.right() {
