@@ -76,9 +76,13 @@ impl ClientShellState {
             )
         );
         match mouse.kind {
-            MouseEventKind::Moved | MouseEventKind::Drag(_) => {
+            MouseEventKind::Moved => self.divider_pointer = Some((mouse.column, mouse.row)),
+            MouseEventKind::Drag(_) if dragging_divider => {
                 self.divider_pointer = Some((mouse.column, mouse.row));
             }
+            // Why no hover during other drags: a selection or a drag sent to
+            // a terminal crosses dividers it does not hold.
+            MouseEventKind::Drag(_) => self.divider_pointer = None,
             // Why a repaint on release: the drag's highlight ends, and the
             // divider may have stopped short of the pointer.
             MouseEventKind::Up(_) => {
@@ -88,7 +92,7 @@ impl ClientShellState {
             _ => return,
         }
         let hovered = self.divider_under_pointer();
-        if mouse.kind == MouseEventKind::Moved && hovered != self.hovered_divider {
+        if hovered != self.hovered_divider {
             outcome.repaint = true;
         }
         self.hovered_divider = hovered;

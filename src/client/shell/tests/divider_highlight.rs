@@ -246,3 +246,19 @@ fn moving_onto_a_divider_moved_by_the_keyboard_highlights_it() {
     let frame = frame(&mut state);
     assert_eq!(fg_at(&frame, moved.x, y), accent(&state));
 }
+
+#[test]
+fn a_drag_that_does_not_hold_a_divider_ends_the_hover() {
+    let mut state = shell();
+    let divider = state.hits.sidebar_divider;
+    let y = divider.y + 3;
+    mouse(&mut state, MouseEventKind::Moved, divider.x, y);
+    assert!(mouse(
+        &mut state,
+        MouseEventKind::Drag(MouseButton::Middle),
+        divider.x,
+        y + 1
+    ));
+    let frame = frame(&mut state);
+    assert_ne!(fg_at(&frame, divider.x, y), accent(&state));
+}
