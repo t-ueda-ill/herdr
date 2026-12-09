@@ -32,6 +32,17 @@ impl ClientShellState {
             *scroll = drawn;
         }
     }
+    /// Stores the window the last frame drew for the tree, as the menu's.
+    pub(in crate::client::shell) fn reconcile_tree_scroll(&mut self) {
+        // Why not when no list was drawn: see `reconcile_menu_scroll`.
+        if self.investigation_hits.list.height == 0 {
+            return;
+        }
+        let drawn = self.investigation_hits.scroll;
+        if let Some(tab) = self.investigation_mut().filter(|tab| !tab.content_search) {
+            tab.browser.scroll = drawn;
+        }
+    }
     pub(in crate::client::shell) fn render_investigation(
         &mut self,
         b: &mut Buffer,
@@ -296,10 +307,23 @@ impl ClientShellState {
         } else {
             tab.browser.selected
         };
-        let scroll = selected_row
-            .saturating_add(1)
-            .saturating_sub(usize::from(list.height))
-            .min(row_count);
+        // Why the tree starts from where it was: a click selects a row, and
+        // pinning the selection to the bottom line jumped the tree away from
+        // the folder just opened. Search results keep the pinning; they have
+        // no stored offset.
+        let kept = if tab.content_search {
+            0
+        } else {
+            tab.browser.scroll
+        };
+        let scroll = kept
+            .max(
+                selected_row
+                    .saturating_add(1)
+                    .saturating_sub(usize::from(list.height)),
+            )
+            .min(selected_row)
+            .min(row_count.saturating_sub(usize::from(list.height)));
         self.investigation_hits.scroll = scroll;
         for row in scroll..row_count.min(scroll + usize::from(list.height)) {
             let rect = line(list, (row - scroll) as u16);
