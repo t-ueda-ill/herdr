@@ -55,8 +55,16 @@ impl ClientShellState {
     /// The divider under the pointer in the current hit map.
     fn divider_under_pointer(&self) -> Option<ChromeDivider> {
         self.divider_pointer
-            .filter(|_| self.hover_allowed())
+            .filter(|&point| self.hover_allowed() && !self.covered_by_toast(point))
             .and_then(|point| self.divider_at(point))
+    }
+
+    /// Why a toast hides the divider under it: a press there goes to the
+    /// toast, and its border is drawn with the same line symbols.
+    fn covered_by_toast(&self, point: (u16, u16)) -> bool {
+        [self.hits.notification_toast, self.hits.upload_progress]
+            .into_iter()
+            .any(|rect| super::contains(rect, point))
     }
 
     /// Follows the pointer over the dividers. Why a repaint only on a change:
@@ -151,6 +159,9 @@ impl ClientShellState {
         let width = usize::from(frame.width);
         for y in line.y..line.bottom().min(frame.height) {
             for x in line.x..line.right().min(frame.width) {
+                if self.covered_by_toast((x, y)) {
+                    continue;
+                }
                 if let Some(cell) = frame.cells.get_mut(usize::from(y) * width + usize::from(x)) {
                     if is_line_symbol(&cell.symbol) {
                         cell.fg = accent;

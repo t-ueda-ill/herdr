@@ -262,3 +262,58 @@ fn a_drag_that_does_not_hold_a_divider_ends_the_hover() {
     let frame = frame(&mut state);
     assert_ne!(fg_at(&frame, divider.x, y), accent(&state));
 }
+
+fn show_toast(state: &mut ClientShellState, position: crate::config::ToastHerdrPosition) {
+    state.visible_notification = Some(ClientVisibleNotification {
+        endpoint_id: ClientEndpointId::Local,
+        event: SemanticNotification {
+            kind: SemanticNotificationKind::Custom,
+            title: "a notice wide enough to cross the sidebar edge".into(),
+            body: Some("body".into()),
+            sound: None,
+            agent: None,
+            workspace_id: None,
+            tab_id: None,
+            pane_id: None,
+            position: Some(position),
+        },
+        deadline: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    });
+}
+
+#[test]
+fn a_notification_over_a_divider_is_neither_hovered_nor_highlighted() {
+    let mut state = shell();
+    show_toast(&mut state, crate::config::ToastHerdrPosition::TopLeft);
+    let before = frame(&mut state);
+    let toast = state.hits.notification_toast;
+    let divider = state.hits.sidebar_divider;
+    let y = toast.y + toast.height / 2;
+    let x = divider.x;
+    assert!(
+        toast.x <= x && x < toast.right() && divider.y <= y && y < divider.bottom(),
+        "the toast crosses the sidebar divider"
+    );
+    mouse(&mut state, MouseEventKind::Moved, x, y);
+    assert_eq!(state.hovered_divider, None);
+    mouse(&mut state, MouseEventKind::Moved, x, toast.bottom() + 2);
+    assert_eq!(
+        state.hovered_divider,
+        Some(crate::client::shell::divider_highlight::ChromeDivider::SidebarWidth)
+    );
+    let after = frame(&mut state);
+    for row in toast.y..toast.bottom() {
+        for col in toast.x..toast.right() {
+            assert_eq!(
+                symbol_at(&after, col, row),
+                symbol_at(&before, col, row),
+                "toast cell {col},{row}"
+            );
+            assert_eq!(
+                fg_at(&after, col, row),
+                fg_at(&before, col, row),
+                "toast cell {col},{row}"
+            );
+        }
+    }
+}
