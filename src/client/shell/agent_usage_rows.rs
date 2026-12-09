@@ -63,19 +63,27 @@ pub(super) fn usage_lines(
         }
         let mut windows = account.windows.clone();
         windows.sort_by_key(|window| window.minutes);
-        let mut values: Vec<Span> = windows
-            .iter()
-            .flat_map(|window| window_spans(window, style, now, &local_at))
-            .collect();
-        // Why trim: the last reset is padded only to line up rows, and the
-        // label needs the cell more.
-        if let Some(last) = values.last_mut() {
-            last.text.truncate(last.text.trim_end().len());
+        let spans = |with_reset: bool| {
+            let mut values: Vec<Span> = windows
+                .iter()
+                .flat_map(|window| window_spans(window, style, with_reset, now, &local_at))
+                .collect();
+            // Why trim: the last reset is padded only to line up rows, and
+            // the label needs the cell more.
+            if let Some(last) = values.last_mut() {
+                last.text.truncate(last.text.trim_end().len());
+            }
+            let cells: usize = values
+                .iter()
+                .map(|value| display_width(&value.text) as usize)
+                .sum();
+            (values, cells)
+        };
+        let (mut values, mut values_cells) = spans(true);
+        // Why the resets go first: a cut percent reads as a smaller one.
+        if ACCOUNT_INDENT + MIN_LABEL_CELLS + values_cells > width {
+            (values, values_cells) = spans(false);
         }
-        let values_cells: usize = values
-            .iter()
-            .map(|value| display_width(&value.text) as usize)
-            .sum();
         // Why the label gives way: the numbers are the point of the row.
         let label_cells = width
             .saturating_sub(ACCOUNT_INDENT + values_cells)
@@ -106,11 +114,16 @@ fn take_cells(text: &str, cells: usize) -> String {
 fn window_spans(
     window: &ClientShellUsageWindow,
     style: UsageStyle,
+    with_reset: bool,
     now: i64,
     local_at: &impl Fn(i64) -> Option<time::PrimitiveDateTime>,
 ) -> Vec<Span> {
     let value_cells = ClientShellUsageWindow::value_cells(style);
-    let reset_cells = window.reset_cells_in(style);
+    let reset_cells = if with_reset {
+        window.reset_cells_in(style)
+    } else {
+        0
+    };
     if window.passed(now) {
         return vec![span(
             format!(
@@ -142,10 +155,11 @@ fn window_spans(
         ""
     };
     let pad = value_cells.saturating_sub(display_width(&value) as usize);
-    vec![
-        span(format!("{lead}{}{value}", " ".repeat(pad)), tone),
-        span(format!(" {reset}"), Tone::Dim),
-    ]
+    let value = span(format!("{lead}{}{value}", " ".repeat(pad)), tone);
+    if !with_reset {
+        return vec![value];
+    }
+    vec![value, span(format!(" {reset}"), Tone::Dim)]
 }
 
 /// Draws the rows from the top of `area` and records each row for a click

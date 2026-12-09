@@ -199,3 +199,46 @@ fn full_windows_never_clip_their_values_in_any_style() {
         assert!(row.starts_with("  a"), "{style:?}: {row:?}");
     }
 }
+
+/// The narrowest sidebar (18 columns) leaves 17 cells beside the divider.
+const NARROWEST_CONTENT_CELLS: usize = 17;
+
+#[test]
+fn a_sidebar_too_narrow_for_the_resets_keeps_every_percent_whole() {
+    let usage = vec![account(
+        "claude",
+        "abcdef",
+        vec![
+            window(300, 100, NOW + 4 * 3_600 + 59 * 60),
+            window(10_080, 100, NOW + 6 * 86_400 + 23 * 3_600),
+        ],
+    )];
+
+    for style in UsageStyle::ALL {
+        let row = text(&usage_lines(&usage, style, NARROWEST_CONTENT_CELLS, NOW, utc)[1]);
+        assert!(
+            display_width(&row) as usize <= NARROWEST_CONTENT_CELLS,
+            "{style:?}: {row:?}"
+        );
+        if style != UsageStyle::Bar {
+            assert_eq!(row.matches("100%").count(), 2, "{style:?}: {row:?}");
+        }
+        assert!(row.starts_with("  a"), "{style:?}: {row:?}");
+    }
+}
+
+#[test]
+fn the_resets_stay_while_the_row_fits() {
+    let usage = vec![account(
+        "claude",
+        "me",
+        vec![
+            window(300, 42, NOW + 3_600),
+            window(10_080, 18, NOW + 86_400),
+        ],
+    )];
+
+    let row = text(&usage_lines(&usage, UsageStyle::Clock, SIDEBAR_CONTENT_CELLS, NOW, utc)[1]);
+
+    assert_eq!(row, "  me    42% 13:00 18% Wed");
+}

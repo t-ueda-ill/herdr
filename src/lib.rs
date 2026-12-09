@@ -381,7 +381,8 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 
 # Agent usage: "clock" (42% 14:30), "countdown" (42% 2h13m), "bar" (a gauge and the
 # reset time) or "pace" (42%▲ when used faster than the window passes). A click on
-# the usage heading steps through them and is remembered per client.
+# the usage rows steps through them and is remembered per client. herdr-gpui keeps
+# its own choice and does not read this.
 # agent_usage_style = "clock"
 
 # Agent status indicators: "dots" preserves the compact color marks; "symbols" uses
