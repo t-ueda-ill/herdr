@@ -426,6 +426,22 @@ fn a_resize_before_the_new_tab_surface_arrives_keeps_no_cells_for_it() {
 }
 
 #[test]
+fn a_hidden_sidebar_leaves_no_hidden_controls_under_the_last_terminals() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&panel_config()));
+    state.config.sidebar_collapsed_mode = crate::config::SidebarCollapsedModeConfig::Hidden;
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(106, 30).expect("expanded sidebar");
+    state.sidebar_collapsed = true;
+    state.invalidate_pane_surface();
+    assert!(state.stale_pane_frame.is_some());
+    state.compose(106, 30).expect("waiting frame");
+    assert!(state.hits.workspaces.is_empty());
+    assert!(state.hits.machines.is_empty());
+    assert_eq!(state.hits.sidebar_divider, Rect::default());
+}
+
+#[test]
 fn the_mode_bar_stays_over_the_last_terminals_while_a_resize_is_pending() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&panel_config()));
     state.set_snapshot(Box::new(snapshot()));

@@ -55,6 +55,22 @@ impl ClientShellState {
                     == Some(ClientEndpointStatus::Online)
         });
         let files_in_sidebar = self.files_in_sidebar(&layout);
+        // Why only for the machine shown and online: the retired cells are
+        // that machine's, and an error or status message must stay readable.
+        let paint_stale = self
+            .stale_pane_frame
+            .as_ref()
+            .zip(self.snapshot.as_deref())
+            .is_some_and(|(stale, snapshot)| {
+                stale.tab_id == snapshot.focused_tab_id
+                    && layout.mobile_header.is_empty()
+                    && self.endpoint_error.is_none()
+                    && self.endpoint_status(&self.active_endpoint_id)
+                        == Some(ClientEndpointStatus::Online)
+            });
+        // Why no stand-in sidebar under a hidden one: the retired cells
+        // cover it, and its hit targets would take presses on them.
+        let draw_sidebar = !(paint_stale && layout.sidebar.width == 0);
         let mut render_state = render::ShellRenderState {
             machine_diagnostics: &self.machine_diagnostics,
             endpoints: &self.endpoints,
@@ -82,7 +98,9 @@ impl ClientShellState {
             workspace_drop_indicator_row: None,
         };
         let files_layer_snapshot = self.snapshot.as_deref().filter(|_| files_in_sidebar);
-        if let Some(snapshot) = files_layer_snapshot {
+        if !draw_sidebar {
+            // The retired cells fill the window; nothing to draw here.
+        } else if let Some(snapshot) = files_layer_snapshot {
             super::files_layer::render_files_layer_chrome(
                 &mut buffer,
                 sidebar,
@@ -111,20 +129,11 @@ impl ClientShellState {
                 &mut self.hits,
             );
         }
-        // Why only for the machine shown and online: the retired cells are
-        // that machine's, and an error or status message must stay readable.
         let stale = self
             .stale_pane_frame
             .as_ref()
             .zip(self.snapshot.as_deref())
-            .filter(|(stale, snapshot)| {
-                stale.tab_id == snapshot.focused_tab_id
-                    && layout.mobile_header.is_empty()
-                    && self.endpoint_error.is_none()
-                    && self.endpoint_status(&self.active_endpoint_id)
-                        == Some(ClientEndpointStatus::Online)
-            });
-        let paint_stale = stale.is_some();
+            .filter(|_| paint_stale);
         if let Some((stale, snapshot)) = stale {
             // Why before the message, mode bar and notice: they are drawn
             // over the terminals, and the retired cells must not cover them.
