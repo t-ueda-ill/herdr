@@ -198,6 +198,7 @@ impl ClientShellState {
         rows: u16,
     ) -> Option<crate::client::frame_output::ComposedFrame> {
         let mut composed = self.compose_layers(cols, rows)?;
+        self.refresh_divider_hover();
         self.paint_divider_highlight(&mut composed.frame);
         Some(composed)
     }

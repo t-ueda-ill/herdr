@@ -409,6 +409,23 @@ fn a_pending_resize_does_not_show_the_last_tab_under_another_tab() {
 }
 
 #[test]
+fn a_resize_before_the_new_tab_surface_arrives_keeps_no_cells_for_it() {
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&panel_config()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.compose(106, 30).expect("expanded sidebar");
+    let mut moved = state.snapshot.as_deref().expect("snapshot").clone();
+    moved.revision += 1;
+    moved.focused_tab_id = Some("tab_other".into());
+    state.set_snapshot(Box::new(moved));
+    state.invalidate_pane_surface();
+    assert!(
+        state.stale_pane_frame.is_none(),
+        "the surface still shows the last tab"
+    );
+}
+
+#[test]
 fn the_mode_bar_stays_over_the_last_terminals_while_a_resize_is_pending() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&panel_config()));
     state.set_snapshot(Box::new(snapshot()));

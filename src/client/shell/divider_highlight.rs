@@ -32,10 +32,24 @@ impl ClientShellState {
             .map(ChromeDivider::PaneSplit)
     }
 
-    /// Hover is off while a modal surface could take the press: an overlay,
-    /// or a files dialog whose menu can lie across a divider.
+    /// Highlights are off while something drawn over the dividers takes the
+    /// mouse: an overlay, or a terminal popup, whose own box lines a
+    /// highlight would otherwise recolor.
+    fn highlight_allowed(&self) -> bool {
+        self.overlay.is_none() && self.popup_terminal_id.is_none() && !self.popup_pending
+    }
+
+    /// Hover is also off under a files dialog, whose menu can lie across a
+    /// divider and takes the press there.
     fn hover_allowed(&self) -> bool {
-        self.overlay.is_none() && self.investigation().is_none_or(|tab| tab.dialog.is_none())
+        self.highlight_allowed() && self.investigation().is_none_or(|tab| tab.dialog.is_none())
+    }
+
+    /// Records the divider under the pointer in the frame just composed.
+    /// Why after each frame: a keyboard resize moves a divider away from or
+    /// under a still pointer, and the next move compares against this.
+    pub(super) fn refresh_divider_hover(&mut self) {
+        self.hovered_divider = self.divider_under_pointer();
     }
 
     /// The divider under the pointer in the current hit map.
@@ -83,7 +97,7 @@ impl ClientShellState {
     /// The divider to draw in the accent color: the dragged one, else the
     /// one under the pointer in this frame's geometry.
     fn highlighted_divider(&self) -> Option<ChromeDivider> {
-        if self.overlay.is_some() {
+        if !self.highlight_allowed() {
             return None;
         }
         match self.chrome_drag.as_ref() {

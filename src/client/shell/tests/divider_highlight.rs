@@ -214,3 +214,35 @@ fn releasing_a_drag_beyond_a_clamped_divider_ends_its_highlight() {
     let frame = frame(&mut state);
     assert_ne!(fg_at(&frame, clamped.x, y), accent(&state));
 }
+
+#[test]
+fn a_terminal_popup_turns_the_highlight_off() {
+    let mut state = shell();
+    let divider = state.hits.sidebar_divider;
+    state.popup_terminal_id = Some("popup_1".into());
+    assert!(!mouse(
+        &mut state,
+        MouseEventKind::Moved,
+        divider.x,
+        divider.y + 3
+    ));
+    let frame = frame(&mut state);
+    assert_ne!(fg_at(&frame, divider.x, divider.y + 3), accent(&state));
+}
+
+#[test]
+fn moving_onto_a_divider_moved_by_the_keyboard_highlights_it() {
+    let mut state = shell();
+    let divider = state.hits.sidebar_divider;
+    let y = divider.y + 3;
+    mouse(&mut state, MouseEventKind::Moved, divider.x, y);
+    let mut outcome = ClientShellInput::default();
+    state.step_sidebar_width(true, &mut outcome);
+    state.set_pane_surface(surface());
+    state.compose(COLS, ROWS).expect("resized");
+    let moved = state.hits.sidebar_divider;
+    assert_ne!(moved.x, divider.x);
+    assert!(mouse(&mut state, MouseEventKind::Moved, moved.x, y));
+    let frame = frame(&mut state);
+    assert_eq!(fg_at(&frame, moved.x, y), accent(&state));
+}

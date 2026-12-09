@@ -2664,12 +2664,16 @@ impl ClientShellState {
         // Why kept only when there is a surface: during a drag the next step
         // finds none, and the frame from before the drag must stay.
         if let Some(surface) = self.pane_surface.take() {
-            self.stale_pane_frame = Some(StalePaneFrame {
+            // Why only an exact pair: a snapshot for another tab can arrive
+            // before its surface, and the cells still show the last tab.
+            let paired = self.snapshot.as_deref().filter(|snapshot| {
+                self.pane_surface_generation == self.active_snapshot_generation
+                    && surface.boot_id == snapshot.boot_id
+                    && surface.projection_revision == snapshot.revision
+            });
+            self.stale_pane_frame = paired.map(|snapshot| StalePaneFrame {
                 frame: surface.frame,
-                tab_id: self
-                    .snapshot
-                    .as_deref()
-                    .and_then(|snapshot| snapshot.focused_tab_id.clone()),
+                tab_id: snapshot.focused_tab_id.clone(),
             });
         }
         self.pending_pane_surface = None;
