@@ -2175,6 +2175,7 @@ pub fn command_for_action(action: herdr::KeybindAction) -> Option<PaletteCommand
         | A::EnterResizeMode
         | A::ToggleSidebar
         | A::OpenNotificationTarget
+        | A::Memo
         | A::Detach => return None,
     })
 }
