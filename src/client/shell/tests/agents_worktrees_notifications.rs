@@ -1683,3 +1683,170 @@ fn semantic_notifications_use_client_policy_and_stable_navigation_targets() {
     assert!(state.visible_notification.is_none());
     assert_eq!(state.pending_notifications.len(), 1);
 }
+
+#[test]
+fn a_click_on_an_account_row_of_the_usage_steps_the_style_and_is_remembered() {
+    let path = std::env::temp_dir().join(format!(
+        "herdr-shell-usage-style-{}-{}.json",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos()
+    ));
+    let mut projected = snapshot();
+    projected.agent_usage = vec![crate::protocol::ClientShellAgentUsage {
+        agent: "claude".into(),
+        account_label: "me".into(),
+        windows: vec![crate::protocol::ClientShellUsageWindow {
+            minutes: 300,
+            used_percent: 42,
+            resets_at: crate::protocol::usage_now() + 3_600,
+        }],
+    }];
+    let config =
+        ClientShellConfig::from_config(&panel_config()).with_preferences_path(path.clone());
+    let mut state = ClientShellState::new(config);
+    state.set_snapshot(Box::new(projected));
+    state.set_pane_surface(surface());
+    state.compose(106, 30).expect("agent sidebar frame");
+    let [_heading, account] = state.hits.usage_rows[..] else {
+        panic!("a heading and an account row: {:?}", state.hits.usage_rows);
+    };
+
+    let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: account.right() - 1,
+        row: account.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+
+    assert!(click.actions.is_empty());
+    assert_eq!(
+        state.config.agent_usage_style,
+        crate::protocol::UsageStyle::Countdown
+    );
+    let reloaded = ClientShellState::new(
+        ClientShellConfig::from_config(&panel_config()).with_preferences_path(path.clone()),
+    );
+    assert_eq!(
+        reloaded.config.agent_usage_style,
+        crate::protocol::UsageStyle::Countdown
+    );
+    assert!(reloaded.agent_usage_style_manual);
+    std::fs::remove_file(path).expect("remove usage style preferences");
+}
+
+#[test]
+fn the_usage_settings_section_shows_each_style_with_what_it_tells() {
+    let mut config = Config::default();
+    config.ui.agent_usage_style = crate::protocol::UsageStyle::Bar;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.open_settings_overlay();
+    let mut outcome = ClientShellInput::default();
+
+    state.select_settings_section(ClientSettingsSection::Usage, &mut outcome);
+    let frame = state.compose(106, 30).expect("settings frame");
+    let text = frame_rows(&frame).join("\n");
+
+    for style in crate::protocol::UsageStyle::ALL {
+        assert!(text.contains(style.as_str()), "{style:?}: {text}");
+    }
+    assert!(text.contains("time left"), "{text}");
+    assert!(matches!(
+        state.overlay,
+        Some(ClientShellOverlay::Settings(ClientSettingsOverlay {
+            selected: 2,
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn a_usage_style_chosen_in_settings_is_saved_and_replaces_the_clicked_one() {
+    let dir = std::env::temp_dir().join(format!(
+        "herdr-shell-usage-settings-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let config_path = dir.join("config.toml");
+    std::fs::write(&config_path, "").expect("empty config");
+    // Why the env var is safe here: nextest runs each test in its own process.
+    std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &config_path);
+    let preferences = dir.join("preferences.json");
+    let config = ClientShellConfig::from_config(&Config::default())
+        .with_preferences_path(preferences.clone());
+    let mut state = ClientShellState::new(config);
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.config.agent_usage_style = crate::protocol::UsageStyle::Pace;
+    state.agent_usage_style_manual = true;
+    state.open_settings_overlay();
+    let mut outcome = ClientShellInput::default();
+    state.select_settings_section(ClientSettingsSection::Usage, &mut outcome);
+
+    state.select_settings_choice(1);
+    state.apply_settings_choice(&mut outcome);
+
+    let written = std::fs::read_to_string(&config_path).expect("config written");
+    std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+    let reloaded = ClientShellState::new(
+        ClientShellConfig::from_config(&Config::default()).with_preferences_path(preferences),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        written.contains("agent_usage_style = \"countdown\""),
+        "{written}"
+    );
+    assert_eq!(
+        state.config.agent_usage_style,
+        crate::protocol::UsageStyle::Countdown
+    );
+    assert!(!state.agent_usage_style_manual);
+    assert!(!reloaded.agent_usage_style_manual);
+}
+
+#[test]
+fn a_usage_style_that_cannot_be_saved_keeps_the_clicked_one() {
+    let dir = std::env::temp_dir().join(format!(
+        "herdr-shell-usage-settings-fail-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    // A directory where the config file should be cannot be written.
+    let config_path = dir.join("config.toml");
+    std::fs::create_dir_all(&config_path).expect("config path as a directory");
+    // Why the env var is safe here: nextest runs each test in its own process.
+    std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &config_path);
+    let config = ClientShellConfig::from_config(&Config::default())
+        .with_preferences_path(dir.join("preferences.json"));
+    let mut state = ClientShellState::new(config);
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.config.agent_usage_style = crate::protocol::UsageStyle::Pace;
+    state.agent_usage_style_manual = true;
+    state.open_settings_overlay();
+    let mut outcome = ClientShellInput::default();
+    state.select_settings_section(ClientSettingsSection::Usage, &mut outcome);
+
+    state.select_settings_choice(1);
+    state.apply_settings_choice(&mut outcome);
+
+    std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(state.agent_usage_style_manual);
+    assert_eq!(
+        state.config.agent_usage_style,
+        crate::protocol::UsageStyle::Pace
+    );
+}

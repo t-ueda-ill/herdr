@@ -1728,7 +1728,8 @@ impl ClientShellState {
                             section: ClientSettingsSection::Indicators
                                 | ClientSettingsSection::Sound
                                 | ClientSettingsSection::Toast
-                                | ClientSettingsSection::Sidebar,
+                                | ClientSettingsSection::Sidebar
+                                | ClientSettingsSection::Usage,
                             ..
                         }))
                     );
@@ -2251,6 +2252,18 @@ impl ClientShellState {
                             }
                         }
                     }
+                    return;
+                }
+                if self
+                    .hits
+                    .usage_rows
+                    .iter()
+                    .any(|row| super::contains(*row, point))
+                {
+                    self.config.agent_usage_style = self.config.agent_usage_style.next();
+                    self.agent_usage_style_manual = true;
+                    self.persist_chrome_preferences(outcome);
+                    outcome.repaint = true;
                     return;
                 }
                 if super::contains(self.hits.agent_sort_toggle, point) {

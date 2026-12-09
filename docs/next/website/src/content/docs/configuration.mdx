@@ -592,6 +592,20 @@ Sidebar row settings affect only the expanded desktop sidebar. Collapsed and mob
 
 While Claude Code or Codex runs in a pane, the sidebar shows each account's 5-hour and 1-week usage and when each window resets: under the agents header with `layout = "panel"`, otherwise above the footer. The 5-hour window shows the time it resets, the 1-week window the weekday. A window past its reset shows `–`. Yellow marks 80% and red 95%.
 
+Click anywhere in the usage rows, on an agent, an account or a value, to step through four styles; the client remembers the choice. You can also pick one in **menu → settings → usage**, which saves it as `ui.agent_usage_style`, the style the terminal client starts with; herdr-gpui keeps its own choice:
+
+| Style | Shows |
+| --- | --- |
+| `clock` (default) | `42% 14:30`: the use, and the reset time or weekday |
+| `countdown` | `42% 2h13m`: the use, and the time left until the reset |
+| `bar` | `█▋░░ 14:30`: the use as a gauge, and the reset time |
+| `pace` | `42%▲ 14:30`: the use, with `▲` when more is used than the share of the window gone by, `▼` otherwise |
+
+```toml
+[ui]
+agent_usage_style = "countdown"
+```
+
 Herdr reads usage once a minute from the agents' own files, on the server host and in SSH and container panes. It never reads a file that holds a token, and skips [protected SSH hosts](#protected-ssh-hosts).
 
 - Codex: the newest session file under `$CODEX_HOME/sessions` (default `~/.codex/sessions`).

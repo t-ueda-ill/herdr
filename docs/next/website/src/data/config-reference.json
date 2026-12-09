@@ -1159,6 +1159,18 @@
           ]
         },
         {
+          "key": "ui.agent_usage_style",
+          "type": "enum",
+          "default": "\"clock\"",
+          "description": "How agent usage shows: the reset as a clock time, the time left until it, a gauge of the use, or the use marked ▲ when ahead of the time gone by. A click on the usage rows steps through them and the client remembers it. The terminal client starts with this one; herdr-gpui keeps its own choice.",
+          "values": [
+            "clock",
+            "countdown",
+            "bar",
+            "pace"
+          ]
+        },
+        {
           "key": "ui.status_indicators",
           "type": "enum",
           "default": "\"dots\"",

@@ -63,7 +63,7 @@ pub(super) fn render_expanded(
         return;
     }
     let list_area =
-        super::agent_usage_rows::render_under_heading(buffer, area, usage, &config.palette);
+        super::agent_usage_rows::render_under_heading(buffer, area, usage, config, hits);
     let rows = agent_rows(endpoints, active_endpoint_id, config);
     super::agent_sidebar::render_agent_list(
         buffer,

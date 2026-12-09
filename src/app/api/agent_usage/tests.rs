@@ -93,17 +93,27 @@ async fn reported_usage_is_listed_for_the_running_agent() {
 }
 
 #[tokio::test]
-async fn usage_for_an_unknown_agent_or_pane_is_refused() {
+async fn usage_for_an_unknown_agent_is_refused() {
     let (mut app, pane) = app_with_claude_pane();
 
     assert_eq!(
         error_code(&report(&mut app, &pane, "gemini")),
         "invalid_agent"
     );
-    assert_eq!(
-        error_code(&report(&mut app, "p_missing_9", "claude")),
-        "pane_not_found"
-    );
+}
+
+/// A Claude Code background session keeps the pane id of the pane that
+/// started its daemon, after that pane is gone.
+#[tokio::test]
+async fn usage_from_a_pane_that_is_gone_counts_for_this_host() {
+    let (mut app, _pane) = app_with_claude_pane();
+
+    let reply = report(&mut app, "w_gone:p7", "claude");
+
+    assert!(!reply.contains("\"error\""), "{reply}");
+    let rows = app.agent_usage_rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].windows.len(), 2);
 }
 
 #[tokio::test]

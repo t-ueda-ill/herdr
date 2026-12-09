@@ -1239,6 +1239,170 @@ impl ClientShellUsageWindow {
     }
 }
 
+/// How a usage window is shown. A click on the usage heading steps
+/// through them in this order.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageStyle {
+    /// `42% 14:30`: used, and the reset as a clock time or weekday.
+    #[default]
+    Clock,
+    /// `42% 2h13m`: used, and the time left until the reset.
+    Countdown,
+    /// `██▋░ 14:30`: used as a gauge, and the reset time.
+    Bar,
+    /// `42%▲ 14:30`: used, marked ▲ when ahead of the time gone by in the
+    /// window, ▼ when behind it, and the reset time.
+    Pace,
+}
+
+impl UsageStyle {
+    pub const ALL: [Self; 4] = [Self::Clock, Self::Countdown, Self::Bar, Self::Pace];
+
+    pub fn next(self) -> Self {
+        let index = Self::ALL
+            .iter()
+            .position(|style| *style == self)
+            .unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Clock => "clock",
+            Self::Countdown => "countdown",
+            Self::Bar => "bar",
+            Self::Pace => "pace",
+        }
+    }
+}
+
+/// Whether usage drawn at `since` shows something else at `now`: a reset
+/// passed, or, in the styles that count time, a minute turned. Clients ask
+/// this on their own clock, as no snapshot comes while usage stays the same.
+pub fn usage_redraw_due(
+    usage: &[ClientShellAgentUsage],
+    style: UsageStyle,
+    since: i64,
+    now: i64,
+) -> bool {
+    if usage.is_empty() {
+        return false;
+    }
+    let counts_time = matches!(style, UsageStyle::Countdown | UsageStyle::Pace);
+    (counts_time && since.div_euclid(60) != now.div_euclid(60))
+        || usage
+            .iter()
+            .flat_map(|account| &account.windows)
+            .any(|window| window.resets_at > since && window.resets_at <= now)
+}
+
+/// Cells of the usage gauge.
+pub const USAGE_GAUGE_CELLS: usize = 4;
+
+impl ClientShellUsageWindow {
+    /// Cells the value takes before a space is needed to keep it off the
+    /// label: `100%` and `██▋░` fill 4, `42%▲` sits in 5.
+    pub fn value_cells(style: UsageStyle) -> usize {
+        match style {
+            UsageStyle::Pace => 5,
+            _ => 4,
+        }
+    }
+
+    /// Cells the reset takes in `style`: `14:30` or `Fri`, or up to
+    /// `6d23h` for a countdown.
+    pub fn reset_cells_in(&self, style: UsageStyle) -> usize {
+        match style {
+            UsageStyle::Countdown => 5,
+            _ => self.reset_cells(),
+        }
+    }
+
+    /// The used part in `style`, without padding.
+    pub fn value_text(&self, style: UsageStyle, now: i64) -> String {
+        match style {
+            UsageStyle::Clock | UsageStyle::Countdown => format!("{}%", self.used_percent),
+            UsageStyle::Bar => self.gauge(USAGE_GAUGE_CELLS),
+            UsageStyle::Pace => format!(
+                "{}%{}",
+                self.used_percent,
+                if self.ahead_of_pace(now) {
+                    '▲'
+                } else {
+                    '▼'
+                }
+            ),
+        }
+    }
+
+    /// The reset in `style`, `None` once it has passed.
+    pub fn reset_text(&self, style: UsageStyle, now: i64) -> Option<String> {
+        self.reset_text_at(style, now, crate::platform::local_datetime_at)
+    }
+
+    /// [`Self::reset_text`] with the clock zone given, for tests.
+    pub fn reset_text_at(
+        &self,
+        style: UsageStyle,
+        now: i64,
+        local_at: impl Fn(i64) -> Option<time::PrimitiveDateTime>,
+    ) -> Option<String> {
+        match style {
+            UsageStyle::Countdown => self.countdown_label(now),
+            _ => self.reset_label_at(now, local_at),
+        }
+    }
+
+    /// The time left until the reset in at most 5 cells: `45m`, `2h13m`,
+    /// `14h`, `3d4h`. Minutes round up, so `1m` shows until the reset.
+    pub fn countdown_label(&self, now: i64) -> Option<String> {
+        if self.passed(now) {
+            return None;
+        }
+        let minutes = (self.resets_at - now + 59) / 60;
+        let hours = minutes / 60;
+        let days = hours / 24;
+        Some(if minutes < 60 {
+            format!("{minutes}m")
+        } else if hours < 10 {
+            format!("{hours}h{:02}m", minutes % 60)
+        } else if hours < 24 {
+            format!("{hours}h")
+        } else if days < 10 {
+            format!("{days}d{}h", hours % 24)
+        } else {
+            format!("{days}d")
+        })
+    }
+
+    /// Whether more is used than the share of the window gone by, so the
+    /// limit comes before the reset at this rate.
+    pub fn ahead_of_pace(&self, now: i64) -> bool {
+        let length = i64::from(self.minutes) * 60;
+        if length <= 0 {
+            return false;
+        }
+        let gone = (length - (self.resets_at - now)).clamp(0, length);
+        i64::from(self.used_percent) * length > gone * 100
+    }
+
+    /// Used as `cells` cells of blocks in eighths, the rest `░`.
+    pub fn gauge(&self, cells: usize) -> String {
+        const PARTS: [char; 7] = ['▏', '▎', '▍', '▌', '▋', '▊', '▉'];
+        let eighths = (usize::from(self.used_percent.min(100)) * cells * 8 + 50) / 100;
+        let full = eighths / 8;
+        let part = eighths % 8;
+        let mut gauge = "█".repeat(full);
+        if part > 0 {
+            gauge.push(PARTS[part - 1]);
+        }
+        let used = full + usize::from(part > 0);
+        gauge.push_str(&"░".repeat(cells.saturating_sub(used)));
+        gauge
+    }
+}
+
 /// Now in epoch seconds, the clock usage windows are compared with.
 pub fn usage_now() -> i64 {
     std::time::SystemTime::now()
@@ -3838,5 +4002,119 @@ mod tests {
             self.pos += to_read;
             Ok(to_read)
         }
+    }
+}
+
+#[cfg(test)]
+mod usage_style_tests {
+    use super::*;
+
+    /// 2026-12-08 (Tuesday) 12:00:00 UTC.
+    const NOW: i64 = 1_796_731_200;
+
+    fn window(minutes: u32, used_percent: u8, resets_in: i64) -> ClientShellUsageWindow {
+        ClientShellUsageWindow {
+            minutes,
+            used_percent,
+            resets_at: NOW + resets_in,
+        }
+    }
+
+    fn utc(seconds: i64) -> Option<time::PrimitiveDateTime> {
+        let at = time::OffsetDateTime::from_unix_timestamp(seconds).ok()?;
+        Some(time::PrimitiveDateTime::new(at.date(), at.time()))
+    }
+
+    #[test]
+    fn a_click_steps_through_every_style_and_back() {
+        let mut style = UsageStyle::default();
+        let mut seen = Vec::new();
+        for _ in 0..UsageStyle::ALL.len() {
+            seen.push(style);
+            style = style.next();
+        }
+        assert_eq!(seen, UsageStyle::ALL);
+        assert_eq!(style, UsageStyle::Clock);
+    }
+
+    #[test]
+    fn the_countdown_fits_five_cells_and_rounds_minutes_up() {
+        let cases = [
+            (1, "1m"),
+            (45 * 60, "45m"),
+            (2 * 3600 + 13 * 60, "2h13m"),
+            (9 * 3600 + 59 * 60 + 1, "10h"),
+            (14 * 3600, "14h"),
+            (3 * 86_400 + 4 * 3600, "3d4h"),
+            (6 * 86_400 + 23 * 3600, "6d23h"),
+            (12 * 86_400, "12d"),
+        ];
+        for (left, label) in cases {
+            let shown = window(10_080, 0, left).countdown_label(NOW).unwrap();
+            assert_eq!(shown, label, "{left}s left");
+            assert!(shown.chars().count() <= 5);
+        }
+        assert_eq!(window(300, 0, 0).countdown_label(NOW), None);
+    }
+
+    #[test]
+    fn a_redraw_is_due_each_minute_only_in_styles_that_count_time() {
+        let usage = vec![ClientShellAgentUsage {
+            agent: "claude".into(),
+            account_label: "me".into(),
+            windows: vec![window(300, 42, 3_600)],
+        }];
+        let minute_start = NOW - NOW.rem_euclid(60);
+        let turned = (minute_start - 1, minute_start);
+        let same = (minute_start, minute_start + 30);
+
+        for style in [UsageStyle::Countdown, UsageStyle::Pace] {
+            assert!(usage_redraw_due(&usage, style, turned.0, turned.1));
+            assert!(!usage_redraw_due(&usage, style, same.0, same.1));
+        }
+        for style in [UsageStyle::Clock, UsageStyle::Bar] {
+            assert!(!usage_redraw_due(&usage, style, turned.0, turned.1));
+            assert!(usage_redraw_due(&usage, style, NOW, NOW + 3_600));
+        }
+        assert!(!usage_redraw_due(
+            &[],
+            UsageStyle::Countdown,
+            turned.0,
+            turned.1
+        ));
+    }
+
+    #[test]
+    fn the_gauge_fills_in_eighths_of_a_cell() {
+        let gauge = |percent| window(300, percent, 60).gauge(USAGE_GAUGE_CELLS);
+        assert_eq!(gauge(0), "░░░░");
+        assert_eq!(gauge(42), "█▋░░");
+        assert_eq!(gauge(50), "██░░");
+        assert_eq!(gauge(100), "████");
+    }
+
+    #[test]
+    fn pace_compares_the_use_with_the_time_gone_by() {
+        // Half of the 5h window is gone.
+        assert!(window(300, 60, 9_000).ahead_of_pace(NOW));
+        assert!(!window(300, 40, 9_000).ahead_of_pace(NOW));
+        assert_eq!(
+            window(300, 60, 9_000).value_text(UsageStyle::Pace, NOW),
+            "60%▲"
+        );
+        assert_eq!(
+            window(300, 40, 9_000).value_text(UsageStyle::Pace, NOW),
+            "40%▼"
+        );
+    }
+
+    #[test]
+    fn each_style_shows_the_reset_its_own_way() {
+        let five_hours = window(300, 42, 2 * 3600 + 13 * 60);
+        let text = |style| five_hours.reset_text_at(style, NOW, utc).unwrap();
+        assert_eq!(text(UsageStyle::Clock), "14:13");
+        assert_eq!(text(UsageStyle::Countdown), "2h13m");
+        assert_eq!(text(UsageStyle::Bar), "14:13");
+        assert_eq!(text(UsageStyle::Pace), "14:13");
     }
 }

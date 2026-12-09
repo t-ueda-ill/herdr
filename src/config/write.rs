@@ -5,6 +5,7 @@ pub(crate) enum ConfigEdit<'a> {
     Sound(bool),
     ToastDelivery(super::ToastDelivery),
     AgentsLayout(super::AgentsSidebarLayout),
+    AgentUsageStyle(crate::protocol::UsageStyle),
 }
 
 impl ConfigEdit<'_> {
@@ -15,13 +16,15 @@ impl ConfigEdit<'_> {
             Self::Sound(_) => "sound setting",
             Self::ToastDelivery(_) => "toast setting",
             Self::AgentsLayout(_) => "agents layout",
+            Self::AgentUsageStyle(_) => "agent usage style",
         }
     }
 
     /// Whether the server reads this setting, so saving it must reload the
-    /// server's config too. The agents layout is drawn by the client only.
+    /// server's config too. The agents layout and the usage style are
+    /// drawn by the client only.
     pub(crate) fn reloads_server(self) -> bool {
-        !matches!(self, Self::AgentsLayout(_))
+        !matches!(self, Self::AgentsLayout(_) | Self::AgentUsageStyle(_))
     }
 
     pub(crate) fn apply(self, content: &str) -> String {
@@ -57,6 +60,12 @@ impl ConfigEdit<'_> {
                 };
                 super::upsert_section_value(content, "ui.sidebar.agents", "layout", value)
             }
+            Self::AgentUsageStyle(style) => super::upsert_section_value(
+                content,
+                "ui",
+                "agent_usage_style",
+                &format!("\"{}\"", style.as_str()),
+            ),
         }
     }
 }
@@ -172,8 +181,21 @@ mod tests {
     }
 
     #[test]
+    fn the_usage_style_edit_writes_the_ui_key() {
+        let content = "[ui]\nsound.enabled = true\n";
+        let edited = ConfigEdit::AgentUsageStyle(crate::protocol::UsageStyle::Pace).apply(content);
+        let config: crate::config::Config = toml::from_str(&edited).unwrap();
+        assert_eq!(
+            config.ui.agent_usage_style,
+            crate::protocol::UsageStyle::Pace
+        );
+        assert!(config.ui.sound.enabled);
+    }
+
+    #[test]
     fn only_settings_the_server_reads_reload_it() {
         assert!(ConfigEdit::Sound(true).reloads_server());
+        assert!(!ConfigEdit::AgentUsageStyle(crate::protocol::UsageStyle::Bar).reloads_server());
         assert!(
             !ConfigEdit::AgentsLayout(crate::config::AgentsSidebarLayout::Panel).reloads_server()
         );
