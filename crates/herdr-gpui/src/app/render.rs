@@ -697,6 +697,31 @@ impl HerdrApp {
                 .into_any_element(),
             );
         }
+        if self.model.memo_open {
+            tabs.push(
+                tab(
+                    "memo-tab".into(),
+                    "Memo".into(),
+                    main == MainTab::Memo,
+                    false,
+                )
+                .child(
+                    div()
+                        .id("close-memo")
+                        .px_1()
+                        .text_color(rgb(color::muted()))
+                        .hover(|this| this.text_color(rgb(color::text())))
+                        .child("×")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.model.close_memo();
+                            cx.notify();
+                        })),
+                )
+                .on_click(cx.listener(|this, _, window, cx| this.open_memo(window, cx)))
+                .into_any_element(),
+            );
+        }
         if let MainTab::Diff(path) = &main {
             tabs.push(
                 tab(
@@ -945,6 +970,7 @@ impl Render for HerdrApp {
         if orphaned || (covered && terminal_focus.is_focused(window)) {
             let editor = match self.model.main_tab() {
                 MainTab::Document(path) => self.editors.get(&path).cloned(),
+                MainTab::Memo => Some(self.memo_editor.clone()),
                 _ => None,
             };
             match (covered, editor) {
@@ -970,6 +996,7 @@ impl Render for HerdrApp {
             MainTab::Search => Some(self.render_search(cx)),
             MainTab::Diff(path) => Some(self.render_diff(&path, cx)),
             MainTab::Preview(path) => Some(self.render_preview(&path, cx)),
+            MainTab::Memo => Some(self.render_memo(cx)),
         };
         // Why the terminals stay on screen beside search results and a
         // diff: those are checked against the agent that made the changes.
