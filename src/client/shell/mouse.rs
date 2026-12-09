@@ -55,13 +55,24 @@ impl ClientShellState {
         .unwrap_or((18, 36));
         let files_layer = self.divider_moves_files_width();
         let shown = self.shown_sidebar_width();
+        // Why the files' own minimum: narrower, they fall back beside the
+        // panes, and the next drag step would move the space list's width.
+        let min = if files_layer {
+            min.max(SIDEBAR_FILES_MIN_COLS + 1)
+        } else {
+            min
+        };
         // Why the terminal minimum only for the files: the space list keeps
         // its configured bounds. Why never below the shown width: a sidebar
         // already wider than the minimum allows must not jump on a press.
         let max = match (files_layer, self.last_composed_size) {
-            (true, Some((cols, _))) => cols
-                .saturating_sub(investigation::MIN_TERMINAL_COLS)
-                .max(min)
+            (true, Some((cols, _))) => self
+                .config
+                .files_sidebar_max(cols, self.sidebar_width)
+                .min(
+                    cols.saturating_sub(investigation::MIN_TERMINAL_COLS)
+                        .max(min),
+                )
                 .max(shown),
             _ => max,
         };

@@ -6954,6 +6954,55 @@ mod sidebar {
     }
 
     #[test]
+    fn narrowing_the_window_keeps_the_terminal_minimum_beside_wide_files() {
+        let mut state = shown();
+        drag_sidebar_divider(&mut state, 59);
+        let layout = state.layout(70, ROWS);
+        assert_eq!(
+            layout.pane_surface.width,
+            crate::client::shell::investigation::MIN_TERMINAL_COLS
+        );
+        assert_eq!(
+            state.layout(COLS, ROWS).sidebar.width,
+            60,
+            "a wider window shows the saved width again"
+        );
+    }
+
+    #[test]
+    fn narrowing_sidebar_files_stops_where_the_files_still_fit() {
+        let mut state = shown();
+        state.config.sidebar_min_width = 12;
+        let spaces_width = state.sidebar_width;
+        let divider = state.hits.sidebar_divider;
+        let event = |kind, column| {
+            RawInputEvent::Mouse(MouseEvent {
+                kind,
+                column,
+                row: divider.y + 4,
+                modifiers: M::empty(),
+            })
+        };
+        state.last_sidebar_divider_click = None;
+        state.handle_raw_events(vec![event(
+            MouseEventKind::Down(MouseButton::Left),
+            divider.x,
+        )]);
+        for column in [15, 12, 10] {
+            state.handle_raw_events(vec![event(MouseEventKind::Drag(MouseButton::Left), column)]);
+            state.compose(COLS, ROWS).expect("composed");
+            assert!(
+                state.files_in_sidebar(&state.layout(COLS, ROWS)),
+                "the files stay in the sidebar at column {column}"
+            );
+        }
+        assert_eq!(
+            state.sidebar_width, spaces_width,
+            "the space list keeps its width"
+        );
+    }
+
+    #[test]
     fn sidebar_files_leave_the_terminals_their_minimum_width() {
         let mut state = shown();
         drag_sidebar_divider(&mut state, COLS - 2);

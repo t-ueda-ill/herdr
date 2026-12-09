@@ -63,7 +63,7 @@ pub(crate) struct ClientShellConfig {
 /// Rows above the files in the sidebar: the layer switch and the space row.
 pub(super) const SIDEBAR_FILES_TOP: u16 = 2;
 /// Smallest files region the sidebar dock uses; narrower falls back left.
-const SIDEBAR_FILES_MIN_COLS: u16 = 16;
+pub(super) const SIDEBAR_FILES_MIN_COLS: u16 = 16;
 const SIDEBAR_FILES_MIN_ROWS: u16 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1834,7 +1834,7 @@ impl ClientShellState {
         if files_layer {
             (
                 self.files_sidebar_width.unwrap_or(self.sidebar_width),
-                Some(self.config.files_sidebar_max(cols)),
+                Some(self.config.files_sidebar_max(cols, self.sidebar_width)),
             )
         } else {
             (self.sidebar_width, None)

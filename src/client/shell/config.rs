@@ -427,15 +427,17 @@ impl ClientShellConfig {
     }
 
     /// The widest the sidebar may be while it shows the files: as wide as
-    /// leaves the terminals their minimum, and never narrower than the
-    /// configured maximum. Why not the configured maximum alone: it is sized
-    /// for the space list, and the files want room for long names.
-    pub(super) fn files_sidebar_max(&self, cols: u16) -> u16 {
-        let (_, max) =
+    /// leaves the terminals their minimum. Why not the configured maximum:
+    /// it is sized for the space list, and the files want room for long
+    /// names. Why never narrower than the space list's width: until the
+    /// files are dragged, switching layers must not resize the terminals.
+    pub(super) fn files_sidebar_max(&self, cols: u16, spaces_width: u16) -> u16 {
+        let (min, max) =
             crate::config::validated_sidebar_bounds(self.sidebar_min_width, self.sidebar_max_width)
                 .unwrap_or((18, 36));
         cols.saturating_sub(super::investigation::MIN_TERMINAL_COLS)
-            .max(max)
+            .max(min)
+            .max(spaces_width.clamp(min, max))
     }
 
     pub(super) fn layout(
