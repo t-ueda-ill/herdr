@@ -242,3 +242,23 @@ fn the_resets_stay_while_the_row_fits() {
 
     assert_eq!(row, "  me    42% 13:00 18% Wed");
 }
+
+#[test]
+fn a_wide_first_character_of_the_account_always_shows() {
+    let usage = vec![account(
+        "claude",
+        "仕事用",
+        vec![
+            window(300, 100, NOW + 4 * 3_600 + 59 * 60),
+            window(10_080, 100, NOW + 6 * 86_400 + 23 * 3_600),
+        ],
+    )];
+
+    for width in [NARROWEST_CONTENT_CELLS, SIDEBAR_CONTENT_CELLS] {
+        for style in UsageStyle::ALL {
+            let row = text(&usage_lines(&usage, style, width, NOW, utc)[1]);
+            assert!(display_width(&row) as usize <= width, "{style:?}: {row:?}");
+            assert!(row.starts_with("  仕"), "{width} {style:?}: {row:?}");
+        }
+    }
+}

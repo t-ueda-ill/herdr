@@ -250,11 +250,13 @@ impl ClientShellState {
                 };
                 // Why the clicked style goes: it outranks the config on
                 // reload, so the saved choice would not show.
-                self.agent_usage_style_manual = false;
+                let manual = std::mem::replace(&mut self.agent_usage_style_manual, false);
                 if self
                     .save_settings_edit(crate::config::ConfigEdit::AgentUsageStyle(style), outcome)
                 {
                     self.persist_chrome_preferences(outcome);
+                } else {
+                    self.agent_usage_style_manual = manual;
                 }
             }
             ClientSettingsSection::Integrations => self.install_recommended_integrations(outcome),

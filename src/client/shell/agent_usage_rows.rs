@@ -20,6 +20,7 @@ const ACCOUNT_INDENT: usize = 2;
 const MAX_LABEL_CELLS: usize = 6;
 /// Why so few: with both windows at 100% a countdown or pace row needs all
 /// but one of a default sidebar's 25 cells, and the numbers must not clip.
+/// A wide first character takes two.
 const MIN_LABEL_CELLS: usize = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,15 +80,23 @@ pub(super) fn usage_lines(
                 .sum();
             (values, cells)
         };
+        let min_label_cells = account
+            .account_label
+            .chars()
+            .next()
+            .and_then(unicode_width::UnicodeWidthChar::width)
+            .unwrap_or(0)
+            .max(MIN_LABEL_CELLS);
         let (mut values, mut values_cells) = spans(true);
-        // Why the resets go first: a cut percent reads as a smaller one.
-        if ACCOUNT_INDENT + MIN_LABEL_CELLS + values_cells > width {
+        // Why the resets go first: a cut percent reads as a smaller one, and
+        // a row without even the first character cannot tell accounts apart.
+        if ACCOUNT_INDENT + min_label_cells + values_cells > width {
             (values, values_cells) = spans(false);
         }
         // Why the label gives way: the numbers are the point of the row.
         let label_cells = width
             .saturating_sub(ACCOUNT_INDENT + values_cells)
-            .clamp(MIN_LABEL_CELLS, MAX_LABEL_CELLS);
+            .clamp(min_label_cells, MAX_LABEL_CELLS);
         let label = take_cells(&account.account_label, label_cells);
         let pad = label_cells.saturating_sub(display_width(&label) as usize);
         let mut line = vec![span(

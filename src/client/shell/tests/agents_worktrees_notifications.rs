@@ -1811,3 +1811,42 @@ fn a_usage_style_chosen_in_settings_is_saved_and_replaces_the_clicked_one() {
     assert!(!state.agent_usage_style_manual);
     assert!(!reloaded.agent_usage_style_manual);
 }
+
+#[test]
+fn a_usage_style_that_cannot_be_saved_keeps_the_clicked_one() {
+    let dir = std::env::temp_dir().join(format!(
+        "herdr-shell-usage-settings-fail-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    // A directory where the config file should be cannot be written.
+    let config_path = dir.join("config.toml");
+    std::fs::create_dir_all(&config_path).expect("config path as a directory");
+    // Why the env var is safe here: nextest runs each test in its own process.
+    std::env::set_var(crate::config::CONFIG_PATH_ENV_VAR, &config_path);
+    let config = ClientShellConfig::from_config(&Config::default())
+        .with_preferences_path(dir.join("preferences.json"));
+    let mut state = ClientShellState::new(config);
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.config.agent_usage_style = crate::protocol::UsageStyle::Pace;
+    state.agent_usage_style_manual = true;
+    state.open_settings_overlay();
+    let mut outcome = ClientShellInput::default();
+    state.select_settings_section(ClientSettingsSection::Usage, &mut outcome);
+
+    state.select_settings_choice(1);
+    state.apply_settings_choice(&mut outcome);
+
+    std::env::remove_var(crate::config::CONFIG_PATH_ENV_VAR);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(state.agent_usage_style_manual);
+    assert_eq!(
+        state.config.agent_usage_style,
+        crate::protocol::UsageStyle::Pace
+    );
+}
