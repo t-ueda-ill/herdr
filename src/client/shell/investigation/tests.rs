@@ -7101,3 +7101,196 @@ mod sidebar {
         assert!(sidebar.contains(&DOCK_LEFT));
     }
 }
+
+mod tree_scroll {
+    use super::*;
+    use crate::api::schema::{DirectoryEntry, DirectoryEntryKind, Method, ResponseResult};
+    use crate::client::shell::file_viewer::model::{DirectoryListing, DirectoryState};
+    use crate::client::shell::ClientShellAction;
+    use crossterm::event::{KeyModifiers as M, MouseButton, MouseEvent, MouseEventKind};
+
+    fn dir(name: String) -> DirectoryEntry {
+        DirectoryEntry {
+            name,
+            kind: DirectoryEntryKind::Dir,
+            target_kind: None,
+            size: None,
+            mtime: None,
+            hidden: false,
+            ignored: Some(false),
+        }
+    }
+
+    fn listing(canonical: &str, entries: Vec<DirectoryEntry>) -> DirectoryState {
+        DirectoryState::Loaded(DirectoryListing {
+            canonical: canonical.into(),
+            entries,
+            truncated: false,
+            omitted: None,
+            unlistable: None,
+            git_error: None,
+        })
+    }
+
+    /// `/repo` holding 80 folders, scrolled by the wheel well past the top.
+    fn scrolled() -> ClientShellState {
+        let mut state = state();
+        let tab = state.investigation_mut().unwrap();
+        let folders = (0..80).map(|i| dir(format!("d{i:02}"))).collect();
+        tab.browser
+            .directories
+            .insert("/repo".into(), listing("/repo", folders));
+        tab.browser.rebuild(false);
+        state.set_pane_surface(crate::client::shell::tests::surface());
+        state.compose(120, 32).expect("composed investigation");
+        let list = state.investigation_hits.list;
+        for _ in 0..15 {
+            mouse(&mut state, MouseEventKind::ScrollDown, list.x + 2, list.y);
+        }
+        state.compose(120, 32).expect("composed after wheel");
+        state
+    }
+
+    fn mouse(
+        state: &mut ClientShellState,
+        kind: MouseEventKind,
+        column: u16,
+        row: u16,
+    ) -> ClientShellInput {
+        let mut outcome = ClientShellInput::default();
+        state.handle_investigation_mouse(
+            MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: M::empty(),
+            },
+            &mut outcome,
+        );
+        outcome
+    }
+
+    fn click_row(state: &mut ClientShellState, index: usize) -> ClientShellInput {
+        let rect = state
+            .investigation_hits
+            .rows
+            .iter()
+            .find(|(_, i)| *i == index)
+            .map(|(r, _)| *r)
+            .expect("row is drawn");
+        mouse(
+            state,
+            MouseEventKind::Down(MouseButton::Left),
+            rect.x + 1,
+            rect.y,
+        )
+    }
+
+    #[test]
+    fn clicking_a_folder_near_the_top_keeps_the_tree_where_it_was_scrolled() {
+        let mut state = scrolled();
+        let scroll = state.investigation_hits.scroll;
+        assert!(scroll > 0, "the wheel scrolled the tree");
+
+        click_row(&mut state, scroll + 1);
+        state.compose(120, 32).expect("composed after click");
+
+        assert_eq!(state.investigation_hits.scroll, scroll);
+    }
+
+    #[test]
+    fn opening_and_closing_a_folder_keeps_the_tree_where_it_was_scrolled() {
+        let mut state = scrolled();
+        let scroll = state.investigation_hits.scroll;
+        let index = scroll + 1;
+
+        let opened = click_row(&mut state, index);
+        let request = opened
+            .actions
+            .iter()
+            .find_map(|action| match action {
+                ClientShellAction::Endpoint { request, .. }
+                    if matches!(request.method, Method::DirectoryList(_)) =>
+                {
+                    Some(request.id.clone())
+                }
+                _ => None,
+            })
+            .expect("opening an unlisted folder lists it");
+        state.compose(120, 32).expect("composed while loading");
+        assert_eq!(state.investigation_hits.scroll, scroll);
+
+        let folder = state.investigation().unwrap().browser.rows[index]
+            .entry
+            .as_ref()
+            .expect("a folder")
+            .path
+            .clone();
+        state.handle_endpoint_result(
+            "boot-1",
+            &request,
+            Ok(ResponseResult::DirectoryList {
+                root: "/repo".into(),
+                path: folder.clone(),
+                canonical: folder,
+                entries: (0..5).map(|i| dir(format!("sub{i}"))).collect(),
+                truncated: false,
+                git_error: None,
+                pane_id: Some("pane_1".into()),
+                omitted: None,
+                unlistable: None,
+            }),
+        );
+        state.compose(120, 32).expect("composed after the listing");
+        assert_eq!(state.investigation_hits.scroll, scroll);
+        assert!(state.investigation().unwrap().browser.rows[index + 1]
+            .label
+            .contains("sub0"));
+
+        click_row(&mut state, index);
+        state.compose(120, 32).expect("composed after closing");
+        assert_eq!(state.investigation_hits.scroll, scroll);
+    }
+
+    #[test]
+    fn one_wheel_notch_up_moves_the_tree_at_once() {
+        let mut state = scrolled();
+        let scroll = state.investigation_hits.scroll;
+        let list = state.investigation_hits.list;
+
+        mouse(&mut state, MouseEventKind::ScrollUp, list.x + 2, list.y);
+        state.compose(120, 32).expect("composed after wheel");
+
+        assert_eq!(state.investigation_hits.scroll, scroll - 3);
+    }
+
+    #[test]
+    fn moving_the_selection_above_the_top_scrolls_the_tree_up_to_it() {
+        let mut state = scrolled();
+        let scroll = state.investigation_hits.scroll;
+        let height = i32::from(state.investigation_hits.list.height) as isize;
+        let tab = state.investigation_mut().unwrap();
+        tab.browser.move_selection(-height);
+        state.compose(120, 32).expect("composed after the move");
+
+        let selected = state.investigation().unwrap().browser.selected;
+        assert!(state.investigation_hits.scroll < scroll);
+        assert_eq!(state.investigation_hits.scroll, selected);
+    }
+
+    #[test]
+    fn moving_the_selection_past_the_bottom_still_scrolls_it_into_view() {
+        let mut state = scrolled();
+        let height = i32::from(state.investigation_hits.list.height) as isize;
+        let tab = state.investigation_mut().unwrap();
+        tab.browser.move_selection(height * 2);
+        state.compose(120, 32).expect("composed after the move");
+
+        let selected = state.investigation().unwrap().browser.selected;
+        assert!(state
+            .investigation_hits
+            .rows
+            .iter()
+            .any(|(_, index)| *index == selected));
+    }
+}

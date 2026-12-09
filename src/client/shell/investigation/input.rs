@@ -884,6 +884,9 @@ impl ClientShellState {
                             as usize;
                     } else {
                         tab.browser.move_selection(delta);
+                        // Why the window moves with it: otherwise reversing the
+                        // wheel only walks the selection until it meets an edge.
+                        tab.browser.scroll = tab.browser.scroll.saturating_add_signed(delta);
                     }
                 }
                 _ => {}

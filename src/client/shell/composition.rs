@@ -784,6 +784,7 @@ impl ClientShellState {
                 frame.clear_hyperlinks_in(region);
                 frame.clear_hyperlinks_in(menu);
                 self.reconcile_menu_scroll();
+                self.reconcile_tree_scroll();
             } else {
                 // Only chrome changes while reading terminal output. Avoid a
                 // full-frame round trip for an inactive investigation tab.
@@ -969,6 +970,7 @@ impl ClientShellState {
             None
         };
         self.reconcile_menu_scroll();
+        self.reconcile_tree_scroll();
         if let Some(progress) = self.upload_progress.as_ref() {
             // Toasts are not drawn over the workbench, yet a tree upload must
             // stay cancellable from its card (spec Q5).
