@@ -79,6 +79,7 @@ impl HerdrApp {
                 self.model.diffs.remove(&path);
                 self.model.main = Some(MainTab::Document(path));
             }
+            MainTab::Memo => self.model.close_memo(),
             MainTab::Terminals => {}
         }
         cx.notify();

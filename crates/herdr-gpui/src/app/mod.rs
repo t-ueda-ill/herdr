@@ -36,6 +36,7 @@ mod font_settings;
 mod launch;
 mod layout;
 mod links;
+mod memo;
 mod overlay;
 mod palette;
 mod panes;
@@ -73,7 +74,8 @@ actions!(
         GrowUp,
         GrowDown,
         OpenHelp,
-        OpenGoTo
+        OpenGoTo,
+        CopyMemo
     ]
 );
 
@@ -85,6 +87,7 @@ pub fn bind_keys(cx: &mut App) {
     // the reader away from the text.
     cx.bind_keys([
         KeyBinding::new("ctrl-s", SaveFile, Some("Document")),
+        KeyBinding::new("ctrl-s", CopyMemo, Some("Memo")),
         KeyBinding::new("ctrl-shift-e", ToggleLayer, Some("!Input")),
         KeyBinding::new("ctrl-shift-f", FocusSearch, Some("!Input")),
         KeyBinding::new("ctrl-shift-w", CloseTab, Some("!Input")),
@@ -432,6 +435,8 @@ pub struct HerdrApp {
     model: Model,
     terminal: Entity<TerminalPane>,
     editors: HashMap<String, Entity<EditorState>>,
+    /// The clipboard memo's text, kept while its tab is closed.
+    memo_editor: Entity<EditorState>,
     /// Text previews built for the open preview tabs, by path.
     preview_texts: HashMap<String, crate::model::PreviewText>,
     images: HashMap<String, Arc<gpui::Image>>,
@@ -693,6 +698,7 @@ impl HerdrApp {
             notebooks: HashMap::new(),
             search_input,
             replace_input,
+            memo_editor: Self::new_memo_editor(window, cx),
             palette_input: palette_input.clone(),
             palette: None,
             prompt: None,

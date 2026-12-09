@@ -297,6 +297,8 @@ impl HerdrApp {
             C::MoveSpace(delta) => self.move_space_by(delta, cx),
             C::ReloadConfig => self.reload_config(cx),
             C::Help => self.open_help(&OpenHelp, window, cx),
+            C::OpenMemo => self.open_memo(window, cx),
+            C::CopyMemo => self.copy_memo(cx),
             C::Integrations => self.open_integrations(cx),
             C::WhatsNew => self.open_release_notes(cx),
             C::FindInPane => {

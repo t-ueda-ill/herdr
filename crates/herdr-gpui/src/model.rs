@@ -553,6 +553,8 @@ pub enum MainTab {
     /// A file shown as it reads: a rendered Markdown file or an image, in
     /// its own tab over the whole main area.
     Preview(String),
+    /// The clipboard memo, over the whole main area.
+    Memo,
 }
 
 /// A file's diff as last read.
@@ -936,6 +938,10 @@ pub enum PaletteCommand {
     /// Serves a folder over HTTP for a browser.
     StartPreviewAt(String),
     Assist,
+    /// Shows the clipboard memo's tab.
+    OpenMemo,
+    /// Puts the whole memo on the clipboard.
+    CopyMemo,
     OpenSsh,
     OpenContainer,
     Settings,
@@ -1085,6 +1091,8 @@ pub fn palette_entries(snapshot: Option<&ClientShellSnapshot>) -> Vec<PaletteEnt
             "Ctrl+Shift+C",
             CopySelection,
         ),
+        action("Clipboard memo", "", OpenMemo),
+        action("Copy the memo", "Ctrl+S in the memo", CopyMemo),
         action("Rename the shown tab", "double-click the tab", RenameTab),
         action("Close the shown tab", "× on the tab", CloseTab),
         action("New space", "Ctrl+Shift+N", NewSpace),
@@ -1620,6 +1628,9 @@ pub struct Model {
     pub files: FilesTree,
     pub documents: Vec<Document>,
     pub main: Option<MainTab>,
+    /// The memo has a tab. Why the text is not here: the memo's editor
+    /// holds it, and keeps it while the tab is closed.
+    pub memo_open: bool,
     pub search: Search,
     /// Files open in preview tabs, in the order they were opened.
     pub previews: Vec<String>,
@@ -1640,6 +1651,8 @@ impl Model {
     pub fn for_another_machine(&self) -> Model {
         Model {
             layer: self.layer,
+            // Why kept: the memo belongs to the window, not to a machine.
+            memo_open: self.memo_open,
             search: Search {
                 generation: self.search.generation,
                 ..Search::default()
@@ -1657,7 +1670,22 @@ impl Model {
     /// every column, while search results and a diff are read against the
     /// agent working beside them.
     pub fn covers_terminals(&self) -> bool {
-        matches!(self.main_tab(), MainTab::Document(_) | MainTab::Preview(_))
+        matches!(
+            self.main_tab(),
+            MainTab::Document(_) | MainTab::Preview(_) | MainTab::Memo
+        )
+    }
+
+    pub fn open_memo(&mut self) {
+        self.memo_open = true;
+        self.main = Some(MainTab::Memo);
+    }
+
+    pub fn close_memo(&mut self) {
+        self.memo_open = false;
+        if self.main == Some(MainTab::Memo) {
+            self.main = None;
+        }
     }
 
     /// Shows the terminals again when a document covers them, so an action
@@ -1830,6 +1858,7 @@ impl Model {
             MainTab::Document(earlier) => self.document(earlier).is_some(),
             MainTab::Preview(earlier) => self.previews.contains(earlier),
             MainTab::Diff(earlier) => self.diffs.contains_key(earlier),
+            MainTab::Memo => self.memo_open,
             MainTab::Terminals | MainTab::Search => true,
         });
     }
@@ -2099,6 +2128,7 @@ pub fn command_for_action(action: herdr::KeybindAction) -> Option<PaletteCommand
         A::OpenContainerWorkspace => C::OpenContainer,
         A::OpenFiles => C::ToggleLayer,
         A::AskAi => C::Assist,
+        A::Memo => C::OpenMemo,
         A::RenameWorkspace => C::RenameSpace,
         A::CloseWorkspace => C::CloseSpace,
         A::SwitchWorkspace(index) => C::SwitchSpace(index),
@@ -2145,7 +2175,6 @@ pub fn command_for_action(action: herdr::KeybindAction) -> Option<PaletteCommand
         | A::EnterResizeMode
         | A::ToggleSidebar
         | A::OpenNotificationTarget
-        | A::Memo
         | A::Detach => return None,
     })
 }
@@ -2566,6 +2595,43 @@ mod tests {
     }
 
     #[test]
+    fn the_memo_tab_covers_the_terminals_and_closing_it_shows_them_again() {
+        let mut model = Model::default();
+        model.open_memo();
+        assert!(model.memo_open);
+        assert_eq!(model.main_tab(), MainTab::Memo);
+        assert!(model.covers_terminals());
+
+        model.close_memo();
+        assert!(!model.memo_open);
+        assert_eq!(model.main_tab(), MainTab::Terminals);
+    }
+
+    #[test]
+    fn closing_the_memo_from_another_tab_keeps_that_tab_shown() {
+        let mut model = Model::default();
+        model.open_memo();
+        model.main = Some(MainTab::Search);
+        model.close_memo();
+        assert_eq!(model.main, Some(MainTab::Search));
+    }
+
+    #[test]
+    fn the_memo_tab_stays_open_on_another_machine() {
+        let mut model = Model::default();
+        model.open_memo();
+        assert!(model.for_another_machine().memo_open);
+    }
+
+    #[test]
+    fn the_palette_opens_and_copies_the_memo() {
+        let entries = palette_entries(None);
+        for command in [PaletteCommand::OpenMemo, PaletteCommand::CopyMemo] {
+            assert!(entries.iter().any(|entry| entry.command == command));
+        }
+    }
+
+    #[test]
     fn the_palette_ranks_agents_across_spaces_after_the_actions() {
         let entries = palette_entries(Some(&snapshot()));
         let agents = entries
@@ -2723,6 +2789,7 @@ mod tests {
             Some(PaletteCommand::SwitchSpace(0))
         );
         assert_eq!(command_for_action(A::CopyMode), None);
+        assert_eq!(command_for_action(A::Memo), Some(PaletteCommand::OpenMemo));
     }
 
     #[test]

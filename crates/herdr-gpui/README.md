@@ -126,6 +126,11 @@ show as a card until closed; release notes show once per released version
 (the closed versions are kept in this window's settings), not for an update
 that is downloaded but not yet running, and `What's new in this release` in
 the palette opens them again.
+`Clipboard memo` in the palette opens a tab with one temporary text: paste
+into it, edit it, and put the whole memo back on the clipboard with `copy`
+or `Ctrl+S` in the memo (`Copy the memo` in the palette does the same from
+anywhere). Closing the tab keeps the text until the window closes; it is
+never sent to a server or written to disk, and vim's keys do not apply to it.
 Notifications show in the top right corner for a while; clicking one about
 a pane shows it. While the window is behind others they also go to the
 desktop's notifications (`notify-send` on Linux, a toast on Windows, which
