@@ -754,7 +754,7 @@ fn cell_width(cell: &CellData) -> usize {
     cell.symbol.width()
 }
 
-fn is_halfwidth_katakana_voiced_grapheme(symbol: &str) -> bool {
+pub(crate) fn is_halfwidth_katakana_voiced_grapheme(symbol: &str) -> bool {
     let mut chars = symbol.chars();
     let Some(base) = chars.next() else {
         return false;

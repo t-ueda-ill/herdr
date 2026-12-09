@@ -361,6 +361,8 @@ pub struct KeysConfig {
     pub open_files: BindingConfig,
     /// Open a coding-agent CLI beside the focused pane to advise on it. Unset by default.
     pub ask_ai: BindingConfig,
+    /// Open the clipboard memo: paste, edit and copy back a temporary text. Unset by default.
+    pub memo: BindingConfig,
     /// Rename the selected workspace. Default: "prefix+shift+w"
     pub rename_workspace: BindingConfig,
     /// Close the selected workspace. Default: "prefix+shift+d"
@@ -502,6 +504,8 @@ pub(crate) struct KeysConfigOverlay {
     open_ssh_workspace: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ask_ai: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memo: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     open_container_workspace: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -672,6 +676,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(remove_worktree);
         apply_field!(open_ssh_workspace);
         apply_field!(ask_ai);
+        apply_field!(memo);
         apply_field!(open_container_workspace);
         apply_field!(open_files);
         apply_field!(rename_workspace);
@@ -781,6 +786,7 @@ impl KeysConfig {
         copy_effective_action_field!(remove_worktree, keybinds.remove_worktree);
         copy_effective_action_field!(open_ssh_workspace, keybinds.open_ssh_workspace);
         copy_effective_action_field!(ask_ai, keybinds.ask_ai);
+        copy_effective_action_field!(memo, keybinds.memo);
         copy_effective_action_field!(open_container_workspace, keybinds.open_container_workspace);
         copy_effective_action_field!(open_files, keybinds.open_files);
         copy_effective_action_field!(rename_workspace, keybinds.rename_workspace);
@@ -1286,6 +1292,7 @@ impl Default for KeysConfig {
             remove_worktree: BindingConfig::empty(),
             open_ssh_workspace: BindingConfig::empty(),
             ask_ai: BindingConfig::empty(),
+            memo: BindingConfig::empty(),
             open_container_workspace: BindingConfig::empty(),
             open_files: BindingConfig::one("prefix+f"),
             rename_workspace: BindingConfig::one("prefix+shift+w"),

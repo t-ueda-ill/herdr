@@ -321,6 +321,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             highlighted: 0,
             scroll: 0,
         }),
+        ClientShellOverlay::Memo(ClientMemoOverlay::default()),
         ClientShellOverlay::Settings(ClientSettingsOverlay {
             section: ClientSettingsSection::Theme,
             selected: 0,
@@ -358,6 +359,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
                 &state.endpoints,
                 &state.active_endpoint_id,
                 &state.config.keybinds,
+                &state.memo,
                 &state.config.palette,
             ),
         }

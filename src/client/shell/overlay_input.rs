@@ -447,7 +447,8 @@ impl ClientShellState {
     }
 
     pub(super) fn insert_overlay_text(&mut self, text: &str) -> bool {
-        if self.insert_worktree_overlay_text(text)
+        if self.insert_memo_text(text)
+            || self.insert_worktree_overlay_text(text)
             || self.insert_previews_overlay_text(text)
             || self.insert_open_picker_overlay_text(text)
             || self.insert_file_viewer_overlay_text(text)
@@ -586,7 +587,8 @@ impl ClientShellState {
         // Why only for its own overlay: with a files tab shown, the viewer
         // lookup finds that tab's tree, which must not take another
         // overlay's keys.
-        if self.route_worktree_overlay_key(key, outcome)
+        if self.route_memo_key(key, outcome)
+            || self.route_worktree_overlay_key(key, outcome)
             || self.route_previews_overlay_key(key, outcome)
             || self.route_assist_overlay_key(key, outcome)
             || self.route_open_picker_overlay_key(key, outcome)

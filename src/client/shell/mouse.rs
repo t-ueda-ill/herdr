@@ -1697,7 +1697,7 @@ impl ClientShellState {
             }
             return;
         }
-        if self.handle_file_viewer_mouse(mouse, outcome) {
+        if self.handle_file_viewer_mouse(mouse, outcome) || self.handle_memo_mouse(mouse, outcome) {
             return;
         }
         if matches!(self.overlay, Some(ClientShellOverlay::OpenPicker(_))) {

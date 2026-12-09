@@ -27,6 +27,7 @@ pub enum KeybindAction {
     OpenContainerWorkspace,
     OpenFiles,
     AskAi,
+    Memo,
     RenameWorkspace,
     CloseWorkspace,
     SwitchWorkspace(usize),
@@ -113,6 +114,7 @@ pub(crate) fn resolve_non_indexed_action(
             KeybindAction::OpenSshWorkspace,
         ),
         (&keybinds.ask_ai, KeybindAction::AskAi),
+        (&keybinds.memo, KeybindAction::Memo),
         (
             &keybinds.open_container_workspace,
             KeybindAction::OpenContainerWorkspace,

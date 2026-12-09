@@ -118,7 +118,7 @@ fn the_global_menu_lists_previews_before_detach() {
         .iter()
         .position(|label| *label == "previews")
         .unwrap();
-    assert_eq!(labels[previews + 1], "detach");
+    assert!(previews < labels.iter().position(|label| *label == "detach").unwrap());
 }
 
 #[test]

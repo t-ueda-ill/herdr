@@ -193,6 +193,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # open_container_workspace = "" # optional, unset by default; picks a running Docker container
 # open_files = "prefix+f" # browses the focused pane's directory
 # ask_ai = "" # optional, unset by default; opens claude, codex or copilot beside the focused pane
+# memo = "" # optional, unset by default; opens the clipboard memo
 # rename_workspace = "prefix+shift+w"
 # close_workspace = "prefix+shift+d"
 # previous_workspace = "" # optional, unset by default

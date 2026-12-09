@@ -69,6 +69,10 @@ pub(super) fn global_menu_items(
     ));
     items.push(("previews", ClientGlobalMenuAction::Previews));
     items.push((
+        "memo",
+        ClientGlobalMenuAction::Binding(crate::input::KeybindAction::Memo),
+    ));
+    items.push((
         "detach",
         ClientGlobalMenuAction::Binding(crate::input::KeybindAction::Detach),
     ));

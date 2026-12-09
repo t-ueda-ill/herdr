@@ -548,6 +548,12 @@
           "description": "Open a coding-agent CLI beside the focused pane to advise on it. Unset by default."
         },
         {
+          "key": "keys.memo",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Open the clipboard memo: paste, edit and copy back a temporary text. Unset by default."
+        },
+        {
           "key": "keys.rename_workspace",
           "type": "keybinding",
           "default": "\"prefix+shift+w\"",
