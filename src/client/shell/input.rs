@@ -33,7 +33,7 @@ pub(super) fn is_modal_paste_shortcut_for_platform(
             || macos && key.modifiers.difference(KeyModifiers::SHIFT) == KeyModifiers::SUPER)
 }
 
-fn is_modal_paste_shortcut(key: &crate::input::TerminalKey) -> bool {
+pub(super) fn is_modal_paste_shortcut(key: &crate::input::TerminalKey) -> bool {
     is_modal_paste_shortcut_for_platform(key, cfg!(target_os = "macos"))
 }
 
@@ -658,6 +658,7 @@ impl ClientShellState {
         matches!(
             self.overlay.as_ref(),
             Some(ClientShellOverlay::Rename(_))
+                | Some(ClientShellOverlay::Memo(_))
                 | Some(ClientShellOverlay::WorktreeCreate(
                     ClientWorktreeCreateOverlay {
                         creating: false,
@@ -706,6 +707,8 @@ impl ClientShellState {
         if let Some(text) = read_clipboard_text() {
             let inserted = self.insert_copy_search_text(&text) || self.insert_overlay_text(&text);
             outcome.repaint |= inserted;
+        } else {
+            outcome.repaint |= self.note_memo_clipboard_unread();
         }
         true
     }

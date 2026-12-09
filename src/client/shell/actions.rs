@@ -61,6 +61,11 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                if action == crate::input::KeybindAction::Memo {
+                    self.open_memo();
+                    outcome.repaint = true;
+                    return;
+                }
                 if action == crate::input::KeybindAction::OpenFiles {
                     self.open_file_viewer(outcome);
                     return;

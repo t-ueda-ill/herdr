@@ -4,6 +4,7 @@ mod assist_overlays;
 mod file_viewer_overlay;
 mod goto_preview_overlay;
 mod list_picker_overlay;
+mod memo_overlay;
 pub(in crate::client::shell) mod menu_widget;
 mod open_picker_overlays;
 mod preview_overlays;
@@ -36,6 +37,10 @@ pub(crate) struct OverlayRender {
     pub(crate) file_viewer_rows: Vec<(Rect, usize)>,
     pub(crate) file_viewer_buttons: Vec<(Rect, FileViewerButton)>,
     pub(crate) file_viewer_scroll: usize,
+    pub(crate) memo_popup: Rect,
+    pub(crate) memo_body: Rect,
+    pub(crate) memo_buttons: Vec<(Rect, MemoButton)>,
+    pub(crate) memo_scroll: usize,
     pub(crate) favorite: Rect,
     pub(crate) secondary: Rect,
     pub(crate) favorite_marks: Vec<(Rect, usize)>,
@@ -63,6 +68,7 @@ pub(crate) fn render_client_overlay(
     endpoints: &[ClientShellEndpoint],
     active_endpoint_id: &ClientEndpointId,
     k: &LiveKeybindConfig,
+    memo: &super::super::memo_editor::MemoEditor,
     p: &Palette,
 ) -> Option<OverlayRender> {
     if !matches!(
@@ -120,6 +126,7 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::FileViewer(v) => {
             file_viewer_overlay::render_file_viewer_overlay(b, v, p)
         }
+        ClientShellOverlay::Memo(v) => memo_overlay::render_memo_overlay(b, v, memo, p),
         ClientShellOverlay::ContextMenu(_)
         | ClientShellOverlay::GlobalMenu(_)
         | ClientShellOverlay::NewWorkspaceMenu(_) => None,

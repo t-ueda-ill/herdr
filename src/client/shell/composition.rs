@@ -867,6 +867,7 @@ impl ClientShellState {
                     &self.endpoints,
                     &self.active_endpoint_id,
                     &self.config.keybinds,
+                    &self.memo,
                     &self.config.palette,
                 )?;
                 occlusion.cover(rendered.area);
@@ -890,6 +891,10 @@ impl ClientShellState {
                 self.hits.file_viewer_rows = rendered.file_viewer_rows;
                 self.hits.file_viewer_buttons = rendered.file_viewer_buttons;
                 self.hits.file_viewer_scroll = rendered.file_viewer_scroll;
+                self.hits.memo_popup = rendered.memo_popup;
+                self.hits.memo_body = rendered.memo_body;
+                self.hits.memo_buttons = rendered.memo_buttons;
+                self.hits.memo_scroll = rendered.memo_scroll;
                 self.hits.overlay_favorite = rendered.favorite;
                 self.hits.overlay_secondary = rendered.secondary;
                 self.hits.open_picker_favorites = rendered.favorite_marks;
@@ -929,6 +934,10 @@ impl ClientShellState {
         }
         if let Some(ClientShellOverlay::FileViewer(viewer)) = self.overlay.as_mut() {
             viewer.scroll = self.hits.file_viewer_scroll;
+        }
+        if matches!(self.overlay, Some(ClientShellOverlay::Memo(_))) {
+            self.memo.keep_scroll(self.hits.memo_scroll);
+            self.memo.keep_rows(self.hits.memo_body.width);
         }
         if let Some(ClientShellOverlay::ProductAnnouncement(announcement)) = self.overlay.as_mut() {
             announcement.scroll = announcement

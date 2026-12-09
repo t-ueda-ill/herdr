@@ -165,6 +165,10 @@ pub(super) struct ShellHitMap {
     pub(super) file_viewer_rows: Vec<(Rect, usize)>,
     pub(super) file_viewer_buttons: Vec<(Rect, FileViewerButton)>,
     pub(super) file_viewer_scroll: usize,
+    pub(super) memo_popup: Rect,
+    pub(super) memo_body: Rect,
+    pub(super) memo_buttons: Vec<(Rect, MemoButton)>,
+    pub(super) memo_scroll: usize,
     pub(super) overlay_favorite: Rect,
     /// A list picker's extra action button, such as stopping a preview.
     pub(super) overlay_secondary: Rect,
@@ -371,6 +375,7 @@ pub(super) enum ClientShellOverlayKind {
     NewWorkspaceMenu,
     Settings,
     UploadConfirm,
+    Memo,
 }
 
 #[derive(Debug)]
@@ -1074,6 +1079,7 @@ pub(super) enum ClientShellOverlay {
     NewWorkspaceMenu(ClientNewWorkspaceMenuOverlay),
     Settings(ClientSettingsOverlay),
     UploadConfirm(ClientUploadConfirmOverlay),
+    Memo(ClientMemoOverlay),
 }
 
 impl ClientShellOverlay {
@@ -1099,6 +1105,7 @@ impl ClientShellOverlay {
             Self::NewWorkspaceMenu(_) => ClientShellOverlayKind::NewWorkspaceMenu,
             Self::Settings(_) => ClientShellOverlayKind::Settings,
             Self::UploadConfirm(_) => ClientShellOverlayKind::UploadConfirm,
+            Self::Memo(_) => ClientShellOverlayKind::Memo,
         }
     }
 }
@@ -1477,6 +1484,9 @@ pub(crate) struct ClientShellState {
     pub(super) pane_scroll_in_flight: HashMap<String, u64>,
     pub(super) pane_scroll_queued: HashMap<String, usize>,
     pub(super) pane_scroll_targets: HashMap<String, usize>,
+    /// The clipboard memo. Why here, not in its overlay: closing the popup
+    /// keeps the text until this client exits.
+    pub(super) memo: super::memo_editor::MemoEditor,
     pub(super) copy_feedback: Option<crate::app::state::CopyFeedback>,
     pub(super) copy_feedback_deadline: Option<std::time::Instant>,
     pub(super) host_mouse_pixels: Option<crate::input::mouse::HostPixels>,
@@ -1681,6 +1691,7 @@ impl ClientShellState {
             pane_scroll_in_flight: HashMap::new(),
             pane_scroll_queued: HashMap::new(),
             pane_scroll_targets: HashMap::new(),
+            memo: super::memo_editor::MemoEditor::default(),
             copy_feedback: None,
             copy_feedback_deadline: None,
             host_mouse_pixels: None,

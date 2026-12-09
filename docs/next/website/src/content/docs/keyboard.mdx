@@ -220,6 +220,10 @@ edit = "alt+e"
 
 Servers that do not advertise `file.read` retain the legacy path picker, including Enter/Space path sending.
 
+## Clipboard memo
+
+Choose `memo` from the global menu, or bind `keys.memo` (unset by default), to open a popup that holds one temporary text. Paste into it with your terminal's paste or `Ctrl+V` (`^v paste`), edit it over several lines, and put the whole memo back on the clipboard with `Ctrl+S` (`^s copy`). `Ctrl+V` and `^v paste` read the clipboard of the machine the client runs on; a terminal paste works over SSH too. `Enter` breaks the line, the arrows move by drawn rows, `Home`/`End` go to the ends of the line and `Ctrl+Home`/`Ctrl+End` to the ends of the memo, and a click places the cursor. `clear` empties the memo without touching the clipboard. When the clipboard gives no text (it is empty, larger than 1 MiB, or the client runs on Windows, where only the terminal's paste works), the footer says `clipboard not read`. `Esc`, `esc` or a click outside closes the popup and keeps the text for the next time you open it. The memo stays in this client only: it is never sent to a server or written to disk, so it is gone when the client exits or detaches. It holds at most 256 KiB; a larger paste is refused and the footer says `too large`.
+
 ## Change anything
 
 Every binding is configurable, including the prefix itself:
