@@ -206,6 +206,23 @@ pub(super) fn render_settings_overlay(
                 &mut choice_hits,
             );
         }
+        ClientSettingsSection::Usage => {
+            render_choice_section(
+                buffer,
+                content,
+                "agent usage",
+                "how the 5h and 1w usage shows; a click on the usage rows also steps it",
+                &[
+                    "clock      42% 14:30   the reset time",
+                    "countdown  42% 2h13m   the time left to the reset",
+                    "bar        █▋░░ 14:30  the use as a gauge",
+                    "pace       42%▲ 14:30  ▲ when used faster than time passes",
+                ],
+                settings.selected,
+                palette,
+                &mut choice_hits,
+            );
+        }
         ClientSettingsSection::Integrations => {
             render_integrations(buffer, content, settings, palette);
         }

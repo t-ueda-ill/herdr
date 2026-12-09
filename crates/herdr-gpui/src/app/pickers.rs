@@ -129,7 +129,7 @@ pub(super) fn go_to_rows(
     rows
 }
 
-use herdr::protocol::ClientShellSnapshot;
+use herdr::protocol::{ClientShellSnapshot, UsageStyle};
 
 /// The request Go to shows for a pane: the newest one sent to it.
 pub(super) fn latest_task_for(
@@ -1082,6 +1082,28 @@ impl HerdrApp {
                                         cx.notify();
                                     }),
                                 )),
+                        )
+                        .child(
+                            row()
+                                .child(div().w(px(160.)).text_sm().child("Agent usage"))
+                                .children(
+                                    [
+                                        (UsageStyle::Clock, "usage-clock", "Reset time 14:30"),
+                                        (UsageStyle::Countdown, "usage-countdown", "Time left 2h13m"),
+                                        (UsageStyle::Bar, "usage-bar", "Gauge █▋░░"),
+                                        (UsageStyle::Pace, "usage-pace", "Pace 42%▲"),
+                                    ]
+                                    .into_iter()
+                                    .map(|(style, id, label)| {
+                                        choice(id, label, settings.usage_style == style).on_click(cx.listener(
+                                            move |this, _, _, cx| {
+                                                this.settings.usage_style = style;
+                                                this.save_settings();
+                                                cx.notify();
+                                            },
+                                        ))
+                                    }),
+                                ),
                         )
                         .child(
                             row()

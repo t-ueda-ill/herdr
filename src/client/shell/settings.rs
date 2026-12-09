@@ -54,6 +54,10 @@ impl ClientShellState {
             ClientSettingsSection::Sidebar => {
                 usize::from(self.config.agents.layout == crate::config::AgentsSidebarLayout::Panel)
             }
+            ClientSettingsSection::Usage => crate::protocol::UsageStyle::ALL
+                .iter()
+                .position(|style| *style == self.config.agent_usage_style)
+                .unwrap_or(0),
             ClientSettingsSection::Integrations => 0,
         }
     }
@@ -104,6 +108,7 @@ impl ClientShellState {
                 | ClientSettingsSection::Sound
                 | ClientSettingsSection::Sidebar => 2,
                 ClientSettingsSection::Toast => 4,
+                ClientSettingsSection::Usage => crate::protocol::UsageStyle::ALL.len(),
                 ClientSettingsSection::Integrations => settings.integrations.len(),
             },
             _ => 0,
@@ -238,6 +243,19 @@ impl ClientShellState {
                     crate::config::AgentsSidebarLayout::Panel
                 };
                 self.save_settings_edit(crate::config::ConfigEdit::AgentsLayout(layout), outcome);
+            }
+            ClientSettingsSection::Usage => {
+                let Some(style) = crate::protocol::UsageStyle::ALL.get(selected).copied() else {
+                    return;
+                };
+                // Why the clicked style goes: it outranks the config on
+                // reload, so the saved choice would not show.
+                self.agent_usage_style_manual = false;
+                if self
+                    .save_settings_edit(crate::config::ConfigEdit::AgentUsageStyle(style), outcome)
+                {
+                    self.persist_chrome_preferences(outcome);
+                }
             }
             ClientSettingsSection::Integrations => self.install_recommended_integrations(outcome),
         }

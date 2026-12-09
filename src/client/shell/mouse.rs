@@ -1728,7 +1728,8 @@ impl ClientShellState {
                             section: ClientSettingsSection::Indicators
                                 | ClientSettingsSection::Sound
                                 | ClientSettingsSection::Toast
-                                | ClientSettingsSection::Sidebar,
+                                | ClientSettingsSection::Sidebar
+                                | ClientSettingsSection::Usage,
                             ..
                         }))
                     );
