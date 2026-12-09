@@ -20,6 +20,9 @@ pub(super) struct ClientChromePreferences {
     pub(super) investigations: Vec<super::investigation::SavedInvestigation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) sidebar_width: Option<u16>,
+    /// The sidebar width while it shows the files; absent follows `sidebar_width`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) files_sidebar_width: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) sidebar_section_split: Option<f32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

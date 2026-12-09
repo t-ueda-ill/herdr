@@ -1,0 +1,145 @@
+//! Draws the draggable line under the pointer, or the one being dragged, in
+//! the accent color, so every theme shows where a resize can start.
+use super::*;
+use crossterm::event::{MouseEvent, MouseEventKind};
+
+/// A line the reader can drag to resize something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ChromeDivider {
+    SidebarWidth,
+    SidebarSection,
+    Files,
+    /// An index into `ShellHitMap::pane_splits` of the frame it was found in.
+    PaneSplit(usize),
+}
+
+impl ClientShellState {
+    /// The divider whose hit area holds `point`, in the order presses test them.
+    fn divider_at(&self, point: (u16, u16)) -> Option<ChromeDivider> {
+        if contains(self.hits.files_divider, point) {
+            return Some(ChromeDivider::Files);
+        }
+        if contains(self.hits.sidebar_divider, point) {
+            return Some(ChromeDivider::SidebarWidth);
+        }
+        if contains(self.hits.sidebar_section_divider, point) {
+            return Some(ChromeDivider::SidebarSection);
+        }
+        self.hits
+            .pane_splits
+            .iter()
+            .position(|split| contains(split.hit_rect, point))
+            .map(ChromeDivider::PaneSplit)
+    }
+
+    /// Follows the pointer over the dividers. Why a repaint only on a change:
+    /// every pointer move arrives here, and most cross no divider.
+    pub(super) fn update_divider_hover(
+        &mut self,
+        mouse: MouseEvent,
+        outcome: &mut ClientShellInput,
+    ) {
+        if mouse.kind != MouseEventKind::Moved {
+            return;
+        }
+        // Why not under a files dialog: its menu can lie across a divider,
+        // and a press there goes to the menu.
+        let dialog_open = self.investigation().is_some_and(|tab| tab.dialog.is_some());
+        let hovered = if self.overlay.is_none() && !dialog_open {
+            self.divider_at((mouse.column, mouse.row))
+        } else {
+            None
+        };
+        if hovered != self.hovered_divider {
+            self.hovered_divider = hovered;
+            outcome.repaint = true;
+        }
+    }
+
+    /// The divider to draw in the accent color: the dragged one, else the
+    /// hovered one.
+    fn highlighted_divider(&self) -> Option<ChromeDivider> {
+        if self.overlay.is_some() {
+            return None;
+        }
+        match self.chrome_drag.as_ref() {
+            Some(ClientChromeDrag::SidebarWidth) => Some(ChromeDivider::SidebarWidth),
+            Some(ClientChromeDrag::SidebarSection) => Some(ChromeDivider::SidebarSection),
+            Some(ClientChromeDrag::FilesDivider) => Some(ChromeDivider::Files),
+            Some(ClientChromeDrag::PaneSplit { hit, .. }) => self
+                .hits
+                .pane_splits
+                .iter()
+                .position(|split| split.path == hit.path)
+                .map(ChromeDivider::PaneSplit),
+            Some(_) => None,
+            None => self.hovered_divider,
+        }
+    }
+
+    /// The cells the divider's line is drawn in, in this frame's geometry.
+    fn divider_line(&self, divider: ChromeDivider) -> Rect {
+        match divider {
+            ChromeDivider::SidebarWidth => self.hits.sidebar_divider,
+            ChromeDivider::SidebarSection => self.hits.sidebar_section_divider,
+            ChromeDivider::Files => self.hits.files_divider,
+            ChromeDivider::PaneSplit(index) => {
+                self.hits
+                    .pane_splits
+                    .get(index)
+                    .map_or(Rect::default(), |split| match split.direction {
+                        crate::protocol::PaneSurfaceSplitDirection::Horizontal => {
+                            Rect::new(split.pos, split.area.y, 1, split.area.height)
+                        }
+                        crate::protocol::PaneSurfaceSplitDirection::Vertical => {
+                            Rect::new(split.area.x, split.pos, split.area.width, 1)
+                        }
+                    })
+            }
+        }
+    }
+
+    /// Recolors the highlighted divider's line cells in `frame`. Why only
+    /// box-drawing cells: labels and buttons drawn on a line keep their color.
+    pub(super) fn paint_divider_highlight(&self, frame: &mut FrameData) {
+        let Some(line) = self.highlighted_divider().map(|d| self.divider_line(d)) else {
+            return;
+        };
+        let accent = accent_fg(self.config.palette.accent);
+        let width = usize::from(frame.width);
+        for y in line.y..line.bottom().min(frame.height) {
+            for x in line.x..line.right().min(frame.width) {
+                if let Some(cell) = frame.cells.get_mut(usize::from(y) * width + usize::from(x)) {
+                    if is_line_symbol(&cell.symbol) {
+                        cell.fg = accent;
+                        if let Some(heavy) = heavy_line(&cell.symbol) {
+                            cell.symbol = heavy.to_owned();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn accent_fg(color: ratatui::style::Color) -> u32 {
+    let mut cell = ratatui::buffer::Cell::default();
+    cell.set_fg(color);
+    crate::protocol::CellData::from_ratatui_cell(&cell).fg
+}
+
+/// The heavy form of a straight light line. Why a heavier glyph as well as
+/// the accent: a split beside the focused pane is already drawn in it.
+fn heavy_line(symbol: &str) -> Option<&'static str> {
+    match symbol {
+        "│" => Some("┃"),
+        "─" => Some("━"),
+        _ => None,
+    }
+}
+
+/// A single character from the Unicode box-drawing block.
+fn is_line_symbol(symbol: &str) -> bool {
+    let mut chars = symbol.chars();
+    matches!((chars.next(), chars.next()), (Some(c), None) if ('\u{2500}'..='\u{257F}').contains(&c))
+}

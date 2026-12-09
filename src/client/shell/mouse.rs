@@ -9,15 +9,25 @@ impl ClientShellState {
     /// its configured bounds, and keeps the choice.
     pub(super) fn step_sidebar_width(&mut self, grow: bool, outcome: &mut ClientShellInput) {
         const STEP: u16 = 2;
+        let before = self.dragged_sidebar_width();
         let width = if grow {
-            self.sidebar_width.saturating_add(STEP)
+            before.saturating_add(STEP)
         } else {
-            self.sidebar_width.saturating_sub(STEP)
+            before.saturating_sub(STEP)
         };
-        let before = self.sidebar_width;
         self.set_sidebar_width_from_column(width.saturating_sub(1), outcome);
-        if self.sidebar_width != before {
+        if self.dragged_sidebar_width() != before {
             self.persist_chrome_preferences(outcome);
+        }
+    }
+
+    /// The width the divider moves: the files layer's while the sidebar
+    /// shows the files, else the space list's.
+    fn dragged_sidebar_width(&self) -> u16 {
+        if self.files_layer_wanted() {
+            self.files_sidebar_width.unwrap_or(self.sidebar_width)
+        } else {
+            self.sidebar_width
         }
     }
 
@@ -27,14 +37,24 @@ impl ClientShellState {
             self.config.sidebar_max_width,
         )
         .unwrap_or((18, 36));
-        let width = column.saturating_add(1).clamp(min, max);
-        if self.sidebar_width != width {
+        let files_layer = self.files_layer_wanted();
+        let max = match (files_layer, self.last_composed_size) {
+            (true, Some((cols, _))) => self.config.files_sidebar_max(cols),
+            _ => max,
+        };
+        let width = column.saturating_add(1).clamp(min, max.max(min));
+        if self.dragged_sidebar_width() == width {
+            return;
+        }
+        if files_layer {
+            self.files_sidebar_width = Some(width);
+        } else {
             self.sidebar_width = width;
             self.sidebar_width_manual = true;
-            self.invalidate_pane_surface();
-            outcome.repaint = true;
-            outcome.resize = true;
         }
+        self.invalidate_pane_surface();
+        outcome.repaint = true;
+        outcome.resize = true;
     }
 
     fn set_sidebar_section_from_row(&mut self, row: u16, outcome: &mut ClientShellInput) {
@@ -813,6 +833,9 @@ impl ClientShellState {
     /// Hit-test order determines which overlapping control receives the event;
     /// the sidebar toggle takes precedence over the agent scrollbar beneath it.
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent, outcome: &mut ClientShellInput) {
+        // Why first: the handlers below return early for moves they own,
+        // such as moves over the files, and a highlight must still end.
+        self.update_divider_hover(mouse, outcome);
         // Why not with an overlay open: it is drawn over the card, so the
         // click is meant for the overlay.
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
@@ -2188,7 +2211,15 @@ impl ClientShellState {
                         now.duration_since(last) <= std::time::Duration::from_millis(350)
                     });
                     self.last_sidebar_divider_click = Some(now);
-                    if double_click {
+                    if double_click && self.files_layer_wanted() {
+                        // Why the space list's width rather than the
+                        // configured one: the two layers then match again.
+                        self.files_sidebar_width = None;
+                        self.invalidate_pane_surface();
+                        outcome.repaint = true;
+                        outcome.resize = true;
+                        self.persist_chrome_preferences(outcome);
+                    } else if double_click {
                         self.sidebar_width = self.config.sidebar_width;
                         self.sidebar_width_manual = false;
                         self.invalidate_pane_surface();

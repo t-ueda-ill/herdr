@@ -905,7 +905,7 @@
           "key": "ui.sidebar_max_width",
           "type": "integer",
           "default": "36",
-          "description": "Maximum sidebar width (columns) when expanded."
+          "description": "Maximum sidebar width (columns) when expanded. While the sidebar shows the files, dragging its edge can widen it further, as long as the terminals keep 40 columns."
         },
         {
           "key": "ui.sidebar_start_collapsed",

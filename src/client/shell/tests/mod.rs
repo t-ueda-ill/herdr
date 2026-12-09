@@ -270,6 +270,7 @@ mod close_tab;
 mod containers;
 mod copy;
 mod copy_commands;
+mod divider_highlight;
 mod endpoint_requests;
 mod endpoints;
 mod file_viewer;

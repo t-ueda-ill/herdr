@@ -969,6 +969,8 @@ pub struct UiConfig {
     /// Minimum sidebar width (columns) when expanded. Default: 18.
     pub sidebar_min_width: u16,
     /// Maximum sidebar width (columns) when expanded. Default: 36.
+    /// While the sidebar shows the files, it may grow wider, as long as the
+    /// terminals keep 40 columns.
     pub sidebar_max_width: u16,
     /// Start with the sidebar collapsed. Default: false.
     pub sidebar_start_collapsed: bool,

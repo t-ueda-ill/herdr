@@ -6758,28 +6758,210 @@ mod sidebar {
         assert!(sent_methods(&outcome).is_empty());
     }
 
+    /// Presses the sidebar divider, drags it to `column` and releases it.
+    fn drag_sidebar_divider(state: &mut ClientShellState, column: u16) -> ClientShellInput {
+        let divider = state.hits.sidebar_divider;
+        let row = divider.y + 4;
+        let event = |kind, column| {
+            RawInputEvent::Mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: M::empty(),
+            })
+        };
+        state.last_sidebar_divider_click = None;
+        state.handle_raw_events(vec![event(
+            MouseEventKind::Down(MouseButton::Left),
+            divider.x,
+        )]);
+        let drag =
+            state.handle_raw_events(vec![event(MouseEventKind::Drag(MouseButton::Left), column)]);
+        state.handle_raw_events(vec![event(MouseEventKind::Up(MouseButton::Left), column)]);
+        state.compose(COLS, ROWS).expect("composed after the drag");
+        drag
+    }
+
     #[test]
-    fn resize_keys_on_sidebar_files_change_the_sidebar_width() {
+    fn the_divider_beside_sidebar_files_widens_past_the_sidebar_maximum() {
+        let mut state = shown();
+        let spaces_width = state.sidebar_width;
+        let drag = drag_sidebar_divider(&mut state, 59);
+        assert!(drag.resize);
+        assert_eq!(state.layout(COLS, ROWS).sidebar.width, 60);
+        assert_eq!(
+            state.sidebar_width, spaces_width,
+            "the space list keeps its own width"
+        );
+
+        state.hide_files();
+        assert_eq!(state.layout(COLS, ROWS).sidebar.width, spaces_width);
+    }
+
+    #[test]
+    fn returning_to_the_space_list_from_wide_files_resizes_the_terminals() {
+        let mut state = shown();
+        drag_sidebar_divider(&mut state, 59);
+        let spaces = state.hits.sidebar_spaces_layer;
+        let outcome = click(&mut state, spaces);
+        assert!(
+            outcome.resize,
+            "the terminals get the space list's width back"
+        );
+    }
+
+    #[test]
+    fn content_search_keeps_the_files_width() {
+        let mut state = shown();
+        drag_sidebar_divider(&mut state, 59);
+        let before = state.layout(COLS, ROWS).pane_surface;
+        state.investigation_mut().expect("files tab").content_search = true;
+        assert_eq!(
+            state.layout(COLS, ROWS).pane_surface,
+            before,
+            "the terminals behind the search keep their size"
+        );
+    }
+
+    #[test]
+    fn leaving_the_divider_for_the_files_ends_its_highlight() {
+        let mut state = shown();
+        let divider = state.hits.sidebar_divider;
+        let moved = |state: &mut ClientShellState, column| {
+            state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Moved,
+                column,
+                row: divider.y + 4,
+                modifiers: M::empty(),
+            })])
+        };
+        moved(&mut state, divider.x);
+        assert!(state.hovered_divider.is_some());
+        let outcome = moved(&mut state, divider.x - 3);
+        assert!(state.hovered_divider.is_none());
+        assert!(outcome.repaint);
+    }
+
+    #[test]
+    fn a_drag_beside_sidebar_files_keeps_the_terminals_drawn_while_their_surface_is_pending() {
+        let mut state = shown();
+        let divider = state.hits.sidebar_divider;
+        let event = |kind, column| {
+            RawInputEvent::Mouse(MouseEvent {
+                kind,
+                column,
+                row: divider.y + 4,
+                modifiers: M::empty(),
+            })
+        };
+        state.last_sidebar_divider_click = None;
+        state.handle_raw_events(vec![event(
+            MouseEventKind::Down(MouseButton::Left),
+            divider.x,
+        )]);
+        state.handle_raw_events(vec![event(
+            MouseEventKind::Drag(MouseButton::Left),
+            divider.x + 5,
+        )]);
+        assert!(state.pane_surface.is_none());
+        let rows = rows(&mut state);
+        let pane = state.layout(COLS, ROWS).pane_surface;
+        let first: String = rows[pane.y as usize]
+            .chars()
+            .skip(pane.x as usize)
+            .take(4)
+            .collect();
+        assert_eq!(first, "LIVE");
+    }
+
+    #[test]
+    fn sidebar_files_leave_the_terminals_their_minimum_width() {
+        let mut state = shown();
+        drag_sidebar_divider(&mut state, COLS - 2);
+        let layout = state.layout(COLS, ROWS);
+        assert_eq!(
+            layout.pane_surface.width,
+            crate::client::shell::investigation::MIN_TERMINAL_COLS
+        );
+    }
+
+    #[test]
+    fn sidebar_files_start_at_the_space_list_width() {
+        let mut state = shown();
+        state.hide_files();
+        let hidden = state.layout(COLS, ROWS);
+        state.show_files(0);
+        assert_eq!(state.layout(COLS, ROWS).sidebar, hidden.sidebar);
+    }
+
+    #[test]
+    fn a_double_click_on_the_divider_beside_sidebar_files_returns_to_the_space_list_width() {
+        let mut state = shown();
+        let spaces_width = state.sidebar_width;
+        drag_sidebar_divider(&mut state, 59);
+        let divider = state.hits.sidebar_divider;
+        for _ in 0..2 {
+            state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: divider.x,
+                row: divider.y + 4,
+                modifiers: M::empty(),
+            })]);
+            state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+                kind: MouseEventKind::Up(MouseButton::Left),
+                column: divider.x,
+                row: divider.y + 4,
+                modifiers: M::empty(),
+            })]);
+        }
+        assert_eq!(state.layout(COLS, ROWS).sidebar.width, spaces_width);
+        assert_eq!(state.files_sidebar_width, None);
+    }
+
+    #[test]
+    fn the_sidebar_files_width_is_saved_and_restored() {
+        let path = std::env::temp_dir().join(format!(
+            "herdr-files-sidebar-width-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        crate::client::shell::preferences::store(
+            &path,
+            crate::client::shell::preferences::ClientChromePreferences {
+                files_sidebar_width: Some(50),
+                ..Default::default()
+            },
+        )
+        .expect("stored");
+        let config = ClientShellConfig::from_config(&crate::config::Config::default())
+            .with_preferences_path(path.clone());
+        let state = ClientShellState::new(config);
+        assert_eq!(state.files_sidebar_width, Some(50));
+        std::fs::remove_file(path).expect("removed");
+    }
+
+    #[test]
+    fn resize_keys_on_sidebar_files_change_the_files_layer_width() {
         let mut state = shown();
         let before = state.sidebar_width;
         let mut outcome = ClientShellInput::default();
         assert!(
             state.files_region_action(crate::input::KeybindAction::ResizePaneRight, &mut outcome)
         );
-        assert!(
-            state.sidebar_width > before,
-            "{} -> {}",
-            before,
-            state.sidebar_width
+        let width = |state: &ClientShellState| state.layout(COLS, ROWS).sidebar.width;
+        assert!(width(&state) > before, "{} -> {}", before, width(&state));
+        assert_eq!(
+            state.sidebar_width, before,
+            "the space list keeps its width"
         );
         assert!(outcome.resize);
 
-        let grown = state.sidebar_width;
+        let grown = width(&state);
         let mut outcome = ClientShellInput::default();
         assert!(
             state.files_region_action(crate::input::KeybindAction::ResizePaneLeft, &mut outcome)
         );
-        assert!(state.sidebar_width < grown);
+        assert!(width(&state) < grown);
     }
 
     #[test]

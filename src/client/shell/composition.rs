@@ -111,6 +111,39 @@ impl ClientShellState {
                 &mut self.hits,
             );
         }
+        // Why only for the machine shown and online: the retired cells are
+        // that machine's, and an error or status message must stay readable.
+        let stale = self
+            .stale_pane_frame
+            .as_ref()
+            .zip(self.snapshot.as_deref())
+            .filter(|_| {
+                layout.mobile_header.is_empty()
+                    && self.endpoint_error.is_none()
+                    && self.endpoint_status(&self.active_endpoint_id)
+                        == Some(ClientEndpointStatus::Online)
+            });
+        if let Some((_, snapshot)) = stale {
+            for y in layout.pane_surface.y..layout.pane_surface.bottom() {
+                for x in layout.pane_surface.x..layout.pane_surface.right() {
+                    if let Some(cell) = buffer.cell_mut((x, y)) {
+                        cell.reset();
+                    }
+                }
+            }
+            if layout.tab_bar.height > 0 {
+                render::render_tab_bar(
+                    &mut buffer,
+                    layout.tab_bar,
+                    snapshot,
+                    &self.config,
+                    &mut self.tab_scroll,
+                    &mut self.reveal_focused_tab,
+                    None,
+                    &mut self.hits,
+                );
+            }
+        }
         if !self.config.mouse_capture {
             self.hits = ShellHitMap::default();
         }
@@ -129,7 +162,7 @@ impl ClientShellState {
         } else {
             Rect::new(0, 0, cols, 1)
         };
-        if local_snapshot.is_none() || self.endpoint_error.is_some() {
+        if stale.is_none() && (local_snapshot.is_none() || self.endpoint_error.is_some()) {
             render::put_text(
                 &mut buffer,
                 message_area.x,
@@ -158,10 +191,27 @@ impl ClientShellState {
                 &self.config.palette,
             );
         }
-        FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[])
+        let paint_stale = stale.is_some();
+        let mut frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
+        if paint_stale {
+            if let Some(stale) = self.stale_pane_frame.as_ref() {
+                paint_stale_frame(&mut frame, stale, layout.pane_surface);
+            }
+        }
+        frame
     }
 
     pub(crate) fn compose(
+        &mut self,
+        cols: u16,
+        rows: u16,
+    ) -> Option<crate::client::frame_output::ComposedFrame> {
+        let mut composed = self.compose_layers(cols, rows)?;
+        self.paint_divider_highlight(&mut composed.frame);
+        Some(composed)
+    }
+
+    fn compose_layers(
         &mut self,
         cols: u16,
         rows: u16,
@@ -949,6 +999,30 @@ impl ClientShellState {
     }
 }
 
+/// Copies the retired surface's cells to the top left of `area`, cut to it,
+/// without their links: the link table belonged to the retired frame.
+fn paint_stale_frame(frame: &mut FrameData, stale: &FrameData, area: Rect) {
+    let width = area
+        .width
+        .min(stale.width)
+        .min(frame.width.saturating_sub(area.x));
+    let height = area
+        .height
+        .min(stale.height)
+        .min(frame.height.saturating_sub(area.y));
+    for row in 0..height {
+        for column in 0..width {
+            let from = usize::from(row) * usize::from(stale.width) + usize::from(column);
+            let to =
+                usize::from(area.y + row) * usize::from(frame.width) + usize::from(area.x + column);
+            if let (Some(cell), Some(target)) = (stale.cells.get(from), frame.cells.get_mut(to)) {
+                *target = cell.clone();
+                target.hyperlink = None;
+            }
+        }
+    }
+}
+
 /// The line between the docked files region and the terminals, drawn like
 /// the sidebar's edge.
 fn render_files_divider(
@@ -963,7 +1037,7 @@ fn render_files_divider(
         "│"
     };
     let style = Style::default()
-        .fg(palette.surface_dim)
+        .fg(palette.divider_line())
         .bg(palette.panel_bg);
     for y in divider.y..divider.bottom() {
         for x in divider.x..divider.right() {

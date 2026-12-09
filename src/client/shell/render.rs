@@ -23,10 +23,11 @@ pub(in crate::client::shell) fn render_sidebar_background(
 ) {
     buffer.set_style(area, Style::default().bg(palette.sidebar_bg));
     let separator_x = area.right().saturating_sub(1);
+    let separator = Style::default().fg(palette.divider_line());
     for y in area.y..area.bottom() {
         if let Some(cell) = buffer.cell_mut((separator_x, y)) {
             cell.set_symbol("│");
-            cell.set_style(Style::default().fg(palette.surface_dim));
+            cell.set_style(separator);
         }
     }
 }

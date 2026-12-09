@@ -16,7 +16,7 @@ use super::*;
 pub(crate) use drops::{ClientUploadQuestion, WorkbenchDropPlace, WorkbenchDropTarget};
 pub(super) use model::*;
 pub(super) use placement::{
-    lenient, FilesDock, FilesPlacement, FilesPresentation, SavedFilesPlacement,
+    lenient, FilesDock, FilesPlacement, FilesPresentation, SavedFilesPlacement, MIN_TERMINAL_COLS,
 };
 pub(super) use requests::preview_started_notice;
 

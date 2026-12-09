@@ -1379,6 +1379,10 @@ pub(crate) struct ClientShellState {
     /// A future projection surface waits here until its matching snapshot arrives. The visible
     /// pane surface always remains an exact snapshot pair.
     pub(super) pending_pane_surface: Option<PaneSurfaceFrame>,
+    /// The cells of the surface a resize retired, drawn in its place until
+    /// the resized one arrives. Why not a blank pane area: every step of a
+    /// divider drag retires the surface, and blanks between steps flash.
+    pub(super) stale_pane_frame: Option<FrameData>,
     pub(super) graphics: crate::kitty_graphics::surface::ClientState,
     pub(super) graphics_cell_size: crate::kitty_graphics::HostCellSize,
     pub(super) popup_terminal_id: Option<String>,
@@ -1386,12 +1390,17 @@ pub(crate) struct ClientShellState {
     pub(super) sidebar_collapsed_manual: bool,
     pub(super) sidebar_width: u16,
     pub(super) sidebar_width_manual: bool,
+    /// The sidebar width while it shows the files, dragged apart from the
+    /// space list's; `None` until dragged, so the two start equal.
+    pub(super) files_sidebar_width: Option<u16>,
     pub(super) sidebar_section_split: f32,
     pub(super) sidebar_section_split_manual: bool,
     pub(super) agent_panel_sort_manual: bool,
     /// Set once the usage heading is clicked, so a config reload keeps it.
     pub(super) agent_usage_style_manual: bool,
     pub(super) last_sidebar_divider_click: Option<std::time::Instant>,
+    /// The divider under the pointer, drawn in the accent color.
+    pub(super) hovered_divider: Option<super::divider_highlight::ChromeDivider>,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
     pub(super) tab_press: Option<ClientTabPress>,
@@ -1584,6 +1593,7 @@ impl ClientShellState {
             pane_surface_generation: None,
             pane_surface: None,
             pending_pane_surface: None,
+            stale_pane_frame: None,
             graphics: crate::kitty_graphics::surface::ClientState::new(),
             graphics_cell_size: crate::kitty_graphics::HostCellSize {
                 width_px: 1,
@@ -1594,11 +1604,15 @@ impl ClientShellState {
             sidebar_collapsed_manual: preferences.sidebar_collapsed.is_some(),
             sidebar_width,
             sidebar_width_manual: preferences.sidebar_width.is_some(),
+            files_sidebar_width: preferences
+                .files_sidebar_width
+                .map(|width| width.max(min_width)),
             sidebar_section_split,
             sidebar_section_split_manual: preferences.sidebar_section_split.is_some(),
             agent_panel_sort_manual: preferences.agent_panel_sort.is_some(),
             agent_usage_style_manual: preferences.agent_usage_style.is_some(),
             last_sidebar_divider_click: None,
+            hovered_divider: None,
             chrome_drag: None,
             workspace_press: None,
             tab_press: None,
@@ -1789,14 +1803,43 @@ impl ClientShellState {
         ));
     }
 
+    /// The sidebar shows, or is about to show, the files layer: the split
+    /// workbench docked in the expanded sidebar. Why content search counts:
+    /// it covers the terminals for a short time, and they keep their size.
+    /// Why from state rather than a layout: the sidebar's width depends on it.
+    pub(super) fn files_layer_wanted(&self) -> bool {
+        self.workbench.placement.presentation == investigation::FilesPresentation::Split
+            && self.workbench.placement.dock == investigation::FilesDock::Sidebar
+            && !self.sidebar_collapsed
+            && self.investigation_active()
+    }
+
+    /// The sidebar width the next frame uses, and its upper bound when it is
+    /// not the configured one.
+    fn sidebar_width_for_frame(&self, cols: u16, files_layer: bool) -> (u16, Option<u16>) {
+        if files_layer {
+            (
+                self.files_sidebar_width.unwrap_or(self.sidebar_width),
+                Some(self.config.files_sidebar_max(cols)),
+            )
+        } else {
+            (self.sidebar_width, None)
+        }
+    }
+
     /// The layout with the pane surface whole, before any files region.
     fn undocked_layout(&self, cols: u16, rows: u16) -> ClientShellLayout {
+        self.undocked_layout_for(cols, rows, self.files_layer_wanted())
+    }
+
+    fn undocked_layout_for(&self, cols: u16, rows: u16, files_layer: bool) -> ClientShellLayout {
         // Why `as_deref` rather than cloning the id: this runs for every
         // surface-size query and frame, and must not allocate.
         let focused_workspace = self
             .snapshot
             .as_deref()
             .and_then(|s| s.focused_workspace_id.as_deref());
+        let (sidebar_width, sidebar_max) = self.sidebar_width_for_frame(cols, files_layer);
         self.config.layout(
             cols,
             rows,
@@ -1811,7 +1854,8 @@ impl ClientShellState {
                             && t.browser.workspace_id.as_deref() == focused_workspace
                     })
                     .count(),
-            self.sidebar_width,
+            sidebar_width,
+            sidebar_max,
         )
     }
 
@@ -1843,6 +1887,11 @@ impl ClientShellState {
                 }
                 layout.files_region = Some(region);
                 return layout;
+            }
+            // Why the space list's width again: the sidebar is too short for
+            // the files, which fall back to the left of the panes.
+            if self.files_layer_wanted() {
+                layout = self.undocked_layout_for(cols, rows, false);
             }
             if let Some(carve) = self.workbench.placement.carve(layout.pane_surface) {
                 layout.pane_surface = carve.terminal;
@@ -1926,6 +1975,7 @@ impl ClientShellState {
         self.assist_pending = false;
         self.pane_surface = None;
         self.pending_pane_surface = None;
+        self.stale_pane_frame = None;
         self.input_leases = ClientInputLeases::default();
         self.popup_terminal_id = None;
         self.chrome_drag = None;
@@ -2489,6 +2539,7 @@ impl ClientShellState {
         self.graphics
             .set_scene(std::mem::take(&mut surface.graphics));
         self.pane_surface = Some(surface);
+        self.stale_pane_frame = None;
         self.pane_surface_generation = self.active_snapshot_generation;
         self.invalidate_link_hover();
         self.resume_mobile_switcher_if_ready();
@@ -2591,7 +2642,11 @@ impl ClientShellState {
     }
 
     pub(crate) fn invalidate_pane_surface(&mut self) {
-        self.pane_surface = None;
+        // Why kept only when there is a surface: during a drag the next step
+        // finds none, and the frame from before the drag must stay.
+        if let Some(surface) = self.pane_surface.take() {
+            self.stale_pane_frame = Some(surface.frame);
+        }
         self.pending_pane_surface = None;
         self.hits = ShellHitMap::default();
         self.host_mouse_pixels = None;
