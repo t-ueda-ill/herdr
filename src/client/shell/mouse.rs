@@ -6,45 +6,68 @@ const SELECTION_REPAINT_INTERVAL: std::time::Duration = std::time::Duration::fro
 
 impl ClientShellState {
     /// Widens or narrows the expanded sidebar by a resize-key step, within
-    /// its configured bounds, and keeps the choice.
+    /// its bounds, and keeps the choice.
     pub(super) fn step_sidebar_width(&mut self, grow: bool, outcome: &mut ClientShellInput) {
         const STEP: u16 = 2;
-        let before = self.dragged_sidebar_width();
+        // Why the shown width: a saved files width wider than the window
+        // allows is shown narrower, and a step must move what is on screen.
+        let before = self.shown_sidebar_width();
         let width = if grow {
             before.saturating_add(STEP)
         } else {
             before.saturating_sub(STEP)
         };
-        self.set_sidebar_width_from_column(width.saturating_sub(1), outcome);
-        if self.dragged_sidebar_width() != before {
+        if self.set_sidebar_width_from_column(width.saturating_sub(1), outcome) {
             self.persist_chrome_preferences(outcome);
         }
     }
 
-    /// The width the divider moves: the files layer's while the sidebar
-    /// shows the files, else the space list's.
-    fn dragged_sidebar_width(&self) -> u16 {
-        if self.files_layer_wanted() {
-            self.files_sidebar_width.unwrap_or(self.sidebar_width)
-        } else {
-            self.sidebar_width
+    /// Whether the divider moves the files layer's width rather than the
+    /// space list's, as the last frame was laid out.
+    fn divider_moves_files_width(&self) -> bool {
+        match self.last_composed_size {
+            Some((cols, rows)) => self.files_width_drives_sidebar(cols, rows),
+            None => self.files_layer_wanted(),
         }
     }
 
-    fn set_sidebar_width_from_column(&mut self, column: u16, outcome: &mut ClientShellInput) {
+    /// The expanded sidebar's width on screen, after its bounds.
+    fn shown_sidebar_width(&self) -> u16 {
+        match self.last_composed_size {
+            Some((cols, rows)) => self.layout(cols, rows).sidebar.width,
+            None if self.divider_moves_files_width() => {
+                self.files_sidebar_width.unwrap_or(self.sidebar_width)
+            }
+            None => self.sidebar_width,
+        }
+    }
+
+    /// Moves the sidebar's edge to `column`. Returns whether it moved.
+    fn set_sidebar_width_from_column(
+        &mut self,
+        column: u16,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
         let (min, max) = crate::config::validated_sidebar_bounds(
             self.config.sidebar_min_width,
             self.config.sidebar_max_width,
         )
         .unwrap_or((18, 36));
-        let files_layer = self.files_layer_wanted();
+        let files_layer = self.divider_moves_files_width();
+        let shown = self.shown_sidebar_width();
+        // Why the terminal minimum only for the files: the space list keeps
+        // its configured bounds. Why never below the shown width: a sidebar
+        // already wider than the minimum allows must not jump on a press.
         let max = match (files_layer, self.last_composed_size) {
-            (true, Some((cols, _))) => self.config.files_sidebar_max(cols),
+            (true, Some((cols, _))) => cols
+                .saturating_sub(investigation::MIN_TERMINAL_COLS)
+                .max(min)
+                .max(shown),
             _ => max,
         };
         let width = column.saturating_add(1).clamp(min, max.max(min));
-        if self.dragged_sidebar_width() == width {
-            return;
+        if width == shown {
+            return false;
         }
         if files_layer {
             self.files_sidebar_width = Some(width);
@@ -55,6 +78,7 @@ impl ClientShellState {
         self.invalidate_pane_surface();
         outcome.repaint = true;
         outcome.resize = true;
+        true
     }
 
     fn set_sidebar_section_from_row(&mut self, row: u16, outcome: &mut ClientShellInput) {
@@ -2211,7 +2235,7 @@ impl ClientShellState {
                         now.duration_since(last) <= std::time::Duration::from_millis(350)
                     });
                     self.last_sidebar_divider_click = Some(now);
-                    if double_click && self.files_layer_wanted() {
+                    if double_click && self.divider_moves_files_width() {
                         // Why the space list's width rather than the
                         // configured one: the two layers then match again.
                         self.files_sidebar_width = None;

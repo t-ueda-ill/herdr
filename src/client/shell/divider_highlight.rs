@@ -32,6 +32,19 @@ impl ClientShellState {
             .map(ChromeDivider::PaneSplit)
     }
 
+    /// Hover is off while a modal surface could take the press: an overlay,
+    /// or a files dialog whose menu can lie across a divider.
+    fn hover_allowed(&self) -> bool {
+        self.overlay.is_none() && self.investigation().is_none_or(|tab| tab.dialog.is_none())
+    }
+
+    /// The divider under the pointer in the current hit map.
+    fn divider_under_pointer(&self) -> Option<ChromeDivider> {
+        self.divider_pointer
+            .filter(|_| self.hover_allowed())
+            .and_then(|point| self.divider_at(point))
+    }
+
     /// Follows the pointer over the dividers. Why a repaint only on a change:
     /// every pointer move arrives here, and most cross no divider.
     pub(super) fn update_divider_hover(
@@ -39,25 +52,36 @@ impl ClientShellState {
         mouse: MouseEvent,
         outcome: &mut ClientShellInput,
     ) {
-        if mouse.kind != MouseEventKind::Moved {
-            return;
+        let dragging_divider = matches!(
+            self.chrome_drag,
+            Some(
+                ClientChromeDrag::SidebarWidth
+                    | ClientChromeDrag::SidebarSection
+                    | ClientChromeDrag::FilesDivider
+                    | ClientChromeDrag::PaneSplit { .. }
+            )
+        );
+        match mouse.kind {
+            MouseEventKind::Moved | MouseEventKind::Drag(_) => {
+                self.divider_pointer = Some((mouse.column, mouse.row));
+            }
+            // Why a repaint on release: the drag's highlight ends, and the
+            // divider may have stopped short of the pointer.
+            MouseEventKind::Up(_) => {
+                self.divider_pointer = Some((mouse.column, mouse.row));
+                outcome.repaint |= dragging_divider;
+            }
+            _ => return,
         }
-        // Why not under a files dialog: its menu can lie across a divider,
-        // and a press there goes to the menu.
-        let dialog_open = self.investigation().is_some_and(|tab| tab.dialog.is_some());
-        let hovered = if self.overlay.is_none() && !dialog_open {
-            self.divider_at((mouse.column, mouse.row))
-        } else {
-            None
-        };
-        if hovered != self.hovered_divider {
-            self.hovered_divider = hovered;
+        let hovered = self.divider_under_pointer();
+        if mouse.kind == MouseEventKind::Moved && hovered != self.hovered_divider {
             outcome.repaint = true;
         }
+        self.hovered_divider = hovered;
     }
 
     /// The divider to draw in the accent color: the dragged one, else the
-    /// hovered one.
+    /// one under the pointer in this frame's geometry.
     fn highlighted_divider(&self) -> Option<ChromeDivider> {
         if self.overlay.is_some() {
             return None;
@@ -73,7 +97,7 @@ impl ClientShellState {
                 .position(|split| split.path == hit.path)
                 .map(ChromeDivider::PaneSplit),
             Some(_) => None,
-            None => self.hovered_divider,
+            None => self.divider_under_pointer(),
         }
     }
 

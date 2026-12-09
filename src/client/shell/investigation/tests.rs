@@ -6875,6 +6875,85 @@ mod sidebar {
     }
 
     #[test]
+    fn a_short_window_drags_the_space_list_width_when_the_files_fall_back() {
+        let mut state = shown();
+        let rows = 8;
+        state.compose(COLS, rows).expect("short window");
+        let layout = state.layout(COLS, rows);
+        assert!(!state.files_in_sidebar(&layout), "the files fall back");
+        let before = state.sidebar_width;
+        let divider = state.hits.sidebar_divider;
+        let event = |kind, column| {
+            RawInputEvent::Mouse(MouseEvent {
+                kind,
+                column,
+                row: divider.y + 1,
+                modifiers: M::empty(),
+            })
+        };
+        state.handle_raw_events(vec![event(
+            MouseEventKind::Down(MouseButton::Left),
+            divider.x,
+        )]);
+        state.handle_raw_events(vec![event(
+            MouseEventKind::Drag(MouseButton::Left),
+            divider.x - 2,
+        )]);
+        assert_eq!(state.sidebar_width, before - 2);
+        assert_eq!(state.files_sidebar_width, None);
+    }
+
+    #[test]
+    fn a_narrow_window_keeps_the_terminal_minimum_while_dragging_sidebar_files() {
+        let mut state = shown();
+        let cols = 70;
+        state.compose(cols, ROWS).expect("narrow window");
+        let divider = state.hits.sidebar_divider;
+        let event = |kind, column| {
+            RawInputEvent::Mouse(MouseEvent {
+                kind,
+                column,
+                row: divider.y + 4,
+                modifiers: M::empty(),
+            })
+        };
+        state.last_sidebar_divider_click = None;
+        state.handle_raw_events(vec![event(
+            MouseEventKind::Down(MouseButton::Left),
+            divider.x,
+        )]);
+        state.handle_raw_events(vec![event(MouseEventKind::Drag(MouseButton::Left), 60)]);
+        let layout = state.layout(cols, ROWS);
+        assert!(
+            layout.pane_surface.width >= crate::client::shell::investigation::MIN_TERMINAL_COLS,
+            "terminals: {}",
+            layout.pane_surface.width
+        );
+    }
+
+    #[test]
+    fn resize_keys_step_from_the_shown_files_width() {
+        let mut state = shown();
+        state.files_sidebar_width = Some(100);
+        state.compose(COLS, ROWS).expect("composed");
+        let shown = state.layout(COLS, ROWS).sidebar.width;
+        assert!(shown < 100);
+        let mut outcome = ClientShellInput::default();
+        state.files_region_action(crate::input::KeybindAction::ResizePaneLeft, &mut outcome);
+        assert_eq!(state.layout(COLS, ROWS).sidebar.width, shown - 2);
+
+        state.files_sidebar_width = Some(100);
+        let mut outcome = ClientShellInput::default();
+        state.files_region_action(crate::input::KeybindAction::ResizePaneRight, &mut outcome);
+        assert_eq!(
+            state.files_sidebar_width,
+            Some(100),
+            "a step past the limit keeps the saved width"
+        );
+        assert!(!outcome.resize);
+    }
+
+    #[test]
     fn sidebar_files_leave_the_terminals_their_minimum_width() {
         let mut state = shown();
         drag_sidebar_divider(&mut state, COLS - 2);

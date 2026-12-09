@@ -117,20 +117,18 @@ impl ClientShellState {
             .stale_pane_frame
             .as_ref()
             .zip(self.snapshot.as_deref())
-            .filter(|_| {
-                layout.mobile_header.is_empty()
+            .filter(|(stale, snapshot)| {
+                stale.tab_id == snapshot.focused_tab_id
+                    && layout.mobile_header.is_empty()
                     && self.endpoint_error.is_none()
                     && self.endpoint_status(&self.active_endpoint_id)
                         == Some(ClientEndpointStatus::Online)
             });
-        if let Some((_, snapshot)) = stale {
-            for y in layout.pane_surface.y..layout.pane_surface.bottom() {
-                for x in layout.pane_surface.x..layout.pane_surface.right() {
-                    if let Some(cell) = buffer.cell_mut((x, y)) {
-                        cell.reset();
-                    }
-                }
-            }
+        let paint_stale = stale.is_some();
+        if let Some((stale, snapshot)) = stale {
+            // Why before the message, mode bar and notice: they are drawn
+            // over the terminals, and the retired cells must not cover them.
+            paint_stale_frame(&mut buffer, &stale.frame, layout.pane_surface);
             if layout.tab_bar.height > 0 {
                 render::render_tab_bar(
                     &mut buffer,
@@ -162,7 +160,7 @@ impl ClientShellState {
         } else {
             Rect::new(0, 0, cols, 1)
         };
-        if stale.is_none() && (local_snapshot.is_none() || self.endpoint_error.is_some()) {
+        if !paint_stale && (local_snapshot.is_none() || self.endpoint_error.is_some()) {
             render::put_text(
                 &mut buffer,
                 message_area.x,
@@ -191,14 +189,7 @@ impl ClientShellState {
                 &self.config.palette,
             );
         }
-        let paint_stale = stale.is_some();
-        let mut frame = FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[]);
-        if paint_stale {
-            if let Some(stale) = self.stale_pane_frame.as_ref() {
-                paint_stale_frame(&mut frame, stale, layout.pane_surface);
-            }
-        }
-        frame
+        FrameData::from_ratatui_buffer_with_hyperlinks(&buffer, None, &[])
     }
 
     pub(crate) fn compose(
@@ -999,25 +990,29 @@ impl ClientShellState {
     }
 }
 
-/// Copies the retired surface's cells to the top left of `area`, cut to it,
-/// without their links: the link table belonged to the retired frame.
-fn paint_stale_frame(frame: &mut FrameData, stale: &FrameData, area: Rect) {
-    let width = area
-        .width
-        .min(stale.width)
-        .min(frame.width.saturating_sub(area.x));
-    let height = area
-        .height
-        .min(stale.height)
-        .min(frame.height.saturating_sub(area.y));
+/// Clears `area` to the terminal's own background and copies the retired
+/// surface's cells to its top left, cut to it. Links are dropped: the
+/// buffer carries none.
+fn paint_stale_frame(buffer: &mut Buffer, stale: &FrameData, area: Rect) {
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            if let Some(cell) = buffer.cell_mut((x, y)) {
+                cell.reset();
+            }
+        }
+    }
+    let Some(cells) = stale.to_ratatui_buffer() else {
+        return;
+    };
+    let width = area.width.min(stale.width);
+    let height = area.height.min(stale.height);
     for row in 0..height {
         for column in 0..width {
-            let from = usize::from(row) * usize::from(stale.width) + usize::from(column);
-            let to =
-                usize::from(area.y + row) * usize::from(frame.width) + usize::from(area.x + column);
-            if let (Some(cell), Some(target)) = (stale.cells.get(from), frame.cells.get_mut(to)) {
+            if let (Some(cell), Some(target)) = (
+                cells.cell((column, row)),
+                buffer.cell_mut((area.x + column, area.y + row)),
+            ) {
                 *target = cell.clone();
-                target.hyperlink = None;
             }
         }
     }

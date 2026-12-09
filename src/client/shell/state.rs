@@ -231,6 +231,14 @@ pub(super) struct ClientTabPress {
     pub(super) start_row: u16,
 }
 
+/// A retired surface's cells and the tab they show.
+pub(super) struct StalePaneFrame {
+    pub(super) frame: FrameData,
+    /// Why kept: a tab or space change while the resize is pending must not
+    /// draw one tab's terminals under another tab.
+    pub(super) tab_id: Option<String>,
+}
+
 pub(super) enum ClientChromeDrag {
     SidebarWidth,
     SidebarSection,
@@ -1382,7 +1390,7 @@ pub(crate) struct ClientShellState {
     /// The cells of the surface a resize retired, drawn in its place until
     /// the resized one arrives. Why not a blank pane area: every step of a
     /// divider drag retires the surface, and blanks between steps flash.
-    pub(super) stale_pane_frame: Option<FrameData>,
+    pub(super) stale_pane_frame: Option<StalePaneFrame>,
     pub(super) graphics: crate::kitty_graphics::surface::ClientState,
     pub(super) graphics_cell_size: crate::kitty_graphics::HostCellSize,
     pub(super) popup_terminal_id: Option<String>,
@@ -1399,8 +1407,13 @@ pub(crate) struct ClientShellState {
     /// Set once the usage heading is clicked, so a config reload keeps it.
     pub(super) agent_usage_style_manual: bool,
     pub(super) last_sidebar_divider_click: Option<std::time::Instant>,
-    /// The divider under the pointer, drawn in the accent color.
+    /// The divider under the pointer when it last moved, to repaint only
+    /// when the pointer crosses onto or off a divider.
     pub(super) hovered_divider: Option<super::divider_highlight::ChromeDivider>,
+    /// Where the pointer last was. Why the point rather than the divider:
+    /// each frame resolves it against its own hit map, so a divider that
+    /// moves away from a still pointer loses its highlight.
+    pub(super) divider_pointer: Option<(u16, u16)>,
     pub(super) chrome_drag: Option<ClientChromeDrag>,
     pub(super) workspace_press: Option<ClientWorkspacePress>,
     pub(super) tab_press: Option<ClientTabPress>,
@@ -1613,6 +1626,7 @@ impl ClientShellState {
             agent_usage_style_manual: preferences.agent_usage_style.is_some(),
             last_sidebar_divider_click: None,
             hovered_divider: None,
+            divider_pointer: None,
             chrome_drag: None,
             workspace_press: None,
             tab_press: None,
@@ -1827,9 +1841,19 @@ impl ClientShellState {
         }
     }
 
+    /// The sidebar takes the files layer's width: the files are wanted
+    /// there and fit at that width. Why both: in a short window the files
+    /// fall back beside the panes, and the visible space list keeps its own.
+    pub(super) fn files_width_drives_sidebar(&self, cols: u16, rows: u16) -> bool {
+        self.files_layer_wanted()
+            && self
+                .sidebar_files_region(&self.undocked_layout_for(cols, rows, true))
+                .is_some()
+    }
+
     /// The layout with the pane surface whole, before any files region.
     fn undocked_layout(&self, cols: u16, rows: u16) -> ClientShellLayout {
-        self.undocked_layout_for(cols, rows, self.files_layer_wanted())
+        self.undocked_layout_for(cols, rows, self.files_width_drives_sidebar(cols, rows))
     }
 
     fn undocked_layout_for(&self, cols: u16, rows: u16, files_layer: bool) -> ClientShellLayout {
@@ -1887,11 +1911,6 @@ impl ClientShellState {
                 }
                 layout.files_region = Some(region);
                 return layout;
-            }
-            // Why the space list's width again: the sidebar is too short for
-            // the files, which fall back to the left of the panes.
-            if self.files_layer_wanted() {
-                layout = self.undocked_layout_for(cols, rows, false);
             }
             if let Some(carve) = self.workbench.placement.carve(layout.pane_surface) {
                 layout.pane_surface = carve.terminal;
@@ -2645,7 +2664,13 @@ impl ClientShellState {
         // Why kept only when there is a surface: during a drag the next step
         // finds none, and the frame from before the drag must stay.
         if let Some(surface) = self.pane_surface.take() {
-            self.stale_pane_frame = Some(surface.frame);
+            self.stale_pane_frame = Some(StalePaneFrame {
+                frame: surface.frame,
+                tab_id: self
+                    .snapshot
+                    .as_deref()
+                    .and_then(|snapshot| snapshot.focused_tab_id.clone()),
+            });
         }
         self.pending_pane_surface = None;
         self.hits = ShellHitMap::default();
