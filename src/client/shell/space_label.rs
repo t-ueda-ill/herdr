@@ -13,22 +13,48 @@ use crate::protocol::{ClientShellPane, ClientShellSnapshot, ClientShellWorkspace
 /// snapshot. Why not scan `snapshot.panes` per workspace: spaces rows are
 /// measured and drawn every render, which made that O(workspaces x panes).
 pub(super) struct SpaceLabels<'a> {
-    // (first pane, first focused pane) of each tab.
-    tabs: HashMap<(&'a str, &'a str), (&'a ClientShellPane, Option<&'a ClientShellPane>)>,
+    tabs: HashMap<(&'a str, &'a str), TabPanes<'a>>,
+    follow_focus: bool,
+}
+
+struct TabPanes<'a> {
+    first: &'a ClientShellPane,
+    first_off_host: Option<&'a ClientShellPane>,
+    focused: Option<&'a ClientShellPane>,
 }
 
 impl<'a> SpaceLabels<'a> {
     pub(super) fn new(snapshot: &'a ClientShellSnapshot) -> Self {
-        let mut tabs: HashMap<_, (&ClientShellPane, Option<&ClientShellPane>)> = HashMap::new();
+        let mut tabs: HashMap<_, TabPanes<'a>> = HashMap::new();
         for pane in &snapshot.panes {
             let entry = tabs
                 .entry((pane.workspace_id.as_str(), pane.tab_id.as_str()))
-                .or_insert((pane, None));
-            if entry.1.is_none() && pane.focused {
-                entry.1 = Some(pane);
+                .or_insert(TabPanes {
+                    first: pane,
+                    first_off_host: None,
+                    focused: None,
+                });
+            if entry.first_off_host.is_none() && is_off_host(pane) {
+                entry.first_off_host = Some(pane);
+            }
+            if entry.focused.is_none() && pane.focused {
+                entry.focused = Some(pane);
             }
         }
-        Self { tabs }
+        Self {
+            tabs,
+            follow_focus: false,
+        }
+    }
+
+    /// Labels that always name the focused pane, for a view that shows that
+    /// pane's files. Why not the stable form: beside an ssh pane, a focused
+    /// local pane would get a remote path above its local files.
+    pub(super) fn following_focus(snapshot: &'a ClientShellSnapshot) -> Self {
+        Self {
+            follow_focus: true,
+            ..Self::new(snapshot)
+        }
     }
 
     /// Label the spaces rows show for `workspace`: the stored label for host
@@ -45,16 +71,32 @@ impl<'a> SpaceLabels<'a> {
         off_host_label(workspace, self.representative_pane(workspace)?)
     }
 
-    /// Pane that stands for the workspace: the focused one of its active tab,
-    /// else the tab's first. Why not `pane.focused` alone: it is the global
-    /// focus, so other workspaces fall back to their active tab's first pane.
+    /// Pane that stands for the workspace: the focused pane of its active tab
+    /// when it runs off-host, else the tab's first off-host pane, else the
+    /// tab's first pane. Why not the focused pane alone: a local pane beside
+    /// an ssh one (an assist pane, a host split) would flip the label each
+    /// time focus moves, and `pane.focused` is the global focus, so the
+    /// label would also differ between the active space and the others.
+    /// `following_focus` labels skip that order and take the focused pane.
     fn representative_pane(&self, workspace: &ClientShellWorkspace) -> Option<&'a ClientShellPane> {
-        let (first, focused) = self.tabs.get(&(
+        let tab = self.tabs.get(&(
             workspace.workspace_id.as_str(),
             workspace.active_tab_id.as_str(),
         ))?;
-        Some(focused.unwrap_or(first))
+        if self.follow_focus {
+            return Some(tab.focused.unwrap_or(tab.first));
+        }
+        Some(
+            tab.focused
+                .filter(|pane| is_off_host(pane))
+                .or(tab.first_off_host)
+                .unwrap_or(tab.first),
+        )
     }
+}
+
+fn is_off_host(pane: &ClientShellPane) -> bool {
+    pane.container.is_some() || pane.ssh_host.is_some()
 }
 
 /// One-off form for callers that label a single workspace.
@@ -261,6 +303,29 @@ mod tests {
         s.panes[0].focused = false;
         s.panes.push(second);
         assert_eq!(label(&s), "[s] dev_host");
+    }
+
+    #[test]
+    fn focusing_a_local_pane_beside_an_ssh_pane_keeps_the_ssh_label() {
+        let mut s = with_pane("dev_host", true, None, Some("dev_host"), Some("/home/u"));
+        let mut assist = s.panes[0].clone();
+        assist.ssh_host = None;
+        assist.foreground_cwd = Some("/host/repo".into());
+        s.panes[0].focused = false;
+        s.panes.push(assist);
+        assert_eq!(label(&s), "[s] dev_host:/home/u");
+    }
+
+    #[test]
+    fn unfocused_space_with_a_local_first_pane_still_shows_its_ssh_pane() {
+        let mut s = with_pane("dev_host", true, None, None, None);
+        let mut ssh = s.panes[0].clone();
+        ssh.ssh_host = Some("dev_host".into());
+        ssh.foreground_cwd = Some("/home/u".into());
+        s.panes[0].focused = false;
+        ssh.focused = false;
+        s.panes.push(ssh);
+        assert_eq!(label(&s), "[s] dev_host:/home/u");
     }
 
     #[test]

@@ -183,7 +183,7 @@ fn render_current_space_row(
         );
         return;
     };
-    let labels = super::space_label::SpaceLabels::new(snapshot);
+    let labels = super::space_label::SpaceLabels::following_focus(snapshot);
     let rows = super::sidebar::workspace_rows(
         &labels,
         workspace,
@@ -265,4 +265,38 @@ fn render_current_space_row(
         Style::default().fg(palette.accent),
     );
     buffer.set_style(row, Style::default().bg(palette.active_row_bg));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(snapshot: &ClientShellSnapshot) -> String {
+        let config = ClientShellConfig::from_config(&crate::config::Config::default());
+        let area = Rect::new(0, 0, 60, 1);
+        let mut buffer = Buffer::empty(area);
+        render_current_space_row(&mut buffer, area, snapshot, &config);
+        (0..area.width)
+            .map(|x| buffer[(x, 0)].symbol())
+            .collect::<String>()
+    }
+
+    #[test]
+    fn header_names_the_focused_local_pane_not_its_ssh_neighbour() {
+        let mut s = super::super::tests::snapshot();
+        s.workspaces[0].label = "dev_host".into();
+        let mut ssh = s.panes[0].clone();
+        ssh.pane_id = "pane_ssh".into();
+        ssh.focused = false;
+        ssh.ssh_host = Some("dev_host".into());
+        ssh.foreground_cwd = Some("/home/u".into());
+        s.panes.insert(0, ssh);
+        s.workspaces[0].pane_git = Some(crate::protocol::ClientShellPaneGit {
+            branch: Some("local-branch".into()),
+            ahead_behind: None,
+        });
+        let text = header(&s);
+        assert!(text.contains("dev_host") && !text.contains("[s]"), "{text}");
+        assert!(text.contains("local-branch"), "{text}");
+    }
 }
