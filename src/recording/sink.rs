@@ -117,6 +117,10 @@ impl CastFile {
         self.write_event(at, EventCode::Marker, label)
     }
 
+    pub(crate) fn write_marker(&mut self, at: Stamp, label: &str) -> io::Result<()> {
+        self.write_event(at, EventCode::Marker, label)
+    }
+
     pub(crate) fn resize(&mut self, at: Stamp, cols: u16, rows: u16) -> io::Result<()> {
         if self.size == (cols, rows) {
             return Ok(());

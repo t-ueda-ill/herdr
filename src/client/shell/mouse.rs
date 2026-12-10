@@ -1617,7 +1617,9 @@ impl ClientShellState {
         if self.route_previews_mouse(mouse.kind, point, outcome) {
             return;
         }
-        if self.route_assist_mouse(mouse.kind, point, outcome) {
+        if self.route_assist_mouse(mouse.kind, point, outcome)
+            || self.route_recording_mouse(mouse.kind, point, outcome)
+        {
             return;
         }
         if matches!(

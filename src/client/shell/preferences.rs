@@ -54,6 +54,13 @@ pub(super) struct ClientChromePreferences {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) hide_files_details: Option<bool>,
+    /// The last recording folder of each server; see `recording::RecordingChoice`.
+    #[serde(
+        default,
+        deserialize_with = "super::investigation::lenient",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub(super) recording: Vec<super::recording::SavedRecordingChoice>,
 }
 
 /// Favorites and successful opens of the ssh host, container host and

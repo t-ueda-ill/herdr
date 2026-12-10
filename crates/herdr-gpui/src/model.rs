@@ -2176,6 +2176,7 @@ pub fn command_for_action(action: herdr::KeybindAction) -> Option<PaletteCommand
         | A::ToggleSidebar
         | A::OpenNotificationTarget
         | A::Memo
+        | A::RecordPane
         | A::Detach => return None,
     })
 }
@@ -2277,6 +2278,7 @@ pub(crate) mod tests_support {
             focused,
             agent_status: AgentStatus::Idle,
             pane_git: None,
+            recording: None,
         }
     }
 
@@ -2364,6 +2366,7 @@ pub(crate) mod tests_support {
             ],
             commands: Vec::new(),
             agent_usage: Vec::new(),
+            session_recording: None,
         }
     }
 

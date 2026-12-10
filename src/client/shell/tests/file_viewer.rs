@@ -1217,6 +1217,7 @@ fn every_workspace_context_menu_ends_with_browse_files() {
                 has_worktree_children,
                 close_group: false,
                 collapsed: false,
+                recording: None,
             },
             x: 0,
             y: 0,

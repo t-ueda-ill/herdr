@@ -10,6 +10,8 @@ use super::{TerminalId, TerminalRuntime};
 #[derive(Default)]
 pub(crate) struct TerminalRuntimeRegistry {
     runtimes: HashMap<TerminalId, TerminalRuntime>,
+    /// Counts inserts, so callers can tell a runtime was added or replaced.
+    generation: u64,
 }
 
 impl TerminalRuntimeRegistry {
@@ -26,7 +28,12 @@ impl TerminalRuntimeRegistry {
         terminal_id: TerminalId,
         runtime: TerminalRuntime,
     ) -> Option<TerminalRuntime> {
+        self.generation = self.generation.wrapping_add(1);
         self.runtimes.insert(terminal_id, runtime)
+    }
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub(crate) fn remove(&mut self, terminal_id: &TerminalId) -> Option<TerminalRuntime> {
@@ -82,6 +89,9 @@ impl TerminalRuntimeRegistry {
 
 impl From<HashMap<TerminalId, TerminalRuntime>> for TerminalRuntimeRegistry {
     fn from(runtimes: HashMap<TerminalId, TerminalRuntime>) -> Self {
-        Self { runtimes }
+        Self {
+            runtimes,
+            generation: 0,
+        }
     }
 }

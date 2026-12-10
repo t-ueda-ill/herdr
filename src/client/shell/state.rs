@@ -376,6 +376,8 @@ pub(super) enum ClientShellOverlayKind {
     Settings,
     UploadConfirm,
     Memo,
+    RecordingStart,
+    RecordingStop,
 }
 
 #[derive(Debug)]
@@ -974,6 +976,8 @@ pub(super) enum ClientContextMenuAction {
     RemoveWorktree,
     ToggleGroup,
     BrowseFiles,
+    StartRecording,
+    StopRecording,
     NewTab,
     NewHostTab,
     RenamePane,
@@ -997,6 +1001,9 @@ pub(super) enum ClientContextMenuTarget {
         has_worktree_children: bool,
         close_group: bool,
         collapsed: bool,
+        /// `None` while the session records every pane (`herdr --log`);
+        /// otherwise whether the space records now.
+        recording: Option<bool>,
     },
     Tab {
         tab_id: String,
@@ -1080,6 +1087,8 @@ pub(super) enum ClientShellOverlay {
     Settings(ClientSettingsOverlay),
     UploadConfirm(ClientUploadConfirmOverlay),
     Memo(ClientMemoOverlay),
+    RecordingStart(super::recording::ClientRecordingOverlay),
+    RecordingStop(super::recording::ClientRecordingStopOverlay),
 }
 
 impl ClientShellOverlay {
@@ -1106,6 +1115,8 @@ impl ClientShellOverlay {
             Self::Settings(_) => ClientShellOverlayKind::Settings,
             Self::UploadConfirm(_) => ClientShellOverlayKind::UploadConfirm,
             Self::Memo(_) => ClientShellOverlayKind::Memo,
+            Self::RecordingStart(_) => ClientShellOverlayKind::RecordingStart,
+            Self::RecordingStop(_) => ClientShellOverlayKind::RecordingStop,
         }
     }
 }
@@ -1135,6 +1146,12 @@ pub(super) enum PendingEndpointKind {
     WorktreeOpen,
     WorktreeRemove {
         forced: bool,
+    },
+    /// `remember` is the folder and input choice to keep once it starts;
+    /// `quick` says the shortcut started it without the dialog.
+    RecordingStart {
+        remember: super::recording::RecordingChoice,
+        quick: bool,
     },
     /// Opens the previews picker with the answer.
     PreviewList,
@@ -1214,6 +1231,8 @@ pub(super) enum ClientEndpointNoticeKind {
     Uploaded,
     /// An upload failed, was refused, or was cancelled.
     UploadFailed,
+    /// A pane started recording from the shortcut.
+    Recording,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1487,6 +1506,9 @@ pub(crate) struct ClientShellState {
     /// The clipboard memo. Why here, not in its overlay: closing the popup
     /// keeps the text until this client exits.
     pub(super) memo: super::memo_editor::MemoEditor,
+    /// The last folder and input choice that started a recording, for each
+    /// server: the folder is a path on that server's machine.
+    pub(super) recording_choices: HashMap<ClientEndpointId, super::recording::RecordingChoice>,
     pub(super) copy_feedback: Option<crate::app::state::CopyFeedback>,
     pub(super) copy_feedback_deadline: Option<std::time::Instant>,
     pub(super) host_mouse_pixels: Option<crate::input::mouse::HostPixels>,
@@ -1608,6 +1630,7 @@ impl ClientShellState {
                 .or_default()
                 .extend(saved.collapsed_groups);
         }
+        let recording_choices = super::recording::load_choices(preferences.recording);
         Self {
             machine_diagnostics: Default::default(),
             config,
@@ -1692,6 +1715,7 @@ impl ClientShellState {
             pane_scroll_queued: HashMap::new(),
             pane_scroll_targets: HashMap::new(),
             memo: super::memo_editor::MemoEditor::default(),
+            recording_choices,
             copy_feedback: None,
             copy_feedback_deadline: None,
             host_mouse_pixels: None,

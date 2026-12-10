@@ -18,6 +18,7 @@ pub mod pane_upload;
 pub mod panes;
 pub mod plugins;
 pub mod preview;
+pub mod recording;
 pub mod response;
 pub mod server;
 pub mod session;
@@ -44,6 +45,7 @@ pub use pane_upload::*;
 pub use panes::*;
 pub use plugins::*;
 pub use preview::*;
+pub use recording::*;
 pub use response::*;
 pub use server::*;
 pub use session::*;
@@ -226,6 +228,8 @@ operations::define_operations! {
     AssistRefresh(AssistRefreshParams) => "assist.refresh", true, true;
     AgentUsage(EmptyParams) => "agent.usage", false, false;
     AgentReportUsage(AgentReportUsageParams) => "agent.report_usage", false, false;
+    RecordingStart(RecordingStartParams) => "recording.start", true, true;
+    RecordingStop(RecordingStopParams) => "recording.stop", true, true;
 }
 
 #[cfg(test)]

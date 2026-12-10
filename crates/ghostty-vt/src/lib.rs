@@ -1668,6 +1668,18 @@ impl Terminal {
         )
     }
 
+    /// The active screen as VT text, whatever part the viewport shows.
+    pub fn read_ansi_active(&self, start: (u16, u32), end: (u16, u32)) -> Result<String, Error> {
+        self.read_formatted_selection(
+            ghostty_active_point(start.0, start.1),
+            ghostty_active_point(end.0, end.1),
+            false,
+            FormatterFormat::Vt,
+            false,
+            true,
+        )
+    }
+
     pub fn read_text_screen(
         &self,
         start: (u16, u32),
@@ -1829,6 +1841,10 @@ impl Terminal {
 
     pub fn rows(&self) -> Result<u16, Error> {
         self.get_u16(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_ROWS)
+    }
+
+    pub fn cursor_x(&self) -> Result<u16, Error> {
+        self.get_u16(ffi::GhosttyTerminalData_GHOSTTY_TERMINAL_DATA_CURSOR_X)
     }
 
     pub fn cursor_y(&self) -> Result<u16, Error> {
@@ -2395,6 +2411,15 @@ impl Drop for Terminal {
 fn ghostty_viewport_point(x: u16, y: u32) -> ffi::GhosttyPoint {
     ffi::GhosttyPoint {
         tag: ffi::GhosttyPointTag_GHOSTTY_POINT_TAG_VIEWPORT,
+        value: ffi::GhosttyPointValue {
+            coordinate: ffi::GhosttyPointCoordinate { x, y },
+        },
+    }
+}
+
+fn ghostty_active_point(x: u16, y: u32) -> ffi::GhosttyPoint {
+    ffi::GhosttyPoint {
+        tag: ffi::GhosttyPointTag_GHOSTTY_POINT_TAG_ACTIVE,
         value: ffi::GhosttyPointValue {
             coordinate: ffi::GhosttyPointCoordinate { x, y },
         },

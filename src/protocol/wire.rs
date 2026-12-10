@@ -969,6 +969,18 @@ pub struct ClientShellSnapshot {
     /// leave it out, which reads as no usage to show.
     #[serde(default)]
     pub agent_usage: Vec<ClientShellAgentUsage>,
+    /// Set while the session records every pane (`herdr --log`); then
+    /// recording cannot be started or stopped for one space or pane. Older
+    /// servers leave it out.
+    #[serde(default)]
+    pub session_recording: Option<ClientShellRecording>,
+}
+
+/// Where a recording goes, as the server's machine sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClientShellRecording {
+    pub dir: String,
+    pub input: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1061,6 +1073,10 @@ pub struct ClientShellWorkspace {
     /// bincode snapshot, which cannot skip fields.
     #[serde(default)]
     pub pane_git: Option<ClientShellPaneGit>,
+    /// Set while the space records after `recording.start`; panes opened in
+    /// it later record too. Older servers leave it out.
+    #[serde(default)]
+    pub recording: Option<ClientShellRecording>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3156,6 +3172,7 @@ mod tests {
                 focused: true,
                 agent_status: crate::api::schema::AgentStatus::Idle,
                 pane_git: None,
+                recording: None,
             }],
             tabs: vec![ClientShellTab {
                 tab_id: "w1:t1".into(),
@@ -3190,6 +3207,7 @@ mod tests {
                 description: Some("deploy".into()),
             }],
             agent_usage: Vec::new(),
+            session_recording: None,
         }));
         let encoded = bincode::serde::encode_to_vec(&msg, bincode::config::standard()).unwrap();
         let (decoded, _): (ServerMessage, _) =

@@ -7,6 +7,7 @@ impl ClientShellState {
                 overlay,
                 ClientShellOverlay::ConfirmClose(_)
                     | ClientShellOverlay::UploadConfirm(_)
+                    | ClientShellOverlay::RecordingStop(_)
                     | ClientShellOverlay::Help(_)
                     | ClientShellOverlay::Navigator(_)
                     | ClientShellOverlay::GotoResult(_)

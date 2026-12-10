@@ -1787,8 +1787,9 @@ pub struct PaneRuntime {
     // Task handles for deterministic shutdown
     compression: TerminalCompressionTask,
     detect_handle: Option<tokio::task::AbortHandle>,
-    /// Present while the session records panes (`herdr --log`).
-    recorder: Option<crate::recording::PaneRecorder>,
+    /// Holds a recorder while the pane records, under `herdr --log` or
+    /// after `recording.start`.
+    recorder: crate::recording::RecorderSlot,
 }
 
 enum PaneRuntimeIo {
@@ -3066,10 +3067,17 @@ impl PaneRuntime {
             let render_notify = render_notify.clone();
             // The sidebar mark comes from the shell snapshot, which only a
             // full render rebuilds.
-            crate::recording::open_pane(pane_id.raw(), recording_space, cols, rows, move || {
-                render_dirty.request_generic();
-                render_notify.notify_one();
-            })
+            crate::recording::RecorderSlot::new(crate::recording::open_pane(
+                pane_id.raw(),
+                recording_space,
+                cols,
+                rows,
+                None,
+                move || {
+                    render_dirty.request_generic();
+                    render_notify.notify_one();
+                },
+            ))
         };
         let io = {
             let read_recorder = recorder.clone();
@@ -3088,13 +3096,14 @@ impl PaneRuntime {
             let rt = tokio::runtime::Handle::current();
             let delay_rt = rt.clone();
             let on_read = Box::new(move |bytes: &[u8]| {
-                if let Some(recorder) = &read_recorder {
-                    recorder.output(bytes);
-                }
                 let _content_write_guard = match content_write_lock.lock() {
                     Ok(guard) => guard,
                     Err(poisoned) => poisoned.into_inner(),
                 };
+                // Why under the content lock: start_recording copies the
+                // screen under it, so each chunk is either in that copy or
+                // recorded, never both and never neither.
+                read_recorder.output(bytes);
                 content_seq.fetch_add(1, Ordering::AcqRel);
                 let shell_pid = child_pid.load(Ordering::Acquire);
                 let result =
@@ -3310,16 +3319,17 @@ impl PaneRuntime {
             let render_notify = render_notify.clone();
             // The sidebar mark comes from the shell snapshot, which only a
             // full render rebuilds.
-            crate::recording::open_pane(
+            crate::recording::RecorderSlot::new(crate::recording::open_pane(
                 pane_id.raw(),
                 &initial_state.recording_space,
                 cols,
                 rows,
+                None,
                 move || {
                     render_dirty.request_generic();
                     render_notify.notify_one();
                 },
-            )
+            ))
         };
         let io = {
             let read_recorder = recorder.clone();
@@ -3337,13 +3347,14 @@ impl PaneRuntime {
             let compression_wake = compression.notifier();
             let rt = tokio::runtime::Handle::current();
             let on_read = Box::new(move |bytes: &[u8]| {
-                if let Some(recorder) = &read_recorder {
-                    recorder.output(bytes);
-                }
                 let _content_write_guard = match content_write_lock.lock() {
                     Ok(guard) => guard,
                     Err(poisoned) => poisoned.into_inner(),
                 };
+                // Why under the content lock: start_recording copies the
+                // screen under it, so each chunk is either in that copy or
+                // recorded, never both and never neither.
+                read_recorder.output(bytes);
                 content_seq.fetch_add(1, Ordering::AcqRel);
                 let shell_pid = child_pid.load(Ordering::Acquire);
                 let result =
@@ -4013,9 +4024,7 @@ impl PaneRuntime {
             return;
         }
         self.current_size.set(size);
-        if let Some(recorder) = &self.recorder {
-            recorder.resize(cols, rows);
-        }
+        self.recorder.resize(cols, rows);
         let _content_write_guard = match self.content_write_lock.lock() {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
@@ -4428,12 +4437,9 @@ impl PaneRuntime {
     }
 
     pub fn try_send_bytes(&self, bytes: Bytes) -> Result<(), mpsc::error::TrySendError<Bytes>> {
-        let Some(recorder) = &self.recorder else {
-            return self.io.try_send_bytes(bytes);
-        };
         let sent = bytes.clone();
         self.io.try_send_bytes(bytes)?;
-        recorder.input(&sent);
+        self.recorder.input(&sent);
         Ok(())
     }
 
@@ -4459,29 +4465,60 @@ impl PaneRuntime {
         delay: std::time::Duration,
         deadline: Option<std::time::Instant>,
     ) -> std::io::Result<std::sync::mpsc::Receiver<std::io::Result<()>>> {
-        let Some(recorder) = &self.recorder else {
-            return self
-                .io
-                .queue_user_input_submission(text, enter, delay, deadline);
-        };
         let sent = (text.clone(), enter.clone());
         let reply = self
             .io
             .queue_user_input_submission(text, enter, delay, deadline)?;
-        recorder.input(&sent.0);
-        recorder.input(&sent.1);
+        self.recorder.input(&sent.0);
+        self.recorder.input(&sent.1);
         Ok(reply)
     }
 
-    /// `Some(failed)` while the session records panes; lock-free, so
-    /// per-snapshot projections can afford it.
+    /// `Some(failed)` while the pane records; cheap enough for per-snapshot
+    /// projections.
     pub(crate) fn recording_failed(&self) -> Option<bool> {
-        self.recorder.as_ref().map(|recorder| recorder.failed())
+        self.recorder.failed()
     }
 
-    /// This runtime's recording, when the session records panes.
+    /// This runtime's recording, while the pane records.
     pub(crate) fn recording_status(&self) -> Option<crate::recording::PaneRecordingStatus> {
-        self.recorder.as_ref().map(|recorder| recorder.status())
+        self.recorder.status()
+    }
+
+    pub(crate) fn is_recording(&self) -> bool {
+        self.recorder.is_some()
+    }
+
+    /// Starts recording a pane that already runs. `open` gets the pane's
+    /// size and returns the recorder, or `None` when it cannot record.
+    /// Returns whether a recording started; a pane already recording keeps
+    /// its file.
+    pub(crate) fn start_recording(
+        &self,
+        open: impl FnOnce(u16, u16) -> Option<crate::recording::PaneRecorder>,
+    ) -> bool {
+        // Why the content lock: the reader records each chunk under it, so
+        // the screen copied here and the chunks recorded after it meet
+        // exactly.
+        let _content_write_guard = match self.content_write_lock.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if self.recorder.is_some() {
+            return false;
+        }
+        let (rows, cols, _, _) = self.current_size.get();
+        let Some(recorder) = open(cols, rows) else {
+            return false;
+        };
+        recorder.seed(&self.terminal.recording_seed());
+        self.recorder.replace(Some(recorder));
+        true
+    }
+
+    /// Stops recording; the file is finished. Returns whether it recorded.
+    pub(crate) fn stop_recording(&self) -> bool {
+        self.recorder.replace(None).is_some()
     }
 
     pub fn try_send_paste(&self, text: String) -> Result<(), mpsc::error::TrySendError<Bytes>> {
@@ -4936,7 +4973,7 @@ impl PaneRuntime {
                 preserve_processes_on_drop: true,
                 compression,
                 detect_handle: Some(tokio::spawn(async {}).abort_handle()),
-                recorder: None,
+                recorder: crate::recording::RecorderSlot::default(),
             },
             rx,
         )
@@ -4952,14 +4989,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("herdr-pane-recording-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let recorder = crate::recording::test_recorder(dir.clone(), true);
-        let (mut runtime, mut rx) = PaneRuntime::test_with_channel(80, 24);
-        runtime.recorder = Some(recorder.pane(1, 80, 24));
+        let (runtime, mut rx) = PaneRuntime::test_with_channel(80, 24);
+        runtime.recorder.replace(Some(recorder.pane(1, 80, 24)));
 
         runtime
             .try_send_bytes(Bytes::from_static(b"ls\r"))
             .expect("queued");
         runtime.resize(30, 100, 0, 0);
-        let handle = runtime.recorder.clone().expect("recording");
+        let handle = runtime.recorder.current().expect("recording");
         drop(runtime);
         recorder.shutdown();
         // Read after shutdown: the writer thread creates the file on its own time.
@@ -4985,6 +5022,69 @@ mod tests {
         assert_eq!(events[0][2], "ls\r");
         assert_eq!(events[1][1], "r");
         assert_eq!(events[1][2], "100x30");
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn recording_started_on_a_running_pane_begins_from_its_screen_and_stop_closes_it() {
+        let dir =
+            std::env::temp_dir().join(format!("herdr-pane-live-recording-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let recorder = crate::recording::test_recorder(dir.clone(), false);
+        let runtime = PaneRuntime::test_with_screen_bytes(20, 3, b"$ make test\r\nok");
+        assert!(!runtime.is_recording());
+
+        let started = runtime.start_recording(|cols, rows| Some(recorder.pane(1, cols, rows)));
+        let handle = runtime.recorder.current().expect("recording");
+        let stopped = runtime.stop_recording();
+        recorder.shutdown();
+        // Read after shutdown: the writer thread creates the file on its own time.
+        let status = Some(handle.status());
+
+        assert!(started);
+        assert!(stopped);
+        assert!(!runtime.is_recording());
+        let mut text = String::new();
+        std::io::Read::read_to_string(
+            &mut flate2::read::GzDecoder::new(
+                std::fs::File::open(status.and_then(|status| status.path).expect("file"))
+                    .expect("open"),
+            ),
+            &mut text,
+        )
+        .expect("gzip");
+        let events: Vec<serde_json::Value> = text
+            .lines()
+            .skip(1)
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("json"))
+            .filter(|event| {
+                !(event[1] == "m" && event[2].as_str().is_some_and(|s| s.starts_with('[')))
+            })
+            .collect();
+        assert_eq!(events[0][2], "herdr: recording started");
+        let screen = events[1][2].as_str().expect("screen");
+        assert!(screen.starts_with("\u{1b}[H\u{1b}[2J"), "{screen:?}");
+        assert!(
+            screen.contains("make test") && screen.contains("ok"),
+            "{screen:?}"
+        );
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[tokio::test]
+    async fn a_pane_already_recording_is_not_started_twice() {
+        let dir = std::env::temp_dir().join(format!(
+            "herdr-pane-live-recording-twice-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let recorder = crate::recording::test_recorder(dir.clone(), false);
+        let runtime = PaneRuntime::test_with_screen_bytes(20, 3, b"x");
+
+        assert!(runtime.start_recording(|cols, rows| Some(recorder.pane(1, cols, rows))));
+        assert!(!runtime.start_recording(|_, _| panic!("must not open a second file")));
+        runtime.stop_recording();
+        recorder.shutdown();
         std::fs::remove_dir_all(dir).expect("cleanup");
     }
     use std::ffi::OsStr;
@@ -7188,7 +7288,7 @@ mod tests {
             preserve_processes_on_drop: true,
             compression,
             detect_handle: Some(tokio::spawn(async {}).abort_handle()),
-            recorder: None,
+            recorder: crate::recording::RecorderSlot::default(),
         };
 
         assert!(runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained));
@@ -7233,7 +7333,7 @@ mod tests {
             preserve_processes_on_drop: true,
             compression,
             detect_handle: Some(tokio::spawn(async {}).abort_handle()),
-            recorder: None,
+            recorder: crate::recording::RecorderSlot::default(),
         };
 
         assert!(!runtime.try_send_focus_event(crate::ghostty::FocusEvent::Gained));

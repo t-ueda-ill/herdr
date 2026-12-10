@@ -4,6 +4,8 @@
 //! Why the heading and not each row: recording is chosen per session, so a
 //! mark on every workspace row would repeat one fact down the whole list.
 
+use std::collections::HashSet;
+
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
@@ -78,6 +80,45 @@ pub(super) fn render(
         label_width,
         label,
         Style::default().fg(palette.overlay0),
+    );
+}
+
+/// The spaces whose row shows the recording mark: the space records, or one
+/// of its panes does. Why one set per frame: a lookup per row would walk
+/// every pane for every row. Why empty under `--log`: every row would repeat
+/// the heading's mark.
+pub(super) fn recording_spaces(snapshot: &ClientShellSnapshot) -> HashSet<&str> {
+    if snapshot.session_recording.is_some() {
+        return HashSet::new();
+    }
+    snapshot
+        .workspaces
+        .iter()
+        .filter(|workspace| workspace.recording.is_some())
+        .map(|workspace| workspace.workspace_id.as_str())
+        .chain(
+            snapshot
+                .panes
+                .iter()
+                .filter(|pane| pane.recording.is_some())
+                .map(|pane| pane.workspace_id.as_str()),
+        )
+        .collect()
+}
+
+/// Draws the mark in the column left of the group toggle on the row's first
+/// line, which the row text leaves free.
+pub(super) fn render_space_mark(buffer: &mut Buffer, row: Rect, palette: &Palette) {
+    if row.height == 0 || row.width < 4 {
+        return;
+    }
+    put_text(
+        buffer,
+        row.right().saturating_sub(2),
+        row.y,
+        1,
+        "●",
+        Style::default().fg(palette.red),
     );
 }
 

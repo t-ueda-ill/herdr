@@ -151,6 +151,7 @@ pub(super) fn snapshot_with_completions(
                     branch: branch_terminal.and_then(|terminal| terminal.git_branch.clone()),
                     ahead_behind: branch_terminal.and_then(|terminal| terminal.git_ahead_behind),
                 }),
+                recording: state.recording.as_ref().map(client_shell_recording),
             }
         })
         .collect();
@@ -352,8 +353,20 @@ pub(super) fn snapshot_with_completions(
         agents,
         commands: app.client_shell_command_manifest(),
         agent_usage: crate::app::client_shell_usage(app.agent_usage_rows()),
+        session_recording: crate::recording::session_recording()
+            .as_ref()
+            .map(client_shell_recording),
     };
     (shell, completions)
+}
+
+fn client_shell_recording(
+    settings: &crate::recording::RecordingSettings,
+) -> protocol::ClientShellRecording {
+    protocol::ClientShellRecording {
+        dir: settings.dir.display().to_string(),
+        input: settings.input,
+    }
 }
 
 pub(super) struct RenderedPaneSurface {

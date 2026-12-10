@@ -46,6 +46,7 @@ mod overlay_input;
 mod popup_menu;
 mod preferences;
 mod previews;
+mod recording;
 mod recording_badge;
 mod render;
 mod scroll;

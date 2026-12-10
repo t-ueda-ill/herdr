@@ -496,7 +496,13 @@ Clients check the endpoint's advertised methods first. Against a server that lac
 
 ## Pane recording
 
-When the session was started with `herdr --log <dir>`, pane info carries `recording` for each pane: `path` of the gzip-compressed asciicast file being written, and `input`, true when what is sent to the pane is recorded too. `dropped_bytes` appears once output was left out because the disk could not keep up, and `error` when recording stopped or never started for the pane. No event announces a new file or an error; read the pane again to see them.
+`recording.start` records a running space or pane, and `recording.stop` stops it. Both take a `target`, either `{"workspace": {"workspace_id": "w1"}}` or `{"pane": {"pane_id": "w1:p1"}}`; `recording.start` also takes `dir` and `input` (default false). `dir` is a folder on the server's machine: absolute, or starting with `~` for the server user's home. Files go to `<dir>/<session>/`, named as for `--log`, and begin with a `herdr: recording started` marker and the screen at that moment. A space target also records panes opened in the space later; a pane in it that already records keeps its file, folder and `input` choice. Both answer `ok`. `recording.start` returns `invalid_params` for an empty or relative `dir`, `recording_unavailable` when the folder cannot take a file, and `already_recording` for a pane target that already records; stop it first to change its folder. Both return `session_recording` when the session was started with `--log`, which records every pane until the server stops. An unknown target returns `workspace_not_found` or `pane_not_found`. The session remembers the choice across server restarts.
+
+```json
+{"id":"1","method":"recording.start","params":{"target":{"workspace":{"workspace_id":"w1"}},"dir":"~/herdr-logs","input":false}}
+```
+
+When the session was started with `herdr --log <dir>`, or after `recording.start`, pane info carries `recording` for each recording pane: `path` of the gzip-compressed asciicast file being written, and `input`, true when what is sent to the pane is recorded too. `dropped_bytes` appears once output was left out because the disk could not keep up, and `error` when recording stopped or never started for the pane. No event announces a new file or an error; read the pane again to see them.
 
 ## Reconnecting panes
 

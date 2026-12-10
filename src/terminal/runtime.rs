@@ -298,6 +298,21 @@ impl TerminalRuntime {
         self.0.recording_status()
     }
 
+    pub(crate) fn is_recording(&self) -> bool {
+        self.0.is_recording()
+    }
+
+    pub(crate) fn start_recording(
+        &self,
+        open: impl FnOnce(u16, u16) -> Option<crate::recording::PaneRecorder>,
+    ) -> bool {
+        self.0.start_recording(open)
+    }
+
+    pub(crate) fn stop_recording(&self) -> bool {
+        self.0.stop_recording()
+    }
+
     pub(crate) fn search_text_window(
         &self,
         query: &str,

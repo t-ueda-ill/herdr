@@ -19,6 +19,11 @@ impl App {
     }
 
     pub(crate) fn sync_session_save_schedule(&mut self) {
+        // Why here: the main loop runs this after every change, and the
+        // check is two comparisons when nothing changed.
+        if self.recording_sync_due() {
+            self.sync_pane_recordings();
+        }
         if self.state.session_dirty {
             self.state.session_dirty = false;
             self.schedule_session_save();

@@ -659,6 +659,12 @@ impl ClientShellState {
             self.overlay.as_ref(),
             Some(ClientShellOverlay::Rename(_))
                 | Some(ClientShellOverlay::Memo(_))
+                | Some(ClientShellOverlay::RecordingStart(
+                    super::recording::ClientRecordingOverlay {
+                        starting: false,
+                        ..
+                    }
+                ))
                 | Some(ClientShellOverlay::WorktreeCreate(
                     ClientWorktreeCreateOverlay {
                         creating: false,

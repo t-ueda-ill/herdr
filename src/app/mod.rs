@@ -28,6 +28,7 @@ pub(crate) mod offhost_disconnect;
 mod offhost_restore;
 mod open_targets;
 mod popup;
+mod recording;
 mod runtime;
 mod session;
 mod ssh_hosts;
@@ -167,6 +168,11 @@ pub struct App {
     startup_per_agent_delay: Duration,
     next_agent_resume_at: Option<Instant>,
     pub(crate) session_save_deadline: Option<Instant>,
+    /// Terminals whose live recording was already decided; see
+    /// [`AppState::adopt_space_recordings`].
+    pub(crate) recording_known: std::collections::HashSet<crate::terminal::TerminalId>,
+    /// `terminal_runtimes.generation()` at the last recording sync.
+    pub(crate) recording_runtime_generation: u64,
     pub(crate) session_save_thread: Option<std::thread::JoinHandle<()>>,
     pub(crate) task_save: task_save::TaskSave,
     pub(crate) task_captures: task_capture::TaskCaptures,
@@ -701,6 +707,8 @@ impl App {
             ),
             next_agent_resume_at: None,
             session_save_deadline: None,
+            recording_known: std::collections::HashSet::new(),
+            recording_runtime_generation: 0,
             session_save_thread: None,
             task_save,
             task_captures: task_capture::TaskCaptures::default(),
@@ -734,6 +742,8 @@ impl App {
             .set_directory_listing(config.preview.directory_listing);
         app.refresh_restored_workspace_git_metadata();
         app.start_pending_offhost_connects();
+        app.remember_restored_recordings(crate::recording::session_recording().is_some());
+        app.sync_pane_recordings();
         Ok(app)
     }
 
@@ -801,6 +811,8 @@ impl App {
         app.refresh_restored_workspace_git_metadata();
         // A pane the old server had not connected yet arrives without a runtime.
         app.start_pending_offhost_connects();
+        app.remember_restored_recordings(crate::recording::session_recording().is_some());
+        app.sync_pane_recordings();
         Ok(app)
     }
 

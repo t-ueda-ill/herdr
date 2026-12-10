@@ -227,6 +227,9 @@ pub struct Workspace {
     pub(crate) next_public_tab_number: usize,
     pub tabs: Vec<Tab>,
     pub active_tab: usize,
+    /// Set while the space records after `recording.start`; panes opened in
+    /// it later record too.
+    pub recording: Option<crate::recording::RecordingSettings>,
     #[cfg(test)]
     pub(crate) test_runtimes: HashMap<PaneId, TerminalRuntime>,
 }
@@ -290,6 +293,7 @@ impl Workspace {
             public_pane_numbers,
             next_public_pane_number: 2,
             next_public_tab_number: 2,
+            recording: None,
             tabs: vec![tab],
             active_tab: 0,
             #[cfg(test)]
@@ -411,6 +415,7 @@ impl Workspace {
                 public_pane_numbers,
                 next_public_pane_number: 2,
                 next_public_tab_number: 2,
+                recording: None,
                 tabs: vec![tab],
                 active_tab: 0,
                 #[cfg(test)]
@@ -1220,6 +1225,7 @@ impl Workspace {
             public_pane_numbers,
             next_public_pane_number: 2,
             next_public_tab_number: 2,
+            recording: None,
             tabs: vec![tab],
             active_tab: 0,
             test_runtimes: HashMap::new(),

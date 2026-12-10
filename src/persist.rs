@@ -21,6 +21,8 @@ pub use self::restore::{handoff_pane_aliases, restore_handoff};
 #[cfg(any(unix, test))]
 pub use self::snapshot::capture;
 pub use self::snapshot::capture_history_where;
+#[cfg(test)]
+pub(crate) use self::snapshot::RecordingSnapshot;
 pub use self::snapshot::{
     capture_excluding, DirectionSnapshot, LayoutSnapshot, SessionHistorySnapshot, SessionSnapshot,
     TabSnapshot, WorkspaceSnapshot,

@@ -28,6 +28,7 @@ pub enum KeybindAction {
     OpenFiles,
     AskAi,
     Memo,
+    RecordPane,
     RenameWorkspace,
     CloseWorkspace,
     SwitchWorkspace(usize),
@@ -115,6 +116,7 @@ pub(crate) fn resolve_non_indexed_action(
         ),
         (&keybinds.ask_ai, KeybindAction::AskAi),
         (&keybinds.memo, KeybindAction::Memo),
+        (&keybinds.record_pane, KeybindAction::RecordPane),
         (
             &keybinds.open_container_workspace,
             KeybindAction::OpenContainerWorkspace,

@@ -41,6 +41,7 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
             focused: true,
             agent_status: AgentStatus::Idle,
             pane_git: None,
+            recording: None,
         }],
         tabs: vec![ClientShellTab {
             tab_id: "tab_1".into(),
@@ -69,6 +70,7 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
         agents: Vec::new(),
         commands: Vec::new(),
         agent_usage: Vec::new(),
+        session_recording: None,
     }
 }
 
@@ -288,6 +290,7 @@ mod offhost_inherit;
 mod open_picker_favorites;
 mod overlay_backdrop;
 mod popup_focus_projection;
+mod recording;
 mod ssh_hosts;
 mod startup_overlays;
 mod uploads;

@@ -526,6 +526,20 @@ mod tests {
             "command mark method shapes"
         );
 
+        let recording: BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-method-shapes-recording.json"
+        )))
+        .expect("recording endpoint method shape fixture");
+        let mut recording_actual = BTreeMap::new();
+        for method in ["recording.start", "recording.stop"] {
+            recording_actual.insert(
+                method.to_owned(),
+                actual.remove(method).expect("recording method"),
+            );
+        }
+        assert_eq!(recording_actual, recording, "recording method shapes");
+
         let mut added = BTreeMap::new();
         for method in [
             "file.read",
