@@ -86,6 +86,9 @@ impl App {
                     return target_not_found(id, &params.target);
                 };
                 self.state.set_terminal_recording(&terminal_id, None);
+                // Why mark it decided: a pane split in the same batch is not
+                // known yet, and the sync would hand it the space's choice.
+                self.recording_known.insert(terminal_id);
             }
         }
         self.sync_pane_recordings();
@@ -216,6 +219,42 @@ mod tests {
         assert!(stopped.get("error").is_none(), "{stopped}");
         assert!(app.state.workspaces[0].recording.is_none());
         assert!(root_terminal(&app, 0).recording.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn stopping_a_pane_split_in_the_same_batch_keeps_it_stopped() {
+        let mut app = app();
+        let dir = temp_dir("batch");
+        let workspace_id = app.public_workspace_id(0);
+        app.handle_recording_start(
+            "1".into(),
+            RecordingStartParams {
+                target: RecordingTarget::Workspace { workspace_id },
+                dir: dir.display().to_string(),
+                input: true,
+            },
+        );
+        app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
+        app.state.ensure_test_terminals();
+        let split = app.state.workspaces[0].tabs[0]
+            .layout
+            .pane_ids()
+            .into_iter()
+            .find(|pane| *pane != app.state.workspaces[0].tabs[0].root_pane)
+            .unwrap();
+        let pane_id = app.public_pane_id(0, split).unwrap();
+
+        app.handle_recording_stop(
+            "2".into(),
+            RecordingStopParams {
+                target: RecordingTarget::Pane { pane_id },
+            },
+        );
+
+        let tab = &app.state.workspaces[0].tabs[0];
+        let split_terminal = tab.terminal_id(split).unwrap();
+        assert!(app.state.terminals[split_terminal].recording.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
