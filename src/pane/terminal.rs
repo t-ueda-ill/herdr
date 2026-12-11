@@ -515,6 +515,10 @@ impl PaneTerminal {
         self.ghostty.visible_ansi()
     }
 
+    pub fn recording_seed(&self) -> String {
+        self.ghostty.recording_seed()
+    }
+
     pub fn detection_text(&self) -> String {
         self.ghostty.detection_text()
     }
@@ -2289,6 +2293,18 @@ impl GhosttyPaneTerminal {
             .unwrap_or_default()
     }
 
+    /// The first frame of a recording started now: the active screen, not
+    /// the scrolled viewport, then the cursor moved where the app left it,
+    /// so the output recorded next lands in the same place on replay.
+    /// Terminal modes are not restored.
+    pub fn recording_seed(&self) -> String {
+        self.core
+            .lock()
+            .ok()
+            .and_then(|core| ghostty_recording_seed(&core).ok())
+            .unwrap_or_default()
+    }
+
     pub fn detection_text(&self) -> String {
         self.detection_text_for_cache().0
     }
@@ -2942,6 +2958,25 @@ fn ghostty_visible_text(core: &mut GhosttyPaneCore) -> Result<String, crate::gho
     }
     trim_trailing_blank_rows(&mut lines);
     Ok(lines_to_text(lines))
+}
+
+fn ghostty_recording_seed(core: &GhosttyPaneCore) -> Result<String, crate::ghostty::Error> {
+    let terminal = &core.terminal;
+    let rows = terminal.rows()?;
+    let cols = terminal.cols()?;
+    if rows == 0 || cols == 0 {
+        return Ok(String::new());
+    }
+    let mut seed = terminal.read_ansi_active(
+        (0, 0),
+        (cols.saturating_sub(1), u32::from(rows.saturating_sub(1))),
+    )?;
+    seed.push_str(&format!(
+        "\x1b[{};{}H",
+        terminal.cursor_y()?.saturating_add(1),
+        terminal.cursor_x()?.saturating_add(1)
+    ));
+    Ok(seed)
 }
 
 fn ghostty_visible_ansi(core: &GhosttyPaneCore) -> Result<String, crate::ghostty::Error> {
@@ -6128,6 +6163,33 @@ mod tests {
         assert_eq!(detection, "old\nold\n界 e\u{301}   tail\n");
         pane.set_scroll_offset_from_bottom(100);
         assert_eq!(pane.detection_text(), detection);
+    }
+
+    #[test]
+    fn recording_seed_is_the_live_screen_with_the_cursor_where_the_app_left_it() {
+        let (tx, _rx) = mpsc::channel(4);
+        let mut terminal = crate::ghostty::Terminal::new(20, 3, 100).unwrap();
+        terminal.write(b"old1\r\nold2\r\nold3\r\nlive1\r\nlive2\r\nlive3\x1b[1;4H");
+        let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
+        pane.scroll_up(3);
+
+        let seed = pane.recording_seed();
+
+        assert!(seed.contains("live1") && seed.contains("live3"), "{seed:?}");
+        assert!(!seed.contains("old1"), "{seed:?}");
+        assert!(seed.ends_with("\x1b[1;4H"), "{seed:?}");
+    }
+
+    #[test]
+    fn recording_seed_resets_the_style_before_live_output_continues() {
+        let (tx, _rx) = mpsc::channel(4);
+        let mut terminal = crate::ghostty::Terminal::new(20, 3, 100).unwrap();
+        terminal.write(b"\x1b[31;1mred");
+        let pane = GhosttyPaneTerminal::new(terminal, tx).unwrap();
+
+        let seed = pane.recording_seed();
+
+        assert!(seed.ends_with("\x1b[0m\x1b[1;4H"), "{seed:?}");
     }
 
     #[test]

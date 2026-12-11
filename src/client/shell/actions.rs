@@ -61,6 +61,10 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                if action == crate::input::KeybindAction::RecordPane {
+                    self.record_focused_pane(outcome);
+                    return;
+                }
                 if action == crate::input::KeybindAction::Memo {
                     self.open_memo();
                     outcome.repaint = true;
@@ -364,6 +368,7 @@ impl ClientShellState {
             ClientEndpointNoticeKind::Rejected
                 | ClientEndpointNoticeKind::Uploaded
                 | ClientEndpointNoticeKind::UploadFailed
+                | ClientEndpointNoticeKind::Recording
         ) {
             if self
                 .visible_endpoint_notice
@@ -997,6 +1002,11 @@ impl ClientShellState {
             | PendingEndpointKind::AssistRefresh
             | PendingEndpointKind::AssistList) => {
                 return self.handle_assist_endpoint_result(kind, result);
+            }
+            PendingEndpointKind::RecordingStart { remember, quick } => {
+                let mut outcome = ClientShellInput::default();
+                self.handle_recording_endpoint_result(remember, quick, result, &mut outcome);
+                return (outcome.repaint, outcome.actions);
             }
             kind @ (PendingEndpointKind::PreviewList | PendingEndpointKind::PreviewStop { .. }) => {
                 return (

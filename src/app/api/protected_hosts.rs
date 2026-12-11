@@ -435,6 +435,14 @@ pub(crate) fn api_refs(method: &Method) -> Vec<ApiRef<'_>> {
         Method::PaneReleaseAgent(params) => vec![ReportingPane(&params.pane_id)],
         Method::AgentReportUsage(params) => vec![ReportingPane(&params.pane_id)],
         Method::PaneDeclareAgent(params) => vec![Pane(&params.pane_id)],
+        Method::RecordingStart(crate::api::schema::RecordingStartParams { target, .. })
+        | Method::RecordingStop(crate::api::schema::RecordingStopParams { target }) => match target
+        {
+            crate::api::schema::RecordingTarget::Workspace { workspace_id } => {
+                vec![Workspace(workspace_id)]
+            }
+            crate::api::schema::RecordingTarget::Pane { pane_id } => vec![Pane(pane_id)],
+        },
         Method::PaneWaitForOutput(params) => vec![Pane(&params.pane_id)],
         Method::EventsSubscribe(params) => params
             .subscriptions

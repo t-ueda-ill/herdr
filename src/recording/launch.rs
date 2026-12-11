@@ -188,7 +188,7 @@ pub(crate) fn apply_for_launch(
 /// Creates the folder and proves a file can be made in it. Why at launch:
 /// the server finds out only when a pane opens, and then reports it only on
 /// that pane, so the user would believe the session is being recorded.
-fn check_writable(dir: &Path) -> Result<(), String> {
+pub(super) fn check_writable(dir: &Path) -> Result<(), String> {
     let cannot = |err: io::Error| format!("cannot record into {}: {err}", dir.display());
     super::sink::ensure_private_dir(dir).map_err(cannot)?;
     let probe = dir.join(format!(".herdr-log-check-{}", std::process::id()));

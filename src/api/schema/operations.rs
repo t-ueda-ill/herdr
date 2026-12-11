@@ -188,6 +188,8 @@ mod tests {
             "task.cancel",
             "assist.start",
             "assist.refresh",
+            "recording.start",
+            "recording.stop",
             "pane.split",
             "pane.split_inherit",
             "pane.swap",

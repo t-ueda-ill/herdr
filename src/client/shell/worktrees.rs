@@ -552,7 +552,8 @@ impl ClientShellState {
                 | PendingEndpointKind::AssistProducts { .. }
                 | PendingEndpointKind::AssistStart
                 | PendingEndpointKind::AssistRefresh
-                | PendingEndpointKind::AssistList,
+                | PendingEndpointKind::AssistList
+                | PendingEndpointKind::RecordingStart { .. },
                 Err(_),
             ) => true,
         }

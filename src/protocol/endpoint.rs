@@ -274,6 +274,7 @@ mod tests {
             agents: Vec::new(),
             commands: Vec::new(),
             agent_usage: Vec::new(),
+            session_recording: None,
         }
     }
 

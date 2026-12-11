@@ -162,6 +162,8 @@ pub struct TerminalState {
     pub container: Option<crate::container::ContainerLaunch>,
     /// Kept resolved so respawns reuse it instead of reading the ssh config again.
     pub ssh: Option<crate::ssh_host::SshLaunch>,
+    /// Set while the pane records after `recording.start` on it or its space.
+    pub recording: Option<crate::recording::RecordingSettings>,
     recent_agent_process_exit: Option<RecentAgentProcessExit>,
     agent_process_acquisition_pending: bool,
     pub pending_agent_resume_plan: Option<crate::agent_resume::AgentResumePlan>,
@@ -269,6 +271,7 @@ impl TerminalState {
             respawn_shell_on_exit: false,
             container: None,
             ssh: None,
+            recording: None,
             recent_agent_process_exit: None,
             agent_process_acquisition_pending: false,
             pending_agent_resume_plan: None,

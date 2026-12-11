@@ -18,6 +18,25 @@ impl ClientContextMenuOverlay {
         use ClientContextMenuAction as Action;
 
         let item = |label, action| ClientContextMenuItem { label, action };
+        let mut items = self.target_items();
+        if let ClientContextMenuTarget::Workspace {
+            recording: Some(recording),
+            ..
+        } = &self.target
+        {
+            items.push(if *recording {
+                item("Stop recording...", Action::StopRecording)
+            } else {
+                item("Start recording...", Action::StartRecording)
+            });
+        }
+        items
+    }
+
+    fn target_items(&self) -> Vec<ClientContextMenuItem> {
+        use ClientContextMenuAction as Action;
+
+        let item = |label, action| ClientContextMenuItem { label, action };
         match &self.target {
             ClientContextMenuTarget::Workspace { is_git: false, .. } => vec![
                 item("Rename", Action::Rename),
@@ -144,6 +163,12 @@ impl ClientShellState {
         let collapsed = worktree.is_some_and(|worktree| {
             self.group_is_collapsed(&self.active_endpoint_id, &worktree.key)
         });
+        // Why hide it under --log: every pane already records, and that
+        // choice is made only at launch.
+        let recording = snapshot
+            .session_recording
+            .is_none()
+            .then_some(workspace.recording.is_some());
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
                 workspace_id,
@@ -152,6 +177,7 @@ impl ClientShellState {
                 has_worktree_children,
                 close_group,
                 collapsed,
+                recording,
             },
             x,
             y,
@@ -298,6 +324,16 @@ impl ClientShellState {
             }
             ClientContextMenuAction::BrowseFiles => {
                 self.open_file_viewer_for(Some(workspace_id), outcome)
+            }
+            ClientContextMenuAction::StartRecording => {
+                self.open_recording_dialog(crate::api::schema::RecordingTarget::Workspace {
+                    workspace_id,
+                })
+            }
+            ClientContextMenuAction::StopRecording => {
+                self.open_recording_stop(crate::api::schema::RecordingTarget::Workspace {
+                    workspace_id,
+                })
             }
             ClientContextMenuAction::ToggleGroup => {
                 let key = self.snapshot.as_deref().and_then(|snapshot| {

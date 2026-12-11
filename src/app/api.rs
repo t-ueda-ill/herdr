@@ -12,6 +12,7 @@ mod files;
 mod inherit;
 mod preview;
 pub(crate) mod protected_hosts;
+mod recording;
 pub(crate) use files::FileService;
 mod env;
 mod integrations;
@@ -1488,6 +1489,12 @@ impl App {
             }
             Method::PreviewList(_) => return self.handle_preview_list(request.id),
             Method::PreviewStop(params) => return self.handle_preview_stop(request.id, params),
+            Method::RecordingStart(params) => {
+                return self.handle_recording_start(request.id, params);
+            }
+            Method::RecordingStop(params) => {
+                return self.handle_recording_stop(request.id, params);
+            }
             Method::PaneSendText(params) => return self.handle_pane_send_text(request.id, params),
             Method::PaneSendInput(params) => {
                 return self.handle_pane_send_input(request.id, params);

@@ -212,6 +212,7 @@ pub(crate) fn render_sidebar(
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
     let nested = super::agent_sidebar::nests_agents(snapshot, config);
+    let recording_spaces = super::recording_badge::recording_spaces(snapshot);
     let (workspace_area, detail_area) = if nested {
         (nested_sidebar_area(area), Rect::default())
     } else {
@@ -442,6 +443,9 @@ pub(crate) fn render_sidebar(
             dragged,
             palette,
         );
+        if recording_spaces.contains(workspace.workspace_id.as_str()) {
+            super::recording_badge::render_space_mark(buffer, rect, palette);
+        }
         let group_toggle = render_parent_group_toggle(
             buffer,
             rect,

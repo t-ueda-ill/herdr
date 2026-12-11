@@ -22,12 +22,20 @@ const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 /// How long a server shutdown waits for the trailers to reach the disk.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
 
+/// Where one pane's recording goes and what it keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PaneTarget {
+    /// The session's folder under the folder the user chose.
+    pub dir: PathBuf,
+    /// Whether bytes herdr sends to the pane are recorded too.
+    pub input: bool,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct RecorderConfig {
-    /// The session's folder under the `--log` folder.
-    pub dir: PathBuf,
+    /// Where every pane goes while the session records under `--log`.
+    pub session_target: Option<PaneTarget>,
     pub session: String,
-    pub input: bool,
     /// `[log] file_name`, read once when the server starts.
     pub file_name: FileNameTemplate,
     /// `[log] time_format`, read once when the server starts.
@@ -48,6 +56,7 @@ enum Command {
         id: u64,
         pane: u32,
         space: String,
+        target: PaneTarget,
         at: Stamp,
         cols: u16,
         rows: u16,
@@ -67,6 +76,11 @@ enum Command {
         at: Stamp,
         cols: u16,
         rows: u16,
+    },
+    Marker {
+        id: u64,
+        at: Stamp,
+        label: String,
     },
     Close {
         id: u64,
@@ -152,11 +166,22 @@ impl Recorder {
 
     #[cfg(test)]
     pub(crate) fn pane(&self, pane: u32, cols: u16, rows: u16) -> PaneRecorder {
-        self.pane_with_failure_notice(pane, "space", cols, rows, None)
+        let target = self
+            .session_target()
+            .expect("test recorder records the session")
+            .clone();
+        self.open_pane(&target, pane, "space", cols, rows, None)
     }
 
-    pub(crate) fn pane_with_failure_notice(
+    /// Where panes go while the session records under `--log`.
+    #[cfg(test)]
+    pub(crate) fn session_target(&self) -> Option<&PaneTarget> {
+        self.config.session_target.as_ref()
+    }
+
+    pub(crate) fn open_pane(
         &self,
+        target: &PaneTarget,
         pane: u32,
         space: &str,
         cols: u16,
@@ -168,11 +193,12 @@ impl Recorder {
             on_failure,
             ..PaneShared::default()
         });
-        shared.update(|status| status.input = self.config.input);
+        shared.update(|status| status.input = target.input);
         let _ = self.tx.send(Command::Open {
             id,
             pane,
             space: space.to_owned(),
+            target: target.clone(),
             at: Stamp::now(),
             cols,
             rows,
@@ -181,7 +207,7 @@ impl Recorder {
         PaneRecorder {
             inner: Arc::new(PaneRecorderInner {
                 id,
-                input: self.config.input,
+                input: target.input,
                 queue_limit_bytes: self.config.queue_limit_bytes,
                 pane_queue_limit_bytes: self.config.pane_queue_limit_bytes,
                 tx: self.tx.clone(),
@@ -247,6 +273,20 @@ impl PaneRecorder {
         if self.inner.input && self.reserve(bytes.len()) {
             self.send_reserved(EventCode::Input, bytes.clone());
         }
+    }
+
+    /// Starts a recording that begins after the pane opened: a marker, then
+    /// the screen as it stands, so a player shows what the pane held.
+    ///
+    /// Why clear and home first: the copy has no cursor moves of its own,
+    /// and a player starts from an empty screen with the cursor anywhere.
+    pub(crate) fn seed(&self, screen: &str) {
+        let _ = self.inner.tx.send(Command::Marker {
+            id: self.inner.id,
+            at: Stamp::now(),
+            label: "herdr: recording started".to_owned(),
+        });
+        self.output(format!("\x1b[H\x1b[2J{screen}").as_bytes());
     }
 
     pub(crate) fn resize(&self, cols: u16, rows: u16) {
@@ -362,11 +402,12 @@ impl Writer {
                 id,
                 pane,
                 space,
+                target,
                 at,
                 cols,
                 rows,
                 shared,
-            } => self.open(id, pane, &space, at, cols, rows, shared),
+            } => self.open(id, pane, &space, target.dir, at, cols, rows, shared),
             Command::Data {
                 id,
                 at,
@@ -389,6 +430,9 @@ impl Writer {
             Command::Resize { id, at, cols, rows } => {
                 self.write(id, |file| file.resize(at, cols, rows));
             }
+            Command::Marker { id, at, label } => {
+                self.write(id, |file| file.write_marker(at, &label));
+            }
             Command::Close {
                 id,
                 at,
@@ -409,6 +453,7 @@ impl Writer {
         id: u64,
         pane: u32,
         space: &str,
+        dir: PathBuf,
         at: Stamp,
         cols: u16,
         rows: u16,
@@ -416,7 +461,7 @@ impl Writer {
     ) {
         let start = file_stamp(self.clock.local(at));
         let identity = CastIdentity {
-            dir: self.config.dir.clone(),
+            dir: dir.clone(),
             stem: self.config.file_name.render(&FileNameVars {
                 space,
                 pane,
@@ -434,7 +479,7 @@ impl Writer {
                 Some(file)
             }
             Err(err) => {
-                tracing::warn!(pane, %err, dir = %self.config.dir.display(), "could not start pane recording");
+                tracing::warn!(pane, %err, dir = %dir.display(), "could not start pane recording");
                 shared.fail(&err);
                 None
             }
@@ -530,9 +575,11 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         RecorderConfig {
-            dir: dir.join("default"),
+            session_target: Some(PaneTarget {
+                dir: dir.join("default"),
+                input,
+            }),
             session: "default".into(),
-            input,
             file_name: FileNameTemplate::default(),
             time_format: TimeFormat::default(),
             part_limit_bytes: u64::MAX,
@@ -577,7 +624,14 @@ mod tests {
     #[test]
     fn a_closed_pane_leaves_a_finished_file_named_after_the_pane() {
         let config = config("closed", false);
-        let root = config.dir.parent().unwrap().to_path_buf();
+        let root = config
+            .session_target
+            .as_ref()
+            .unwrap()
+            .dir
+            .parent()
+            .unwrap()
+            .to_path_buf();
         let recorder = Recorder::spawn(config).unwrap();
         let pane = recorder.pane(7, 80, 24);
         pane.output(b"hello");
@@ -602,7 +656,14 @@ mod tests {
     fn input_is_left_out_unless_input_recording_was_asked_for() {
         for input in [false, true] {
             let config = config(&format!("input-{input}"), input);
-            let root = config.dir.parent().unwrap().to_path_buf();
+            let root = config
+                .session_target
+                .as_ref()
+                .unwrap()
+                .dir
+                .parent()
+                .unwrap()
+                .to_path_buf();
             let recorder = Recorder::spawn(config).unwrap();
             let pane = recorder.pane(1, 80, 24);
             pane.input(&Bytes::from_static(b"secret\r"));
@@ -628,7 +689,14 @@ mod tests {
     fn bytes_over_the_queue_limit_are_counted_and_marked_instead_of_waiting() {
         let mut config = config("dropped", false);
         config.queue_limit_bytes = 4;
-        let root = config.dir.parent().unwrap().to_path_buf();
+        let root = config
+            .session_target
+            .as_ref()
+            .unwrap()
+            .dir
+            .parent()
+            .unwrap()
+            .to_path_buf();
         let recorder = Recorder::spawn(config).unwrap();
         let pane = recorder.pane(1, 80, 24);
         // Larger than the whole queue, so it is dropped however fast the
@@ -654,7 +722,14 @@ mod tests {
     fn the_marker_for_dropped_bytes_sits_between_the_events_around_the_gap() {
         let mut config = config("marker-order", false);
         config.pane_queue_limit_bytes = 4;
-        let root = config.dir.parent().unwrap().to_path_buf();
+        let root = config
+            .session_target
+            .as_ref()
+            .unwrap()
+            .dir
+            .parent()
+            .unwrap()
+            .to_path_buf();
         let recorder = Recorder::spawn(config).unwrap();
         let pane = recorder.pane(1, 80, 24);
         pane.output(b"a");
@@ -685,7 +760,14 @@ mod tests {
         let mut config = config(name, false);
         config.queue_limit_bytes = 8;
         config.pane_queue_limit_bytes = 8;
-        let root = config.dir.parent().unwrap().to_path_buf();
+        let root = config
+            .session_target
+            .as_ref()
+            .unwrap()
+            .dir
+            .parent()
+            .unwrap()
+            .to_path_buf();
         let recorder = Recorder::spawn(config).unwrap();
         let pane = recorder.pane(1, 80, 24);
         pane.output(before);
@@ -741,7 +823,14 @@ mod tests {
         let mut config = config("gap-input", true);
         config.queue_limit_bytes = 8;
         config.pane_queue_limit_bytes = 8;
-        let root = config.dir.parent().unwrap().to_path_buf();
+        let root = config
+            .session_target
+            .as_ref()
+            .unwrap()
+            .dir
+            .parent()
+            .unwrap()
+            .to_path_buf();
         let recorder = Recorder::spawn(config).unwrap();
         let pane = recorder.pane(1, 80, 24);
         pane.input(&Bytes::from_static(b"\xe3"));
@@ -766,7 +855,14 @@ mod tests {
         let mut config = config("fair", false);
         config.queue_limit_bytes = 10;
         config.pane_queue_limit_bytes = 6;
-        let root = config.dir.parent().unwrap().to_path_buf();
+        let root = config
+            .session_target
+            .as_ref()
+            .unwrap()
+            .dir
+            .parent()
+            .unwrap()
+            .to_path_buf();
         let recorder = Recorder::spawn(config).unwrap();
         let noisy = recorder.pane(1, 80, 24);
         let quiet = recorder.pane(2, 80, 24);
@@ -789,7 +885,14 @@ mod tests {
     fn bytes_dropped_right_before_the_pane_closes_still_leave_a_marker() {
         let mut config = config("dropped-tail", false);
         config.queue_limit_bytes = 4;
-        let root = config.dir.parent().unwrap().to_path_buf();
+        let root = config
+            .session_target
+            .as_ref()
+            .unwrap()
+            .dir
+            .parent()
+            .unwrap()
+            .to_path_buf();
         let recorder = Recorder::spawn(config).unwrap();
         let pane = recorder.pane(1, 80, 24);
         pane.output(b"too long");
@@ -808,15 +911,24 @@ mod tests {
     #[test]
     fn a_failing_pane_notifies_once_so_clients_can_redraw() {
         let mut config = config("notice", false);
-        let root = config.dir.parent().unwrap().to_path_buf();
+        let root = config
+            .session_target
+            .as_ref()
+            .unwrap()
+            .dir
+            .parent()
+            .unwrap()
+            .to_path_buf();
         std::fs::create_dir_all(&root).unwrap();
         let blocker = root.join("not-a-folder");
         std::fs::write(&blocker, b"").unwrap();
-        config.dir = blocker.join("default");
+        config.session_target.as_mut().unwrap().dir = blocker.join("default");
         let notices = Arc::new(AtomicUsize::new(0));
         let counter = notices.clone();
         let recorder = Recorder::spawn(config).unwrap();
-        let pane = recorder.pane_with_failure_notice(
+        let target = recorder.session_target().unwrap().clone();
+        let pane = recorder.open_pane(
+            &target,
             1,
             "space",
             80,
@@ -836,11 +948,18 @@ mod tests {
     #[test]
     fn a_folder_that_cannot_be_created_is_reported_on_the_pane_without_panicking() {
         let mut config = config("blocked", false);
-        let root = config.dir.parent().unwrap().to_path_buf();
+        let root = config
+            .session_target
+            .as_ref()
+            .unwrap()
+            .dir
+            .parent()
+            .unwrap()
+            .to_path_buf();
         std::fs::create_dir_all(&root).unwrap();
         let blocker = root.join("not-a-folder");
         std::fs::write(&blocker, b"").unwrap();
-        config.dir = blocker.join("default");
+        config.session_target.as_mut().unwrap().dir = blocker.join("default");
         let recorder = Recorder::spawn(config).unwrap();
         let pane = recorder.pane(1, 80, 24);
         pane.output(b"lost");
@@ -855,7 +974,14 @@ mod tests {
     #[test]
     fn two_runtimes_of_the_same_pane_record_to_separate_files() {
         let config = config("reconnect", false);
-        let root = config.dir.parent().unwrap().to_path_buf();
+        let root = config
+            .session_target
+            .as_ref()
+            .unwrap()
+            .dir
+            .parent()
+            .unwrap()
+            .to_path_buf();
         let recorder = Recorder::spawn(config).unwrap();
         let first = recorder.pane(4, 80, 24);
         let second = recorder.pane(4, 80, 24);
@@ -878,14 +1004,88 @@ mod tests {
             file_name: FileNameTemplate::parse("{space}-pane-{pane}").unwrap(),
             ..config("template", false)
         };
-        let root = config.dir.parent().unwrap().to_path_buf();
+        let root = config
+            .session_target
+            .as_ref()
+            .unwrap()
+            .dir
+            .parent()
+            .unwrap()
+            .to_path_buf();
         let recorder = Recorder::spawn(config).unwrap();
-        let pane = recorder.pane_with_failure_notice(7, "shop/web", 80, 24, None);
+        let target = recorder.session_target().unwrap().clone();
+        let pane = recorder.open_pane(&target, 7, "shop/web", 80, 24, None);
         pane.output(b"hello");
         recorder.shutdown();
 
         let path = pane.status().path.unwrap();
         assert_eq!(path.file_name().unwrap(), "shop_web-pane-7.cast.gz");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn panes_started_with_their_own_folder_write_there_with_their_own_input_choice() {
+        let config = config("own-folder", false);
+        let root = config
+            .session_target
+            .as_ref()
+            .unwrap()
+            .dir
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let recorder = Recorder::spawn(config).unwrap();
+        let target = PaneTarget {
+            dir: root.join("live").join("default"),
+            input: true,
+        };
+        let pane = recorder.open_pane(&target, 3, "dev_host", 80, 24, None);
+        pane.input(&Bytes::from_static(b"ls\r"));
+        recorder.shutdown();
+
+        let status = pane.status();
+        let path = status.path.unwrap();
+        assert!(
+            path.starts_with(root.join("live").join("default")),
+            "{}",
+            path.display()
+        );
+        assert!(status.input);
+        assert_eq!(
+            codes_and_data(&path),
+            vec![("i".to_owned(), "ls\r".to_owned())]
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_pane_started_mid_session_begins_with_a_start_marker_and_its_screen() {
+        let config = config("seed", false);
+        let root = config
+            .session_target
+            .as_ref()
+            .unwrap()
+            .dir
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let recorder = Recorder::spawn(config).unwrap();
+        let pane = recorder.pane(1, 80, 24);
+        pane.seed("$ make test\r\nok");
+        pane.output(b"\r\n$ ");
+        recorder.shutdown();
+
+        assert_eq!(
+            codes_and_data(&pane.status().path.unwrap()),
+            vec![
+                ("m".to_owned(), "herdr: recording started".to_owned()),
+                (
+                    "o".to_owned(),
+                    "\u{1b}[H\u{1b}[2J$ make test\r\nok".to_owned()
+                ),
+                ("o".to_owned(), "\r\n$ ".to_owned()),
+            ]
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 }

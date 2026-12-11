@@ -374,6 +374,7 @@ fn mobile_background_workspace_uses_its_own_active_tab_status() {
         focused: false,
         agent_status: AgentStatus::Idle,
         pane_git: None,
+        recording: None,
     });
     for (number, tab_id, label) in [(1, "tab_2", "one"), (7, "tab_3", "two")] {
         projected.tabs.push(ClientShellTab {
@@ -574,6 +575,7 @@ fn mobile_previous_workspace_action_wraps_across_expanded_entries() {
             focused: false,
             agent_status: AgentStatus::Idle,
             pane_git: None,
+            recording: None,
         });
     }
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
@@ -615,6 +617,7 @@ fn mobile_switcher_scroll_close_and_width_transition_clear_mobile_hits() {
             focused: false,
             agent_status: AgentStatus::Idle,
             pane_git: None,
+            recording: None,
         });
     }
     state.set_snapshot(Box::new(projected));

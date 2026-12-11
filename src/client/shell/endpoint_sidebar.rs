@@ -509,6 +509,17 @@ pub(super) fn render_expanded(
         .saturating_sub(metrics.offset_from_bottom);
     let show_scrollbar = metrics.max_offset_from_bottom > 0 && body.width > 1;
     let content_width = body.width.saturating_sub(u16::from(show_scrollbar));
+    let recording_spaces: Vec<_> = state
+        .endpoints
+        .iter()
+        .map(|endpoint| {
+            endpoint
+                .snapshot
+                .as_deref()
+                .map(super::recording_badge::recording_spaces)
+                .unwrap_or_default()
+        })
+        .collect();
     let mut y = body.y;
     let mut drawn_row = None;
     for unit in units.iter().skip(*state.workspace_scroll) {
@@ -657,6 +668,12 @@ pub(super) fn render_expanded(
                     false,
                     palette,
                 );
+                if recording_spaces
+                    .get(*endpoint_position)
+                    .is_some_and(|spaces| spaces.contains(workspace.workspace_id.as_str()))
+                {
+                    super::recording_badge::render_space_mark(buffer, nested, palette);
+                }
                 if endpoint.status != ClientEndpointStatus::Online {
                     buffer.set_style(
                         rect,

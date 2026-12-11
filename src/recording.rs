@@ -16,14 +16,14 @@ mod sink;
 mod writer;
 
 use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 pub(crate) use clock::DEFAULT_TIME_FORMAT;
 pub(crate) use naming::{SpaceSource, WorkspaceLabel, DEFAULT_FILE_NAME};
 pub(crate) use show::show_file;
 pub(crate) use writer::PaneRecorder;
 pub(crate) use writer::Recorder;
-use writer::RecorderConfig;
+use writer::{PaneTarget, RecorderConfig};
 
 /// Bytes waiting for the disk across all panes before new bytes are dropped.
 const QUEUE_LIMIT_BYTES: usize = 32 * 1024 * 1024;
@@ -88,7 +88,13 @@ impl RecordingFormat {
     }
 }
 
+/// How the writer is set up, fixed when the server starts.
+static CONFIG: OnceLock<RecorderConfig> = OnceLock::new();
+/// The writer thread. Started with the server under `--log`, otherwise when
+/// the first pane starts recording. Why not always at start: a session that
+/// never records must not keep a thread that wakes every second.
 static RECORDER: OnceLock<Recorder> = OnceLock::new();
+static RECORDER_START: Mutex<()> = Mutex::new(());
 
 /// Settles the session's choice at server start and starts recording when it
 /// is on. Call once, before the first pane opens.
@@ -106,28 +112,63 @@ pub(crate) fn start_server(
             format!("cannot remember the session's pane recording choice: {err}"),
         )
     })?;
-    let Some(settings) = settings else {
-        return Ok(());
-    };
     let session = session_folder_name();
     let config = RecorderConfig {
-        dir: settings.dir.join(&session),
+        session_target: settings.as_ref().map(|settings| PaneTarget {
+            dir: settings.dir.join(&session),
+            input: settings.input,
+        }),
         session,
-        input: settings.input,
         file_name: format.file_name,
         time_format: format.time_format,
         part_limit_bytes: sink::DEFAULT_PART_LIMIT_BYTES,
         queue_limit_bytes: QUEUE_LIMIT_BYTES,
         pane_queue_limit_bytes: PANE_QUEUE_LIMIT_BYTES,
     };
-    let dir = config.dir.clone();
-    let recorder = Recorder::spawn(config).map_err(|err| {
+    let _ = CONFIG.set(config);
+    let Some(settings) = settings else {
+        return Ok(());
+    };
+    writer_thread().map_err(|err| {
         tracing::error!(%err, "could not start pane recording");
         std::io::Error::new(err.kind(), format!("cannot start pane recording: {err}"))
     })?;
-    tracing::info!(dir = %dir.display(), input = settings.input, "recording panes");
-    let _ = RECORDER.set(recorder);
+    tracing::info!(dir = %settings.dir.display(), input = settings.input, "recording panes");
     Ok(())
+}
+
+fn writer_thread() -> std::io::Result<&'static Recorder> {
+    if let Some(recorder) = RECORDER.get() {
+        return Ok(recorder);
+    }
+    let _start = RECORDER_START.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(recorder) = RECORDER.get() {
+        return Ok(recorder);
+    }
+    let config = CONFIG
+        .get()
+        .cloned()
+        .ok_or_else(|| std::io::Error::other("pane recording is not set up yet"))?;
+    let _ = RECORDER.set(Recorder::spawn(config)?);
+    RECORDER
+        .get()
+        .ok_or_else(|| std::io::Error::other("pane recording did not start"))
+}
+
+/// The `--log` choice the session records every pane under, if any.
+pub(crate) fn session_recording() -> Option<RecordingSettings> {
+    let target = CONFIG.get()?.session_target.as_ref()?;
+    Some(RecordingSettings {
+        dir: target.dir.parent()?.to_path_buf(),
+        input: target.input,
+    })
+}
+
+/// Makes sure a pane can start recording into `settings` now: the folder
+/// exists and takes a file. Why before attaching: the writer reports a bad
+/// folder only on the pane, after the user moved on.
+pub(crate) fn prepare(settings: &RecordingSettings) -> Result<(), String> {
+    launch::check_writable(&settings.dir.join(session_folder_name()))
 }
 
 /// The folder below `--log` this session records into.
@@ -135,27 +176,112 @@ pub(crate) fn session_folder_name() -> String {
     crate::session::active_name().unwrap_or_else(|| crate::session::DEFAULT_SESSION_NAME.to_owned())
 }
 
-/// A recorder for a pane runtime that is opening, or `None` when the session
-/// does not record. `space` is the name the file is filed under; see
-/// [`SpaceSource`].
+/// A recorder for a pane, or `None` when neither the session (`--log`) nor
+/// `own` asks for one. `own` is the pane's live choice from
+/// `recording.start`; under `--log` every pane follows the session instead.
+/// `space` is the name the file is filed under; see [`SpaceSource`].
 pub(crate) fn open_pane(
     pane_id: u32,
     space: &str,
     cols: u16,
     rows: u16,
+    own: Option<&RecordingSettings>,
     on_failure: impl Fn() + Send + Sync + 'static,
 ) -> Option<PaneRecorder> {
-    RECORDER.get().map(|recorder| {
-        recorder.pane_with_failure_notice(pane_id, space, cols, rows, Some(Box::new(on_failure)))
-    })
+    let config = CONFIG.get()?;
+    let target = match (&config.session_target, own) {
+        (Some(session), _) => session.clone(),
+        (None, Some(own)) => PaneTarget {
+            dir: own.dir.join(&config.session),
+            input: own.input,
+        },
+        (None, None) => return None,
+    };
+    let recorder = match writer_thread() {
+        Ok(recorder) => recorder,
+        Err(err) => {
+            tracing::warn!(%err, pane = pane_id, "could not start pane recording");
+            return None;
+        }
+    };
+    Some(recorder.open_pane(
+        &target,
+        pane_id,
+        space,
+        cols,
+        rows,
+        Some(Box::new(on_failure)),
+    ))
+}
+
+/// A pane's place for its recorder, shared with the PTY reader so a
+/// recording can start or stop while the pane runs.
+///
+/// Why a lock and not a fixed handle: the reader would otherwise keep the
+/// recorder the pane opened with. The lock is uncontended except while a
+/// recording starts or stops.
+#[derive(Clone, Default)]
+pub(crate) struct RecorderSlot(std::sync::Arc<Mutex<Option<PaneRecorder>>>);
+
+impl RecorderSlot {
+    pub(crate) fn new(recorder: Option<PaneRecorder>) -> Self {
+        Self(std::sync::Arc::new(Mutex::new(recorder)))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<PaneRecorder>> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn current(&self) -> Option<PaneRecorder> {
+        self.lock().clone()
+    }
+
+    pub(crate) fn is_some(&self) -> bool {
+        self.lock().is_some()
+    }
+
+    /// Puts `recorder` in place and returns the one it replaces. Dropping the
+    /// returned handle finishes that file once the reader lets go of it too.
+    pub(crate) fn replace(&self, recorder: Option<PaneRecorder>) -> Option<PaneRecorder> {
+        std::mem::replace(&mut *self.lock(), recorder)
+    }
+
+    pub(crate) fn output(&self, bytes: &[u8]) {
+        if let Some(recorder) = self.lock().as_ref() {
+            recorder.output(bytes);
+        }
+    }
+
+    pub(crate) fn input(&self, bytes: &bytes::Bytes) {
+        if let Some(recorder) = self.lock().as_ref() {
+            recorder.input(bytes);
+        }
+    }
+
+    pub(crate) fn resize(&self, cols: u16, rows: u16) {
+        if let Some(recorder) = self.lock().as_ref() {
+            recorder.resize(cols, rows);
+        }
+    }
+
+    pub(crate) fn failed(&self) -> Option<bool> {
+        self.lock().as_ref().map(PaneRecorder::failed)
+    }
+
+    pub(crate) fn status(&self) -> Option<PaneRecordingStatus> {
+        self.lock().as_ref().map(PaneRecorder::status)
+    }
 }
 
 #[cfg(test)]
 pub(crate) fn test_recorder(session_dir: PathBuf, input: bool) -> Recorder {
     Recorder::spawn(RecorderConfig {
-        dir: session_dir,
+        session_target: Some(PaneTarget {
+            dir: session_dir,
+            input,
+        }),
         session: "test".into(),
-        input,
         file_name: naming::FileNameTemplate::default(),
         time_format: clock::TimeFormat::default(),
         part_limit_bytes: sink::DEFAULT_PART_LIMIT_BYTES,

@@ -8,6 +8,8 @@ mod memo_overlay;
 pub(in crate::client::shell) mod menu_widget;
 mod open_picker_overlays;
 mod preview_overlays;
+#[path = "recording_overlay.rs"]
+mod recording_overlay;
 mod settings_overlay;
 mod worktree_overlays;
 
@@ -127,6 +129,12 @@ pub(crate) fn render_client_overlay(
             file_viewer_overlay::render_file_viewer_overlay(b, v, p)
         }
         ClientShellOverlay::Memo(v) => memo_overlay::render_memo_overlay(b, v, memo, p),
+        ClientShellOverlay::RecordingStart(v) => {
+            recording_overlay::render_recording_overlay(b, v, p)
+        }
+        ClientShellOverlay::RecordingStop(v) => {
+            render_confirm_overlay(b, &v.title, &v.detail, " ↵ stop ", p.red, p)
+        }
         ClientShellOverlay::ContextMenu(_)
         | ClientShellOverlay::GlobalMenu(_)
         | ClientShellOverlay::NewWorkspaceMenu(_) => None,

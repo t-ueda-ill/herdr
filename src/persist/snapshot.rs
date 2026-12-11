@@ -68,6 +68,9 @@ pub struct WorkspaceSnapshot {
     pub tabs: Vec<TabSnapshot>,
     #[serde(default)]
     pub active_tab: usize,
+    /// Set while the space records after `recording.start`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording: Option<RecordingSnapshot>,
 }
 
 #[derive(Deserialize)]
@@ -123,6 +126,37 @@ pub struct PaneSnapshot {
     /// The terminal id before the restart, so saved tasks find the pane again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_id: Option<crate::terminal::TerminalId>,
+    /// Set while the pane records after `recording.start`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recording: Option<RecordingSnapshot>,
+}
+
+/// Persisted mirror of `RecordingSettings`.
+// Why not serialize `RecordingSettings` directly: the session file is a
+// contract, so its wire names must not follow renames in the recording module.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordingSnapshot {
+    pub dir: PathBuf,
+    #[serde(default)]
+    pub input: bool,
+}
+
+impl From<&crate::recording::RecordingSettings> for RecordingSnapshot {
+    fn from(settings: &crate::recording::RecordingSettings) -> Self {
+        Self {
+            dir: settings.dir.clone(),
+            input: settings.input,
+        }
+    }
+}
+
+impl From<&RecordingSnapshot> for crate::recording::RecordingSettings {
+    fn from(snapshot: &RecordingSnapshot) -> Self {
+        Self {
+            dir: snapshot.dir.clone(),
+            input: snapshot.input,
+        }
+    }
 }
 
 /// Persisted mirror of `SshLaunch`.
@@ -348,6 +382,7 @@ impl From<LegacyWorkspaceSnapshot> for WorkspaceSnapshot {
             next_public_tab_number: 0,
             tabs: vec![tab],
             active_tab: 0,
+            recording: None,
         }
     }
 }
@@ -519,6 +554,7 @@ fn capture_workspace(
         next_public_tab_number: ws.next_public_tab_number,
         tabs,
         active_tab: ws.active_tab,
+        recording: ws.recording.as_ref().map(RecordingSnapshot::from),
     }
 }
 
@@ -635,6 +671,9 @@ fn capture_tab(
                 ssh,
                 remote_cwd,
                 terminal_id: terminal_id.cloned(),
+                recording: terminal
+                    .and_then(|terminal| terminal.recording.as_ref())
+                    .map(RecordingSnapshot::from),
             },
         );
     }
@@ -1038,6 +1077,7 @@ mod tests {
                 ssh: None,
                 remote_cwd: None,
                 terminal_id: None,
+                recording: None,
             },
         );
         panes.insert(
@@ -1054,6 +1094,7 @@ mod tests {
                 ssh: None,
                 remote_cwd: None,
                 terminal_id: None,
+                recording: None,
             },
         );
 
@@ -1081,6 +1122,7 @@ mod tests {
                     root_pane: Some(0),
                 }],
                 active_tab: 0,
+                recording: None,
             }],
             active: Some(0),
             selected: 0,
@@ -1126,6 +1168,7 @@ mod tests {
             ssh: None,
             remote_cwd: None,
             terminal_id: None,
+            recording: None,
         }
     }
 
@@ -2252,6 +2295,7 @@ mod tests {
                 ssh: None,
                 remote_cwd: None,
                 terminal_id: None,
+                recording: None,
             },
         );
         panes.insert(
@@ -2270,6 +2314,7 @@ mod tests {
                 ssh: None,
                 remote_cwd: None,
                 terminal_id: None,
+                recording: None,
             },
         );
 
@@ -2298,6 +2343,7 @@ mod tests {
                     root_pane: Some(0),
                 }],
                 active_tab: 0,
+                recording: None,
             }],
             active: Some(0),
             selected: 0,

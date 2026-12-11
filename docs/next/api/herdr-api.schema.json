@@ -5354,6 +5354,85 @@
           ],
           "type": "string"
         },
+        "RecordingStartParams": {
+          "properties": {
+            "dir": {
+              "description": "Folder on the server's machine; recordings go into a folder named\nafter the session below it. A leading `~` is the server user's home.",
+              "type": "string"
+            },
+            "input": {
+              "default": false,
+              "description": "Also record what is typed or sent to the panes.",
+              "type": "boolean"
+            },
+            "target": {
+              "$ref": "#/schemas/request/$defs/RecordingTarget"
+            }
+          },
+          "required": [
+            "target",
+            "dir"
+          ],
+          "type": "object"
+        },
+        "RecordingStopParams": {
+          "properties": {
+            "target": {
+              "$ref": "#/schemas/request/$defs/RecordingTarget"
+            }
+          },
+          "required": [
+            "target"
+          ],
+          "type": "object"
+        },
+        "RecordingTarget": {
+          "description": "What `recording.start` and `recording.stop` act on.",
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "description": "The space and every pane in it, including panes opened in it later.",
+              "properties": {
+                "workspace": {
+                  "properties": {
+                    "workspace_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "workspace_id"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "workspace"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "One pane.",
+              "properties": {
+                "pane": {
+                  "properties": {
+                    "pane_id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "pane_id"
+                  ],
+                  "type": "object"
+                }
+              },
+              "required": [
+                "pane"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "ReleaseNotesDismissParams": {
           "properties": {
             "version": {
@@ -9010,6 +9089,38 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/AgentReportUsageParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "recording.start",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/RecordingStartParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "recording.stop",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/RecordingStopParams"
             }
           },
           "required": [

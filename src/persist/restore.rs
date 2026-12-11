@@ -430,6 +430,10 @@ fn restore_workspace(
     (
         Some(Workspace {
             id: workspace_id,
+            recording: snap
+                .recording
+                .as_ref()
+                .map(crate::recording::RecordingSettings::from),
             custom_name: snap.custom_name.clone(),
             identity_cwd: snap.identity_cwd.clone(),
             cached_identity_cwd: snap.identity_cwd.clone(),
@@ -512,6 +516,18 @@ fn restored_terminal_id(
         .unwrap_or_else(TerminalId::alloc);
     claimed.insert(id.clone());
     id
+}
+
+/// Carries the pane's live recording choice over a restart; the app attaches
+/// the recorder once the runtime runs.
+fn with_saved_recording(
+    mut terminal: TerminalState,
+    pane: Option<&super::snapshot::PaneSnapshot>,
+) -> TerminalState {
+    terminal.recording = pane
+        .and_then(|pane| pane.recording.as_ref())
+        .map(crate::recording::RecordingSettings::from);
+    terminal
 }
 
 fn unavailable_restored_terminal(
@@ -607,7 +623,7 @@ fn restore_tab(
                 runtime_context.claimed_terminal_ids,
             );
             panes.insert(*id, PaneState::new(terminal.id.clone()));
-            terminals.push(terminal);
+            terminals.push(with_saved_recording(terminal, saved_pane));
             continue;
         }
 
@@ -712,7 +728,7 @@ fn restore_tab(
                 terminal.restore_reported_resume(resume);
             }
             panes.insert(*id, PaneState::new(terminal.id.clone()));
-            terminals.push(terminal);
+            terminals.push(with_saved_recording(terminal, saved_pane));
             continue;
         }
 
@@ -760,7 +776,7 @@ fn restore_tab(
                 );
             }
             panes.insert(*id, PaneState::new(terminal_id));
-            terminals.push(terminal);
+            terminals.push(with_saved_recording(terminal, saved_pane));
             continue;
         }
 
@@ -880,7 +896,7 @@ fn restore_tab(
                 }
                 panes.insert(*id, PaneState::new(terminal_id.clone()));
                 terminal_runtimes.insert(terminal_id, runtime);
-                terminals.push(terminal);
+                terminals.push(with_saved_recording(terminal, saved_pane));
             }
             Err(e) => {
                 if let Some(key) = startup.reserved_agent_session.as_deref() {
@@ -908,7 +924,7 @@ fn restore_tab(
                         runtime_context.claimed_terminal_ids,
                     );
                     panes.insert(*id, PaneState::new(terminal.id.clone()));
-                    terminals.push(terminal);
+                    terminals.push(with_saved_recording(terminal, saved_pane));
                 }
             }
         }
@@ -1723,6 +1739,7 @@ mod tests {
                     root_pane: Some(0),
                 }],
                 active_tab: 0,
+                recording: None,
             }],
             active: Some(0),
             selected: 0,
@@ -2033,6 +2050,56 @@ mod tests {
 
     #[tokio::test]
     #[cfg(unix)]
+    async fn a_pane_and_space_recording_after_recording_start_come_back_after_a_restart() {
+        let recording = super::super::snapshot::RecordingSnapshot {
+            dir: PathBuf::from("/logs"),
+            input: true,
+        };
+        let mut snapshot = single_pane_session(super::super::snapshot::PaneSnapshot {
+            cwd: std::env::current_dir().unwrap(),
+            label: None,
+            agent_name: None,
+            managed_agent_kind: None,
+            agent_session: None,
+            agent_resume: None,
+            launch_argv: None,
+            container: None,
+            ssh: None,
+            remote_cwd: None,
+            terminal_id: None,
+            recording: Some(recording.clone()),
+        });
+        snapshot.workspaces[0].recording = Some(recording);
+        let (events, _event_rx) = mpsc::channel(8);
+
+        let (workspaces, terminals, runtimes) = restore(
+            &snapshot,
+            None,
+            24,
+            80,
+            0,
+            test_restore_shell(),
+            crate::config::ShellModeConfig::NonLogin,
+            false,
+            events,
+            Arc::new(Notify::new()),
+            Arc::new(RenderSignal::new()),
+        );
+
+        let expected = crate::recording::RecordingSettings {
+            dir: PathBuf::from("/logs"),
+            input: true,
+        };
+        let terminal = terminals.values().next().expect("terminal should restore");
+        assert_eq!(terminal.recording.as_ref(), Some(&expected));
+        assert_eq!(workspaces[0].recording.as_ref(), Some(&expected));
+        if let Some(runtime) = runtimes.get(&terminal.id) {
+            let _ = runtime.try_send_bytes(bytes::Bytes::from_static(b"exit\n"));
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(unix)]
     async fn cold_restore_drops_container_metadata_whose_ssh_host_is_invalid() {
         let snapshot = single_pane_session(super::super::snapshot::PaneSnapshot {
             cwd: std::env::current_dir().unwrap(),
@@ -2046,6 +2113,7 @@ mod tests {
             ssh: None,
             remote_cwd: None,
             terminal_id: None,
+            recording: None,
         });
         let (events, _event_rx) = mpsc::channel(8);
 
@@ -2094,6 +2162,7 @@ mod tests {
             ssh: None,
             remote_cwd: None,
             terminal_id: None,
+            recording: None,
         });
         let (events, _event_rx) = mpsc::channel(4);
 
@@ -2150,6 +2219,7 @@ mod tests {
             ssh,
             remote_cwd: None,
             terminal_id: None,
+            recording: None,
         }
     }
 
@@ -2433,6 +2503,7 @@ mod tests {
                             ssh: None,
                             remote_cwd: None,
                             terminal_id: None,
+                            recording: None,
                         },
                     )]),
                     zoomed: false,
@@ -2440,6 +2511,7 @@ mod tests {
                     root_pane: Some(0),
                 }],
                 active_tab: 0,
+                recording: None,
             }],
             active: Some(0),
             selected: 0,
@@ -2519,6 +2591,7 @@ mod tests {
                                 ssh: None,
                                 remote_cwd: None,
                                 terminal_id: None,
+                                recording: None,
                             },
                         ),
                         (
@@ -2535,6 +2608,7 @@ mod tests {
                                 ssh: None,
                                 remote_cwd: None,
                                 terminal_id: None,
+                                recording: None,
                             },
                         ),
                     ]),
@@ -2543,6 +2617,7 @@ mod tests {
                     root_pane: Some(10),
                 }],
                 active_tab: 0,
+                recording: None,
             }],
             active: Some(0),
             selected: 0,
@@ -2593,6 +2668,7 @@ mod tests {
                     ssh: None,
                     remote_cwd: None,
                     terminal_id: None,
+                    recording: None,
                 },
             )
         };
@@ -2613,6 +2689,7 @@ mod tests {
             ssh: None,
             remote_cwd: None,
             terminal_id: None,
+            recording: None,
         };
         let snapshot = SessionSnapshot {
             version: super::super::snapshot::SNAPSHOT_VERSION,
@@ -2660,6 +2737,7 @@ mod tests {
                     },
                 ],
                 active_tab: 3,
+                recording: None,
             }],
             active: Some(0),
             selected: 0,
@@ -2722,6 +2800,7 @@ mod tests {
                 root_pane: Some(10),
             }],
             active_tab: 0,
+            recording: None,
         };
         let mut next_public_pane_number = 1;
 
@@ -2769,6 +2848,7 @@ mod tests {
                             ssh: None,
                             remote_cwd: None,
                             terminal_id: None,
+                            recording: None,
                         },
                     )]),
                     zoomed: false,
@@ -2776,6 +2856,7 @@ mod tests {
                     root_pane: Some(0),
                 }],
                 active_tab: 0,
+                recording: None,
             }],
             active: Some(0),
             selected: 0,
@@ -3242,6 +3323,7 @@ mod tests {
                 ssh: None,
                 remote_cwd: None,
                 terminal_id: None,
+                recording: None,
             },
         );
         let mut history = SessionHistorySnapshot {
@@ -3283,6 +3365,7 @@ mod tests {
                     root_pane: Some(0),
                 }],
                 active_tab: 0,
+                recording: None,
             }],
             active: Some(0),
             selected: 0,

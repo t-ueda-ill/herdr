@@ -86,6 +86,7 @@ impl ClientShellState {
                 .then(|| self.open_picker_memory.clone()),
             files_placement: self.workbench.placement.save(),
             hide_files_details: self.workbench.hide_details.then_some(true),
+            recording: super::recording::saved_choices(&self.recording_choices),
         };
         if let Err(error) = preferences::store(path, preferences) {
             self.set_endpoint_error(error);

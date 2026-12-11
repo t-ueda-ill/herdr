@@ -763,19 +763,30 @@ fn render_pane_border_titles(
         if !info.borders.contains(Borders::TOP) || info.rect.width <= 4 {
             continue;
         }
-        let Some(title) = ws
+        let terminal = ws
             .pane_state(info.id)
-            .and_then(|pane| app.terminals.get(&pane.attached_terminal_id))
+            .and_then(|pane| app.terminals.get(&pane.attached_terminal_id));
+        // Only a recording started from the TUI or API sets this; under
+        // `--log` every pane records and the sidebar heading says so once.
+        let recording = terminal.is_some_and(|terminal| terminal.recording.is_some());
+        let title = terminal
             .and_then(|terminal| terminal.border_label(app.show_agent_labels_on_pane_borders))
-            .and_then(|label| pane_border_title(&label, info.rect.width, info.is_focused))
-        else {
+            .and_then(|label| {
+                let width = if recording {
+                    info.rect.width.saturating_sub(2)
+                } else {
+                    info.rect.width
+                };
+                pane_border_title(&label, width, info.is_focused)
+            });
+        if title.is_none() && !recording {
             continue;
-        };
+        }
         let y = info.rect.y;
         if y < area.y || y >= area.y.saturating_add(area.height) {
             continue;
         }
-        let start_x = info.rect.x.saturating_add(1);
+        let mut start_x = info.rect.x.saturating_add(1);
         let end_x = info
             .rect
             .x
@@ -785,6 +796,23 @@ fn render_pane_border_titles(
         if start_x >= end_x {
             continue;
         }
+        if recording {
+            let dot_style = Style::default().fg(app.palette.red);
+            let (x, _) = buf.set_stringn(
+                start_x,
+                y,
+                if title.is_some() { " ●" } else { " ● " },
+                end_x.saturating_sub(start_x) as usize,
+                dot_style,
+            );
+            start_x = x;
+            if start_x >= end_x {
+                continue;
+            }
+        }
+        let Some(title) = title else {
+            continue;
+        };
         let color = if info.is_focused {
             app.palette.accent
         } else {
@@ -1148,6 +1176,77 @@ mod tests {
         assert_eq!(buffer[(4, 0)].symbol(), "模");
         assert_eq!(buffer[(5, 0)].symbol(), " ");
         assert_eq!(buffer[(6, 0)].symbol(), "块");
+    }
+
+    fn render_border_title(recording: bool, label: Option<&str>) -> ratatui::buffer::Buffer {
+        let mut app = AppState::test_new();
+        app.view.terminal_area = Rect::new(0, 0, 16, 3);
+        let ws = Workspace::test_new("test");
+        let pane_id = ws.tabs[0].root_pane;
+        app.view.pane_infos = vec![PaneInfo {
+            id: pane_id,
+            rect: Rect::new(0, 0, 16, 3),
+            inner_rect: Rect::default(),
+            scrollbar_rect: None,
+            borders: Borders::ALL,
+            is_focused: false,
+        }];
+        let terminal_id = ws.tabs[0].panes[&pane_id].attached_terminal_id.clone();
+        let mut terminal_state = TerminalState::new(terminal_id.clone(), "/tmp".into());
+        if let Some(label) = label {
+            terminal_state.set_manual_label(label.into());
+        }
+        terminal_state.recording = recording.then(|| crate::recording::RecordingSettings {
+            dir: "/logs".into(),
+            input: false,
+        });
+        app.terminals.insert(terminal_id, terminal_state);
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(16, 3)).unwrap();
+        terminal
+            .draw(|frame| render_view_pane_borders(&app, &ws, &[], frame))
+            .unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    fn top_row(buffer: &ratatui::buffer::Buffer) -> String {
+        (0..buffer.area.width)
+            .map(|x| buffer[(x, 0)].symbol())
+            .collect()
+    }
+
+    #[test]
+    fn a_recording_pane_shows_a_red_dot_before_its_border_title() {
+        let buffer = render_border_title(true, Some("api"));
+
+        assert!(
+            top_row(&buffer).starts_with("┌ ● api "),
+            "{}",
+            top_row(&buffer)
+        );
+        assert_eq!(buffer[(2, 0)].fg, AppState::test_new().palette.red);
+    }
+
+    #[test]
+    fn a_recording_pane_without_a_title_still_shows_the_dot() {
+        let buffer = render_border_title(true, None);
+
+        assert!(
+            top_row(&buffer).starts_with("┌ ● ─"),
+            "{}",
+            top_row(&buffer)
+        );
+    }
+
+    #[test]
+    fn a_pane_that_does_not_record_has_no_dot() {
+        let buffer = render_border_title(false, Some("api"));
+
+        assert!(
+            top_row(&buffer).starts_with("┌ api "),
+            "{}",
+            top_row(&buffer)
+        );
     }
 
     #[test]
