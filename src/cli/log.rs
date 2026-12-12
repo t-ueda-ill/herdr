@@ -96,9 +96,15 @@ fn parse_log_args(args: &[String]) -> Result<LogArgs, String> {
         if files.is_empty() {
             return Err("missing recording file".to_owned());
         }
+        let format = format.unwrap_or(ReportFormat::Markdown);
+        // Why refused: JSON keeps RFC 3339 times for other tools, so the
+        // option would be dropped without a word.
+        if format == ReportFormat::Json && time_format.is_some() {
+            return Err("--time-format applies to markdown only; json uses RFC 3339".to_owned());
+        }
         return Ok(LogArgs::Report {
             files,
-            format: format.unwrap_or(ReportFormat::Markdown),
+            format,
             time_format,
         });
     }
@@ -160,13 +166,13 @@ mod tests {
                 "report",
                 "a.cast.gz",
                 "--format",
-                "json",
+                "markdown",
                 "b.cast.gz",
                 "--time-format=hh:mi",
             ])),
             Ok(LogArgs::Report {
                 files: vec!["a.cast.gz".into(), "b.cast.gz".into()],
-                format: ReportFormat::Json,
+                format: ReportFormat::Markdown,
                 time_format: Some("hh:mi".into()),
             })
         );
@@ -185,5 +191,14 @@ mod tests {
         assert!(parse_log_args(&args(&["report"])).is_err());
         assert!(parse_log_args(&args(&["report", "a", "--format", "html"])).is_err());
         assert!(parse_log_args(&args(&["report", "a", "--format"])).is_err());
+        assert!(parse_log_args(&args(&[
+            "report",
+            "a",
+            "--format",
+            "json",
+            "--time-format",
+            "hh:mi"
+        ]))
+        .is_err());
     }
 }

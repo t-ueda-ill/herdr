@@ -240,8 +240,9 @@ fn send_delivery(delivery: &Delivery) -> Result<(), String> {
     ) {
         Ok(output) if output.status == Some(0) => match response_code(&output.stdout) {
             Some(code) if (200..300).contains(&code) => Ok(()),
-            // Why a redirect fails: `--fail` passes it and curl follows none,
-            // since following would turn the POST into a GET.
+            // Why a redirect fails too: curl follows none, since following
+            // would turn the POST into a GET. Why no `--fail`: it hides the
+            // status behind exit code 22.
             Some(code) => Err(format!("webhook answered HTTP {code}")),
             None => Err("curl reported no HTTP status".to_owned()),
         },
@@ -389,7 +390,6 @@ fn curl_config(delivery: &Delivery) -> String {
         "proto-redir = \"=http,https\"".to_owned(),
         "silent".to_owned(),
         "show-error".to_owned(),
-        "fail".to_owned(),
         format!("max-time = {}", SEND_TIMEOUT.as_secs()),
         // Why discard the body: only the status matters, and an endpoint
         // could answer with any amount of data.
@@ -851,6 +851,23 @@ mod tests {
         );
         send_delivery(&delivery).expect("a 2xx response is a delivery");
         server.join().expect("server thread");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_error_status_is_logged_by_its_code() {
+        let (port, server) =
+            serve_once("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let delivery = delivery_for(
+            NotifyFormat::Json,
+            format!("http://127.0.0.1:{port}/secret-token"),
+            &event(NotifyStatus::Done, "p1"),
+            SystemTime::UNIX_EPOCH,
+        );
+        let err = send_delivery(&delivery).expect_err("a 404 posts nothing");
+        server.join().expect("server thread");
+        assert!(err.contains("404"), "{err}");
+        assert!(!err.contains("secret-token"), "{err}");
     }
 
     #[cfg(unix)]
