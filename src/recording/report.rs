@@ -424,6 +424,17 @@ fn command_text(rows: &str, prompt: Option<&str>, continuations: &[String]) -> S
         .join(" ")
 }
 
+/// The time format a report uses without `--time-format`: `[log] time_format`
+/// once the user changed it, else the report's own shorter default, since the
+/// recording default (brackets and milliseconds) is made for event lines.
+fn report_time_format(configured: &str) -> &str {
+    if configured == super::DEFAULT_TIME_FORMAT || TimeFormat::parse(configured).is_err() {
+        DEFAULT_REPORT_TIME_FORMAT
+    } else {
+        configured
+    }
+}
+
 /// Writes the report of `files` to stdout. Files that cannot be read are
 /// reported on stderr and left out; the result says whether any was.
 pub(crate) fn report_files(
@@ -431,8 +442,16 @@ pub(crate) fn report_files(
     format: ReportFormat,
     time_format: Option<&str>,
 ) -> io::Result<bool> {
-    let time_format = TimeFormat::parse(time_format.unwrap_or(DEFAULT_REPORT_TIME_FORMAT))
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+    let configured;
+    let spec = match time_format {
+        Some(spec) => spec,
+        None => {
+            configured = crate::config::Config::load().config.log.time_format;
+            report_time_format(&configured)
+        }
+    };
+    let time_format =
+        TimeFormat::parse(spec).map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
     let mut reports = Vec::new();
     let mut all_read = true;
     for path in files {
@@ -908,6 +927,15 @@ mod tests {
             event(21.00, "o", "\r\n\u{1b}]133;C\u{7}On branch main\r\n"),
         ]
         .concat()
+    }
+
+    #[test]
+    fn report_follows_a_changed_log_time_format_and_keeps_its_own_default() {
+        assert_eq!(
+            report_time_format(super::super::DEFAULT_TIME_FORMAT),
+            DEFAULT_REPORT_TIME_FORMAT
+        );
+        assert_eq!(report_time_format("hh:mi"), "hh:mi");
     }
 
     #[test]

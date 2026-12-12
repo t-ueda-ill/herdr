@@ -371,7 +371,7 @@ fn log_command() -> Command {
                     Arg::new("time-format")
                         .long("time-format")
                         .value_name("FORMAT")
-                        .help("Spell times with yyyy mm dd hh mi ss sss (default yyyy/mm/dd hh:mi:ss)"),
+                        .help("Spell Markdown times with yyyy mm dd hh mi ss sss instead of [log] time_format (default yyyy/mm/dd hh:mi:ss)"),
                 ),
         )
 }

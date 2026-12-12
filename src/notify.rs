@@ -19,6 +19,10 @@ use crate::config::{NotifyConfig, NotifyFormat, NotifyStatus, NotifyWhen};
 const SEND_TIMEOUT: Duration = Duration::from_secs(15);
 const QUEUE_CAPACITY: usize = 16;
 const NTFY_TITLE: &str = "herdr";
+#[cfg(windows)]
+const NULL_DEVICE: &str = "NUL";
+#[cfg(not(windows))]
+const NULL_DEVICE: &str = "/dev/null";
 
 /// What the server knows about the person at the moment of the event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,9 +180,14 @@ impl ExternalNotifier {
         }
         self.last_sent
             .retain(|_, sent_at| now.saturating_duration_since(*sent_at) < interval);
-        self.last_sent.insert(key, now);
         let delivery = delivery_for(config.format, url, event, wall_clock);
-        self.enqueue(delivery)
+        // Why only on success: a dropped message must not hold back the
+        // next one for the same pane and status.
+        let queued = self.enqueue(delivery);
+        if queued {
+            self.last_sent.insert(key, now);
+        }
+        queued
     }
 
     fn enqueue(&mut self, delivery: Delivery) -> bool {
@@ -236,11 +245,9 @@ fn send_delivery(delivery: &Delivery) -> Result<(), String> {
             Some(code) => Err(format!("webhook answered HTTP {code}")),
             None => Err("curl reported no HTTP status".to_owned()),
         },
-        Ok(output) => Err(format!(
-            "curl exited with {:?}: {}",
-            output.status,
-            first_line(&output.stderr).replace(&delivery.url, "<webhook>")
-        )),
+        // Why no stderr: curl's message can name the host, and a webhook
+        // host can itself be a secret.
+        Ok(output) => Err(format!("curl exited with {:?}", output.status)),
         Err(err) => Err(format!("could not run curl: {err:?}")),
     }
 }
@@ -248,10 +255,6 @@ fn send_delivery(delivery: &Delivery) -> Result<(), String> {
 /// The status `write-out` printed after the response body.
 fn response_code(stdout: &str) -> Option<u16> {
     stdout.trim_end().rsplit('\n').next()?.trim().parse().ok()
-}
-
-fn first_line(text: &str) -> &str {
-    text.lines().next().unwrap_or_default()
 }
 
 fn status_text(status: NotifyStatus) -> &'static str {
@@ -275,6 +278,30 @@ fn message_line(event: &NotifyEvent) -> String {
     } else {
         format!("{headline}: {}", event.workspace)
     }
+}
+
+/// The local date and time for a chat message, or UTC in RFC 3339 when the
+/// local time is unknown.
+fn local_time_text(time: SystemTime) -> String {
+    let seconds = time::OffsetDateTime::from(time).unix_timestamp();
+    crate::platform::local_datetime_at(seconds)
+        .map(|local| {
+            format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                local.year(),
+                u8::from(local.month()),
+                local.day(),
+                local.hour(),
+                local.minute(),
+                local.second()
+            )
+        })
+        .unwrap_or_else(|| rfc3339(time))
+}
+
+/// The message line with the time, for formats a person reads.
+fn timed_message_line(event: &NotifyEvent, time: SystemTime) -> String {
+    format!("{} ({})", message_line(event), local_time_text(time))
 }
 
 fn rfc3339(time: SystemTime) -> String {
@@ -310,7 +337,7 @@ fn delivery_for(
             url,
             content_type: "application/json",
             extra_headers: Vec::new(),
-            body: serde_json::json!({ "text": message_line(event) }).to_string(),
+            body: serde_json::json!({ "text": timed_message_line(event, wall_clock) }).to_string(),
         },
         NotifyFormat::Ntfy => Delivery {
             url,
@@ -326,7 +353,7 @@ fn delivery_for(
                     .to_owned(),
                 ),
             ],
-            body: message_line(event),
+            body: timed_message_line(event, wall_clock),
         },
     }
 }
@@ -364,6 +391,9 @@ fn curl_config(delivery: &Delivery) -> String {
         "show-error".to_owned(),
         "fail".to_owned(),
         format!("max-time = {}", SEND_TIMEOUT.as_secs()),
+        // Why discard the body: only the status matters, and an endpoint
+        // could answer with any amount of data.
+        format!("output = {}", quote_curl_value(NULL_DEVICE)),
         r#"write-out = "\n%{http_code}""#.to_owned(),
         "request = \"POST\"".to_owned(),
         format!(
@@ -574,6 +604,38 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_message_does_not_hold_back_the_next_one() {
+        let (mut notifier, queue) = ExternalNotifier::with_queue();
+        let config = config(NotifyFormat::Json, NotifyWhen::Always);
+        let now = Instant::now();
+        for pane in 0..QUEUE_CAPACITY {
+            assert!(send(
+                &mut notifier,
+                &config,
+                Presence::Present,
+                &event(NotifyStatus::Blocked, &format!("p{pane}")),
+                now
+            ));
+        }
+        let late = event(NotifyStatus::Blocked, "late");
+        assert!(!send(&mut notifier, &config, Presence::Present, &late, now));
+        assert_eq!(queue.try_iter().count(), QUEUE_CAPACITY);
+        assert!(send(&mut notifier, &config, Presence::Present, &late, now));
+    }
+
+    #[test]
+    fn local_time_is_in_the_message_or_utc_when_unknown() {
+        let text = local_time_text(SystemTime::UNIX_EPOCH);
+        let local = crate::platform::local_datetime_at(0);
+        if local.is_some() {
+            assert_eq!(text.len(), "1970-01-01 00:00:00".len(), "{text}");
+            assert!(text.starts_with("19"), "{text}");
+        } else {
+            assert_eq!(text, "1970-01-01T00:00:00Z");
+        }
+    }
+
+    #[test]
     fn disabled_without_an_address() {
         let (mut notifier, queue) = ExternalNotifier::with_queue();
         let config = NotifyConfig {
@@ -616,10 +678,11 @@ mod tests {
             SystemTime::UNIX_EPOCH,
         );
         let body: serde_json::Value = serde_json::from_str(&slack.body).unwrap();
-        assert_eq!(
-            body,
-            serde_json::json!({ "text": "claude finished: herdr" })
+        let expected = format!(
+            "claude finished: herdr ({})",
+            local_time_text(SystemTime::UNIX_EPOCH)
         );
+        assert_eq!(body, serde_json::json!({ "text": expected }));
 
         let ntfy = delivery_for(
             NotifyFormat::Ntfy,
@@ -627,7 +690,7 @@ mod tests {
             &done,
             SystemTime::UNIX_EPOCH,
         );
-        assert_eq!(ntfy.body, "claude finished: herdr");
+        assert_eq!(ntfy.body, expected);
         assert!(ntfy.content_type.starts_with("text/plain"));
         assert!(ntfy.extra_headers.contains(&("Title", "herdr".to_owned())));
     }
@@ -644,6 +707,7 @@ mod tests {
         assert!(config.contains(&format!("url = \"{URL}\"\n")));
         assert!(config.contains("proto = \"=http,https\"\n"));
         assert!(config.contains("header = \"Content-Type: application/json\"\n"));
+        assert!(config.contains(&format!("output = \"{NULL_DEVICE}\"\n")));
         assert!(!config.contains("Injected"), "{config}");
         assert!(
             config.contains(r#"data-binary = "{\"text\":\"a \\\"quoted\\\" \\\\ path\nnext\"}""#),
@@ -715,7 +779,13 @@ mod tests {
             "{request_line}"
         );
         assert_eq!(content_type, "application/json");
-        assert_eq!(body, r#"{"text":"claude needs attention: herdr"}"#);
+        let expected = serde_json::json!({
+            "text": format!(
+                "claude needs attention: herdr ({})",
+                local_time_text(SystemTime::UNIX_EPOCH)
+            )
+        });
+        assert_eq!(body, expected.to_string());
     }
 
     /// Answers one request with `response` after reading its headers and body.
@@ -798,5 +868,6 @@ mod tests {
         );
         let err = send_delivery(&delivery).expect_err("nothing listens");
         assert!(!err.contains("secret-token"), "{err}");
+        assert!(!err.contains("127.0.0.1"), "{err}");
     }
 }
