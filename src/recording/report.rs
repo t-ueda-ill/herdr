@@ -288,6 +288,9 @@ struct ReplayState {
     prompt_text: Option<String>,
     /// The prompt ended with an input mark, which beats the timing guess.
     input_marked: bool,
+    /// Continuation prompts (PS2) drawn after the first input mark, removed
+    /// from the front of the command's later lines.
+    continuation_prompts: Vec<String>,
     /// The command running now, as an index into the commands.
     running: Option<usize>,
 }
@@ -307,6 +310,15 @@ impl ReplayState {
                 self.prompt_started = Some(elapsed);
                 self.prompt_text = None;
                 self.input_marked = false;
+                self.continuation_prompts.clear();
+            }
+            Mark::InputStart if self.input_marked => {
+                // Why only the cursor's row: the text from the prompt's start
+                // also holds the command lines typed before this one.
+                if let Some(text) = screen.prompt_text() {
+                    let row = text.rsplit('\n').next().unwrap_or_default();
+                    self.continuation_prompts.push(row.to_owned());
+                }
             }
             Mark::InputStart => {
                 self.prompt_text = screen.prompt_text();
@@ -316,11 +328,18 @@ impl ReplayState {
                 self.end_running(time, None, commands);
                 let command = screen
                     .command_rows_text()
-                    .map(|text| command_text(&text, self.prompt_text.as_deref()))
+                    .map(|text| {
+                        command_text(
+                            &text,
+                            self.prompt_text.as_deref(),
+                            &self.continuation_prompts,
+                        )
+                    })
                     .unwrap_or_default();
                 self.prompt_started = None;
                 self.prompt_text = None;
                 self.input_marked = false;
+                self.continuation_prompts.clear();
                 if command.is_empty() {
                     return;
                 }
@@ -376,8 +395,9 @@ fn at(origin: i64, elapsed: f64) -> Option<OffsetDateTime> {
 
 /// The command typed at a prompt: the prompt rows' text without the prompt
 /// itself, on one line. When the prompt is not known, or the rows no longer
-/// start with it, the rows are kept whole, prompt included.
-fn command_text(rows: &str, prompt: Option<&str>) -> String {
+/// start with it, the rows are kept whole, prompt included. A later line that
+/// starts with one of `continuations` loses it.
+fn command_text(rows: &str, prompt: Option<&str>, continuations: &[String]) -> String {
     let rows = rows.trim_end();
     let typed = prompt
         .map(str::trim_end)
@@ -386,6 +406,18 @@ fn command_text(rows: &str, prompt: Option<&str>) -> String {
         .unwrap_or(rows);
     typed
         .lines()
+        .enumerate()
+        .map(|(index, line)| {
+            if index == 0 {
+                return line;
+            }
+            continuations
+                .iter()
+                .map(|prompt| prompt.trim_end())
+                .filter(|prompt| !prompt.is_empty())
+                .find_map(|prompt| line.strip_prefix(prompt))
+                .unwrap_or(line)
+        })
         .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
@@ -1108,13 +1140,30 @@ mod tests {
 
     #[test]
     fn command_text_drops_the_prompt_only_when_the_rows_start_with_it() {
-        assert_eq!(command_text("$ ls -la", Some("$ ")), "ls -la");
-        assert_eq!(command_text("info\n❯ make", Some("info\n❯")), "make");
-        assert_eq!(command_text("λ echo a > b", None), "λ echo a > b");
-        assert_eq!(command_text("% ls", Some("$")), "% ls");
+        assert_eq!(command_text("$ ls -la", Some("$ "), &[]), "ls -la");
+        assert_eq!(command_text("info\n❯ make", Some("info\n❯"), &[]), "make");
+        assert_eq!(command_text("λ echo a > b", None, &[]), "λ echo a > b");
+        assert_eq!(command_text("% ls", Some("$"), &[]), "% ls");
         assert_eq!(
-            command_text("$ for x in 1 2\n> do echo $x\n> done", Some("$")),
+            command_text("$ for x in 1 2\n> do echo $x\n> done", Some("$"), &[]),
             "for x in 1 2 > do echo $x > done"
+        );
+    }
+
+    #[test]
+    fn command_text_drops_continuation_prompts_from_later_lines_only() {
+        let continuations = ["> ".to_owned()];
+        assert_eq!(
+            command_text(
+                "$ for x in 1 2\n> do echo $x > y\n> done",
+                Some("$ "),
+                &continuations
+            ),
+            "for x in 1 2 do echo $x > y done"
+        );
+        assert_eq!(
+            command_text("$ > out\nnext", Some("$ "), &continuations),
+            "> out next"
         );
     }
 
@@ -1229,6 +1278,41 @@ mod terminal_tests {
             (12.0, "o", "\u{1b}]133;D;101\u{7}"),
         ]);
         assert_eq!(commands(&text), vec![("cargo build".to_owned(), Some(101))]);
+    }
+
+    #[test]
+    fn a_command_continued_on_a_second_line_keeps_both_lines() {
+        // The marks Ghostty's bash integration puts in PS1 and PS2.
+        let text = recording(&[
+            (
+                0.1,
+                "o",
+                "\u{1b}]133;A\u{7}\u{1b}]133;P;k=i\u{7}$ \u{1b}]133;B\u{7}",
+            ),
+            (2.0, "o", "echo one \\"),
+            (3.0, "o", "\r\n\u{1b}]133;P;k=s\u{7}> \u{1b}]133;B\u{7}"),
+            (4.0, "o", "two"),
+            (5.0, "o", "\r\n\u{1b}]133;C;\u{7}one two\r\n"),
+            (6.0, "o", "\u{1b}]133;D;0\u{7}"),
+        ]);
+        assert_eq!(
+            commands(&text),
+            vec![("echo one \\ two".to_owned(), Some(0))]
+        );
+    }
+
+    #[test]
+    fn a_two_line_prompt_marked_like_ghostty_leaves_only_the_command() {
+        let text = recording(&[
+            (
+                0.1,
+                "o",
+                "\u{1b}]133;A\u{7}\u{1b}]133;P;k=i\u{7}~/repo\r\n\u{1b}]133;P;k=s\u{7}$ \u{1b}]133;B\u{7}",
+            ),
+            (2.0, "o", "ls"),
+            (3.0, "o", "\r\n\u{1b}]133;C;\u{7}"),
+        ]);
+        assert_eq!(commands(&text), vec![("ls".to_owned(), None)]);
     }
 
     #[test]
