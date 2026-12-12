@@ -82,7 +82,7 @@ pub(super) fn render_recording_overlay(
         *primary,
         " ↵ record ",
         Style::default()
-            .fg(contrast(p))
+            .fg(p.accent_foreground())
             .bg(p.accent)
             .add_modifier(Modifier::BOLD),
     );

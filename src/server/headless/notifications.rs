@@ -93,6 +93,31 @@ impl HeadlessServer {
         let agent = known_agent
             .map(crate::detect::agent_label)
             .map(str::to_owned);
+        let notify_status = match kind {
+            crate::app::state::ToastKind::NeedsAttention => {
+                Some(crate::config::NotifyStatus::Blocked)
+            }
+            crate::app::state::ToastKind::Finished => Some(crate::config::NotifyStatus::Done),
+            crate::app::state::ToastKind::UpdateInstalled => None,
+        };
+        if let Some(status) = notify_status {
+            let presence = crate::notify::Presence::from_clients(
+                self.clients
+                    .values()
+                    .map(crate::server::clients::ClientConnection::notify_presence),
+            );
+            self.external_notifier.notify(
+                &self.app.state.notify_config,
+                presence,
+                &crate::notify::NotifyEvent {
+                    status,
+                    agent: agent_label.to_owned(),
+                    workspace: workspace_label.clone(),
+                    workspace_id: workspace_id.clone(),
+                    pane_id: public_pane_id.clone(),
+                },
+            );
+        }
         self.send_to_client_shells(ServerMessage::SemanticNotification(
             protocol::SemanticNotification {
                 kind: semantic_kind,
@@ -437,6 +462,15 @@ impl HeadlessServer {
                 }
 
                 true
+            }
+            AppEvent::ProgramStatusChanged { .. } => {
+                self.sync_foreground_client_state();
+                let pane_updates = self.app.handle_internal_event_with_pane_updates(ev);
+                for update in &pane_updates {
+                    self.forward_semantic_agent_notification(update);
+                    self.forward_pane_state_update_notifications_to_clients(update);
+                }
+                !pane_updates.is_empty()
             }
             AppEvent::HookStateReported {
                 pane_id,

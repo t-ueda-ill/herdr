@@ -73,9 +73,9 @@ impl ConfigEdit<'_> {
 pub(crate) fn update_file_at(
     path: &std::path::Path,
     description: &str,
-    update: impl FnOnce(&str) -> String,
+    update: impl FnOnce(&str) -> Result<String, String>,
 ) -> Result<(), String> {
-    try_update_file_at(path, description, |content| Ok(update(content)))
+    try_update_file_at(path, description, update)
 }
 
 /// Reads `path` once and writes what `update` makes of that same content,
@@ -237,7 +237,11 @@ mod tests {
         .unwrap();
 
         update_file_at(&path, "onboarding setting", |content| {
-            crate::config::upsert_top_level_bool(content, "onboarding", false)
+            Ok(crate::config::upsert_top_level_bool(
+                content,
+                "onboarding",
+                false,
+            ))
         })
         .unwrap();
 

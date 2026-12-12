@@ -4,8 +4,8 @@ use crossterm::event::KeyModifiers;
 use serde::{de, Deserialize, Deserializer, Serialize};
 
 use super::{
-    ActionKeybinds, BindingConfig, CommandKeybindConfig, IndexedKeybind, Keybinds, SidebarConfig,
-    SoundConfig, TabBarRightEntryConfig, ThemeConfig, UiFilesConfig,
+    ActionKeybinds, BindingConfig, CommandKeybindConfig, IndexedKeybind, Keybinds, NotifyConfig,
+    SidebarConfig, SoundConfig, TabBarRightEntryConfig, ThemeConfig, UiFilesConfig,
     DEFAULT_MOBILE_WIDTH_THRESHOLD, DEFAULT_MOUSE_SCROLL_LINES, DEFAULT_SCROLLBACK_LIMIT_BYTES,
 };
 
@@ -327,6 +327,7 @@ pub struct Config {
     pub log: LogConfig,
     pub preview: PreviewConfig,
     pub agent_usage: AgentUsageConfig,
+    pub notify: NotifyConfig,
 }
 
 #[derive(Debug)]

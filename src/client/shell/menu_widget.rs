@@ -209,7 +209,7 @@ fn draw_row(
     let fg = if !item.enabled {
         palette.overlay0
     } else if highlighted {
-        panel_contrast_fg(palette)
+        palette.accent_foreground()
     } else {
         palette.text
     };

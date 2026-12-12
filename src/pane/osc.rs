@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use tracing::info;
 
+use crate::detect::{parse_agent_label, AgentState, ProgramStatus};
 use crate::layout::PaneId;
 
 use super::terminal::GhosttyPaneCore;
@@ -370,7 +371,7 @@ enum OscStreamState {
 impl OscStreamCollector {
     const MAX_BODY_BYTES: usize = 4096;
 
-    fn observe(&mut self, bytes: &[u8], mut receive: impl FnMut(&[u8])) {
+    fn observe(&mut self, bytes: &[u8], mut receive: impl FnMut(&[u8], usize, bool)) {
         let mut cursor = 0;
         while cursor < bytes.len() {
             if matches!(
@@ -402,16 +403,16 @@ impl OscStreamCollector {
                     _ => self.state = OscStreamState::Ground,
                 },
                 OscStreamState::Body => match byte {
-                    0x07 => self.finish(&mut receive),
+                    0x07 => self.finish(cursor, true, &mut receive),
                     0x1b => self.state = OscStreamState::BodyEscape,
                     _ => self.push(byte),
                 },
                 OscStreamState::BodyEscape => match byte {
-                    b'\\' => self.finish(&mut receive),
+                    b'\\' => self.finish(cursor, false, &mut receive),
                     0x07 => {
                         self.push(0x1b);
                         if matches!(self.state, OscStreamState::Body) {
-                            self.finish(&mut receive);
+                            self.finish(cursor, true, &mut receive);
                         } else {
                             self.state = OscStreamState::Ground;
                         }
@@ -471,8 +472,13 @@ impl OscStreamCollector {
         }
     }
 
-    fn finish(&mut self, receive: &mut impl FnMut(&[u8])) {
-        receive(&self.body);
+    fn finish(
+        &mut self,
+        end_offset: usize,
+        bel: bool,
+        receive: &mut impl FnMut(&[u8], usize, bool),
+    ) {
+        receive(&self.body, end_offset, bel);
         self.body.clear();
         self.state = OscStreamState::Ground;
     }
@@ -500,6 +506,8 @@ pub(super) struct AgentOscStateTracker {
     /// Newest `herdr-git` report not taken yet; the inner `None` is a report
     /// that the shell is outside a branch.
     reported_branch: Option<Option<String>>,
+    status_queries: Vec<ProgramStatusQuery>,
+    status_reports: Vec<Option<ProgramStatus>>,
 }
 
 /// Private OSC number carrying `herdr-agent;v=1;...` claims from a remote
@@ -637,6 +645,12 @@ fn parse_offhost_claim(payload: &[u8]) -> Option<ParsedOffHostClaim> {
     fields.next().is_none().then_some(claim)
 }
 
+#[derive(Debug)]
+pub(super) struct ProgramStatusQuery {
+    pub(super) end_offset: usize,
+    pub(super) bel: bool,
+}
+
 impl AgentOscStateTracker {
     pub(super) fn observe(&mut self, bytes: &[u8]) -> bool {
         let (collector, latest_title, terminal_title, latest_progress, offhost_claim) = (
@@ -647,8 +661,9 @@ impl AgentOscStateTracker {
             &mut self.offhost_claim,
         );
         let reported_branch = &mut self.reported_branch;
+        let (status_queries, status_reports) = (&mut self.status_queries, &mut self.status_reports);
         let mut terminal_title_changed = false;
-        collector.observe(bytes, |body| {
+        collector.observe(bytes, |body, end_offset, bel| {
             let Some((command, payload)) = parse_agent_osc_body(body) else {
                 return;
             };
@@ -678,6 +693,10 @@ impl AgentOscStateTracker {
                         *latest_progress = None;
                     }
                 }
+                b"7501" if payload == b"?" => {
+                    status_queries.push(ProgramStatusQuery { end_offset, bel });
+                }
+                b"7501" => status_reports.extend(parse_program_status(payload)),
                 _ => {}
             }
         });
@@ -740,6 +759,14 @@ impl AgentOscStateTracker {
         }
     }
 
+    pub(super) fn take_status_queries(&mut self) -> Vec<ProgramStatusQuery> {
+        std::mem::take(&mut self.status_queries)
+    }
+
+    pub(super) fn take_status_reports(&mut self) -> Vec<Option<ProgramStatus>> {
+        std::mem::take(&mut self.status_reports)
+    }
+
     pub(super) fn terminal_title(&self) -> Option<&str> {
         self.terminal_title.as_deref()
     }
@@ -770,6 +797,40 @@ impl AgentOscStateTracker {
         self.latest_title = None;
         self.latest_progress = None;
     }
+}
+
+// `Some(None)` is an explicit root clear. Absent and empty ids both address the root.
+fn parse_program_status(payload: &[u8]) -> Option<Option<ProgramStatus>> {
+    const MAX_PAYLOAD_BYTES: usize = 4096 - b"\x1b]7501;".len() - b"\x1b\\".len();
+    if payload.len() > MAX_PAYLOAD_BYTES || payload.iter().any(|b| b.is_ascii_control()) {
+        return None;
+    }
+    let mut state = None;
+    let mut agent = None;
+    for pair in std::str::from_utf8(payload).ok()?.split(':') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        let (key, value) = (key.trim(), value.trim());
+        if key.len() > 16 {
+            return None;
+        }
+        match key {
+            "id" if !value.is_empty() => return None,
+            "state" => state = Some(value),
+            "app" if value.len() > 32 => return None,
+            "app" => agent = parse_agent_label(value),
+            _ => {}
+        }
+    }
+    let state = match state? {
+        "working" => AgentState::Working,
+        "blocked" => AgentState::Blocked,
+        "idle" | "done" | "error" => AgentState::Idle,
+        "clear" => return Some(None),
+        _ => return None,
+    };
+    Some(Some(ProgramStatus { state, agent }))
 }
 
 /// Splits an OSC body at the first `;`, returning `(command, payload)`.
@@ -818,7 +879,7 @@ impl OscDebugTracker {
             return;
         }
         let (collector, pending) = (&mut self.collector, &mut self.pending);
-        collector.observe(bytes, |body| {
+        collector.observe(bytes, |body, _, _| {
             if let Some(event) = parse_osc_debug_event(body) {
                 pending.push(event);
             }
@@ -1087,11 +1148,11 @@ mod tests {
                             event
                         },
                     ));
-                    scalar_stream.observe(byte, |body| expected_bodies.push(body.to_vec()));
+                    scalar_stream.observe(byte, |body, _, _| expected_bodies.push(body.to_vec()));
                 }
                 bulk_events.observe(chunk);
                 let mut bodies = Vec::new();
-                bulk_stream.observe(chunk, |body| bodies.push(body.to_vec()));
+                bulk_stream.observe(chunk, |body, _, _| bodies.push(body.to_vec()));
                 assert_eq!(changed, scalar_changed);
                 assert_eq!((bulk.state, &bulk.body), (scalar.state, &scalar.body));
                 assert_eq!(bulk_events.drain_pending(), expected_events);
@@ -1173,9 +1234,11 @@ mod tests {
 
         collector.observe(
             b"\x1bPignored\x1b]0;not-osc\x07\x1b\\\x1b]9;a\x1b",
-            |body| bodies.push(body.to_vec()),
+            |body, _, _| bodies.push(body.to_vec()),
         );
-        collector.observe(b"\x1b\\\x1b]2;b\x1b\x07", |body| bodies.push(body.to_vec()));
+        collector.observe(b"\x1b\\\x1b]2;b\x1b\x07", |body, _, _| {
+            bodies.push(body.to_vec())
+        });
 
         assert_eq!(bodies, vec![b"9;a\x1b".to_vec(), b"2;b\x1b".to_vec()]);
     }

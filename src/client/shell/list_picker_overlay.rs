@@ -169,7 +169,7 @@ pub(super) fn render_list_picker_overlay<'a>(
         }
         let selected = entry_index == picker.selected;
         let style = if selected {
-            Style::default().fg(contrast(p)).bg(p.accent)
+            Style::default().fg(p.accent_foreground()).bg(p.accent)
         } else {
             Style::default().fg(p.text).bg(p.panel_bg)
         };
@@ -252,7 +252,7 @@ pub(super) fn render_list_picker_overlay<'a>(
         primary,
         " ↵ open ",
         Style::default()
-            .fg(contrast(p))
+            .fg(p.accent_foreground())
             .bg(p.accent)
             .add_modifier(Modifier::BOLD),
     );
