@@ -595,6 +595,7 @@ impl App {
             agent_usage: Default::default(),
             agent_usage_labels: config.agent_usage.account_labels.clone(),
             agent_usage_read_codex_email: config.agent_usage.read_codex_email,
+            notify_config: config.notify.clone(),
             reveal_hidden_cursor_for_cjk_ime: config.experimental.reveal_hidden_cursor_for_cjk_ime,
             cjk_ime_agent_filter_configured: !config.experimental.cjk_ime_agents.is_empty(),
             cjk_ime_agents: parse_cjk_ime_agents(&config.experimental.cjk_ime_agents),
@@ -1005,6 +1006,10 @@ impl App {
                 self.state.sound = config.ui.sound.clone();
                 self.state.toast_config = config.ui.toast.clone();
             }
+        }
+
+        if !invalid_section("notify") {
+            self.state.notify_config = config.notify.clone();
         }
 
         if !invalid_section("agent_usage") {

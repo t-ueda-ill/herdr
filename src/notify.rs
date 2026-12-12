@@ -1,0 +1,661 @@
+//! Sends agent attention events to the `[notify]` webhook.
+//!
+//! The server calls [`ExternalNotifier::notify`] on every agent transition
+//! that would raise a "needs attention" or "finished" notification. Whether
+//! anything is sent depends on the config, on whether the user is away, and
+//! on a per-pane rate limit. Sending runs `curl` on a worker thread so a slow
+//! or unreachable endpoint never holds the server's event loop.
+//!
+//! The address can carry a secret token, so it never reaches a process
+//! argument or a log line: curl reads it from its config on stdin.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::time::{Duration, Instant, SystemTime};
+
+use crate::config::{NotifyConfig, NotifyFormat, NotifyStatus, NotifyWhen};
+
+const SEND_TIMEOUT: Duration = Duration::from_secs(15);
+const QUEUE_CAPACITY: usize = 16;
+const NTFY_TITLE: &str = "herdr";
+
+/// What the server knows about the person at the moment of the event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Presence {
+    /// No client is attached.
+    Detached,
+    /// A client is attached but its terminal reported that it lost focus.
+    Unfocused,
+    /// A client is attached and focused, or did not report focus.
+    Present,
+}
+
+impl Presence {
+    pub(crate) fn from_client_state(client_attached: bool, outer_focus: Option<bool>) -> Self {
+        match (client_attached, outer_focus) {
+            (false, _) => Self::Detached,
+            (true, Some(false)) => Self::Unfocused,
+            (true, _) => Self::Present,
+        }
+    }
+
+    fn allows(self, when: NotifyWhen) -> bool {
+        match when {
+            NotifyWhen::Always => true,
+            NotifyWhen::Detached => self == Self::Detached,
+            NotifyWhen::Away => matches!(self, Self::Detached | Self::Unfocused),
+        }
+    }
+}
+
+/// One transition worth telling. Holds no pane output or title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NotifyEvent {
+    pub(crate) status: NotifyStatus,
+    pub(crate) agent: String,
+    pub(crate) workspace: String,
+    pub(crate) workspace_id: String,
+    pub(crate) pane_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Delivery {
+    url: String,
+    content_type: &'static str,
+    extra_headers: Vec<(&'static str, String)>,
+    body: String,
+}
+
+pub(crate) struct ExternalNotifier {
+    last_sent: HashMap<(String, NotifyStatus), Instant>,
+    sender: Option<SyncSender<Delivery>>,
+}
+
+impl Default for ExternalNotifier {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ExternalNotifier {
+    pub(crate) fn new() -> Self {
+        Self {
+            last_sent: HashMap::new(),
+            sender: None,
+        }
+    }
+
+    /// A notifier whose messages land in the returned queue instead of a
+    /// sender thread.
+    #[cfg(test)]
+    fn with_queue() -> (Self, Receiver<Delivery>) {
+        let (tx, rx) = mpsc::sync_channel(QUEUE_CAPACITY);
+        let notifier = Self {
+            last_sent: HashMap::new(),
+            sender: Some(tx),
+        };
+        (notifier, rx)
+    }
+
+    /// Queues a message when the config, presence and rate limit allow it.
+    /// Returns whether a message was queued.
+    pub(crate) fn notify(
+        &mut self,
+        config: &NotifyConfig,
+        presence: Presence,
+        event: &NotifyEvent,
+    ) -> bool {
+        let Some(url) = config.resolved_url() else {
+            return false;
+        };
+        self.notify_to(
+            config,
+            url,
+            presence,
+            event,
+            Instant::now(),
+            SystemTime::now(),
+        )
+    }
+
+    fn notify_to(
+        &mut self,
+        config: &NotifyConfig,
+        url: String,
+        presence: Presence,
+        event: &NotifyEvent,
+        now: Instant,
+        wall_clock: SystemTime,
+    ) -> bool {
+        if !config.on.contains(&event.status) || !presence.allows(config.when) {
+            return false;
+        }
+        let key = (event.pane_id.clone(), event.status);
+        let interval = Duration::from_secs(config.min_interval_seconds);
+        if self
+            .last_sent
+            .get(&key)
+            .is_some_and(|sent_at| now.saturating_duration_since(*sent_at) < interval)
+        {
+            return false;
+        }
+        self.last_sent
+            .retain(|_, sent_at| now.saturating_duration_since(*sent_at) < interval);
+        self.last_sent.insert(key, now);
+        let delivery = delivery_for(config.format, url, event, wall_clock);
+        self.enqueue(delivery)
+    }
+
+    fn enqueue(&mut self, delivery: Delivery) -> bool {
+        if self.sender.is_none() {
+            let (tx, rx) = mpsc::sync_channel(QUEUE_CAPACITY);
+            match crate::thread_spawn::spawn_named("herdr-notify", move || run_worker(rx)) {
+                Ok(_) => self.sender = Some(tx),
+                Err(err) => {
+                    tracing::warn!(%err, "notify: could not start the sender thread");
+                    return false;
+                }
+            }
+        }
+        let Some(sender) = &self.sender else {
+            return false;
+        };
+        match sender.try_send(delivery) {
+            Ok(()) => true,
+            Err(TrySendError::Full(_)) => {
+                tracing::warn!("notify: too many messages waiting; dropped one");
+                false
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                self.sender = None;
+                false
+            }
+        }
+    }
+}
+
+fn run_worker(rx: Receiver<Delivery>) {
+    while let Ok(delivery) = rx.recv() {
+        match send_delivery(&delivery) {
+            Ok(()) => tracing::debug!("notify: webhook accepted the message"),
+            Err(err) => tracing::warn!(%err, "notify: webhook request failed"),
+        }
+    }
+}
+
+/// Runs one POST. The error never holds the address.
+fn send_delivery(delivery: &Delivery) -> Result<(), String> {
+    let config = curl_config(delivery);
+    let deadline = Instant::now() + SEND_TIMEOUT + Duration::from_secs(2);
+    let args = ["--disable", "--config", "-"];
+    match crate::noninteractive_process::run_with_deadline(
+        Path::new("curl"),
+        &args,
+        Some(config.into_bytes()),
+        deadline,
+    ) {
+        Ok(output) if output.status == Some(0) => Ok(()),
+        Ok(output) => Err(format!(
+            "curl exited with {:?}: {}",
+            output.status,
+            first_line(&output.stderr).replace(&delivery.url, "<webhook>")
+        )),
+        Err(err) => Err(format!("could not run curl: {err:?}")),
+    }
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or_default()
+}
+
+fn status_text(status: NotifyStatus) -> &'static str {
+    match status {
+        NotifyStatus::Blocked => "needs attention",
+        NotifyStatus::Done => "finished",
+    }
+}
+
+fn status_name(status: NotifyStatus) -> &'static str {
+    match status {
+        NotifyStatus::Blocked => "blocked",
+        NotifyStatus::Done => "done",
+    }
+}
+
+fn message_line(event: &NotifyEvent) -> String {
+    let headline = format!("{} {}", event.agent, status_text(event.status));
+    if event.workspace.is_empty() {
+        headline
+    } else {
+        format!("{headline}: {}", event.workspace)
+    }
+}
+
+fn rfc3339(time: SystemTime) -> String {
+    time::OffsetDateTime::from(time)
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default()
+}
+
+fn delivery_for(
+    format: NotifyFormat,
+    url: String,
+    event: &NotifyEvent,
+    wall_clock: SystemTime,
+) -> Delivery {
+    match format {
+        NotifyFormat::Json => Delivery {
+            url,
+            content_type: "application/json",
+            extra_headers: Vec::new(),
+            body: serde_json::json!({
+                "event": "agent_status",
+                "status": status_name(event.status),
+                "agent": event.agent,
+                "workspace": event.workspace,
+                "workspace_id": event.workspace_id,
+                "pane_id": event.pane_id,
+                "message": message_line(event),
+                "time": rfc3339(wall_clock),
+            })
+            .to_string(),
+        },
+        NotifyFormat::Slack => Delivery {
+            url,
+            content_type: "application/json",
+            extra_headers: Vec::new(),
+            body: serde_json::json!({ "text": message_line(event) }).to_string(),
+        },
+        NotifyFormat::Ntfy => Delivery {
+            url,
+            content_type: "text/plain; charset=utf-8",
+            extra_headers: vec![
+                ("Title", NTFY_TITLE.to_owned()),
+                (
+                    "Tags",
+                    match event.status {
+                        NotifyStatus::Blocked => "bell",
+                        NotifyStatus::Done => "white_check_mark",
+                    }
+                    .to_owned(),
+                ),
+            ],
+            body: message_line(event),
+        },
+    }
+}
+
+/// curl's config syntax: a double-quoted value takes `\\`, `\"`, `\n`, `\r`
+/// and `\t` escapes.
+fn quote_curl_value(value: &str) -> String {
+    let mut quoted = String::with_capacity(value.len() + 2);
+    quoted.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => quoted.push_str("\\\\"),
+            '"' => quoted.push_str("\\\""),
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            '\t' => quoted.push_str("\\t"),
+            ch if ch.is_control() => {}
+            ch => quoted.push(ch),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+fn header_value_is_safe(value: &str) -> bool {
+    !value.chars().any(|ch| ch.is_control())
+}
+
+fn curl_config(delivery: &Delivery) -> String {
+    let mut lines = vec![
+        format!("url = {}", quote_curl_value(&delivery.url)),
+        "proto = \"=http,https\"".to_owned(),
+        "proto-redir = \"=http,https\"".to_owned(),
+        "silent".to_owned(),
+        "show-error".to_owned(),
+        "fail".to_owned(),
+        format!("max-time = {}", SEND_TIMEOUT.as_secs()),
+        "request = \"POST\"".to_owned(),
+        format!(
+            "header = {}",
+            quote_curl_value(&format!("Content-Type: {}", delivery.content_type))
+        ),
+    ];
+    for (name, value) in &delivery.extra_headers {
+        if header_value_is_safe(value) {
+            lines.push(format!(
+                "header = {}",
+                quote_curl_value(&format!("{name}: {value}"))
+            ));
+        }
+    }
+    lines.push(format!(
+        "data-binary = {}",
+        quote_curl_value(&delivery.body)
+    ));
+    let mut config = lines.join("\n");
+    config.push('\n');
+    config
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const URL: &str = "https://hooks.example.invalid/services/T000/B000/secret";
+
+    fn event(status: NotifyStatus, pane: &str) -> NotifyEvent {
+        NotifyEvent {
+            status,
+            agent: "claude".into(),
+            workspace: "herdr".into(),
+            workspace_id: "w1".into(),
+            pane_id: pane.into(),
+        }
+    }
+
+    fn config(format: NotifyFormat, when: NotifyWhen) -> NotifyConfig {
+        NotifyConfig {
+            webhook_url: URL.into(),
+            format,
+            when,
+            ..NotifyConfig::default()
+        }
+    }
+
+    fn send(
+        notifier: &mut ExternalNotifier,
+        config: &NotifyConfig,
+        presence: Presence,
+        event: &NotifyEvent,
+        now: Instant,
+    ) -> bool {
+        notifier.notify_to(
+            config,
+            URL.to_owned(),
+            presence,
+            event,
+            now,
+            SystemTime::UNIX_EPOCH,
+        )
+    }
+
+    #[test]
+    fn presence_follows_attached_client_and_focus() {
+        assert_eq!(
+            Presence::from_client_state(false, Some(true)),
+            Presence::Detached
+        );
+        assert_eq!(
+            Presence::from_client_state(true, Some(false)),
+            Presence::Unfocused
+        );
+        assert_eq!(
+            Presence::from_client_state(true, Some(true)),
+            Presence::Present
+        );
+        assert_eq!(Presence::from_client_state(true, None), Presence::Present);
+    }
+
+    #[test]
+    fn when_setting_decides_which_presence_sends() {
+        let now = Instant::now();
+        let cases = [
+            (NotifyWhen::Away, Presence::Detached, true),
+            (NotifyWhen::Away, Presence::Unfocused, true),
+            (NotifyWhen::Away, Presence::Present, false),
+            (NotifyWhen::Detached, Presence::Detached, true),
+            (NotifyWhen::Detached, Presence::Unfocused, false),
+            (NotifyWhen::Always, Presence::Present, true),
+        ];
+        for (when, presence, expected) in cases {
+            let (mut notifier, _queue) = ExternalNotifier::with_queue();
+            let config = config(NotifyFormat::Json, when);
+            assert_eq!(
+                send(
+                    &mut notifier,
+                    &config,
+                    presence,
+                    &event(NotifyStatus::Blocked, "p1"),
+                    now
+                ),
+                expected,
+                "{when:?} {presence:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn on_filters_statuses() {
+        let (mut notifier, _queue) = ExternalNotifier::with_queue();
+        let config = NotifyConfig {
+            on: vec![NotifyStatus::Blocked],
+            ..config(NotifyFormat::Json, NotifyWhen::Always)
+        };
+        let now = Instant::now();
+        assert!(!send(
+            &mut notifier,
+            &config,
+            Presence::Present,
+            &event(NotifyStatus::Done, "p1"),
+            now
+        ));
+        assert!(send(
+            &mut notifier,
+            &config,
+            Presence::Present,
+            &event(NotifyStatus::Blocked, "p1"),
+            now
+        ));
+    }
+
+    #[test]
+    fn same_pane_and_status_is_rate_limited_but_others_are_not() {
+        let (mut notifier, queue) = ExternalNotifier::with_queue();
+        let config = config(NotifyFormat::Json, NotifyWhen::Always);
+        let now = Instant::now();
+        let blocked = event(NotifyStatus::Blocked, "p1");
+        assert!(send(
+            &mut notifier,
+            &config,
+            Presence::Present,
+            &blocked,
+            now
+        ));
+        assert!(!send(
+            &mut notifier,
+            &config,
+            Presence::Present,
+            &blocked,
+            now + Duration::from_secs(59)
+        ));
+        assert!(send(
+            &mut notifier,
+            &config,
+            Presence::Present,
+            &event(NotifyStatus::Done, "p1"),
+            now
+        ));
+        assert!(send(
+            &mut notifier,
+            &config,
+            Presence::Present,
+            &event(NotifyStatus::Blocked, "p2"),
+            now
+        ));
+        assert!(send(
+            &mut notifier,
+            &config,
+            Presence::Present,
+            &blocked,
+            now + Duration::from_secs(60)
+        ));
+        assert_eq!(queue.try_iter().count(), 4);
+    }
+
+    #[test]
+    fn disabled_without_an_address() {
+        let (mut notifier, queue) = ExternalNotifier::with_queue();
+        let config = NotifyConfig {
+            when: NotifyWhen::Always,
+            ..NotifyConfig::default()
+        };
+        assert!(!notifier.notify(
+            &config,
+            Presence::Detached,
+            &event(NotifyStatus::Blocked, "p1")
+        ));
+        assert_eq!(queue.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn json_body_names_the_event_without_pane_output() {
+        let delivery = delivery_for(
+            NotifyFormat::Json,
+            URL.into(),
+            &event(NotifyStatus::Blocked, "w1-1"),
+            SystemTime::UNIX_EPOCH,
+        );
+        assert_eq!(delivery.content_type, "application/json");
+        let body: serde_json::Value = serde_json::from_str(&delivery.body).unwrap();
+        assert_eq!(body["status"], "blocked");
+        assert_eq!(body["agent"], "claude");
+        assert_eq!(body["workspace"], "herdr");
+        assert_eq!(body["pane_id"], "w1-1");
+        assert_eq!(body["message"], "claude needs attention: herdr");
+        assert_eq!(body["time"], "1970-01-01T00:00:00Z");
+    }
+
+    #[test]
+    fn slack_and_ntfy_bodies() {
+        let done = event(NotifyStatus::Done, "p1");
+        let slack = delivery_for(
+            NotifyFormat::Slack,
+            URL.into(),
+            &done,
+            SystemTime::UNIX_EPOCH,
+        );
+        let body: serde_json::Value = serde_json::from_str(&slack.body).unwrap();
+        assert_eq!(
+            body,
+            serde_json::json!({ "text": "claude finished: herdr" })
+        );
+
+        let ntfy = delivery_for(
+            NotifyFormat::Ntfy,
+            URL.into(),
+            &done,
+            SystemTime::UNIX_EPOCH,
+        );
+        assert_eq!(ntfy.body, "claude finished: herdr");
+        assert!(ntfy.content_type.starts_with("text/plain"));
+        assert!(ntfy.extra_headers.contains(&("Title", "herdr".to_owned())));
+    }
+
+    #[test]
+    fn curl_config_quotes_values_and_keeps_the_address_off_the_command_line() {
+        let delivery = Delivery {
+            url: URL.into(),
+            content_type: "application/json",
+            extra_headers: vec![("Title", "bad\nInjected: yes".into())],
+            body: "{\"text\":\"a \\\"quoted\\\" \\\\ path\nnext\"}".into(),
+        };
+        let config = curl_config(&delivery);
+        assert!(config.contains(&format!("url = \"{URL}\"\n")));
+        assert!(config.contains("proto = \"=http,https\"\n"));
+        assert!(config.contains("header = \"Content-Type: application/json\"\n"));
+        assert!(!config.contains("Injected"), "{config}");
+        assert!(
+            config.contains(r#"data-binary = "{\"text\":\"a \\\"quoted\\\" \\\\ path\nnext\"}""#),
+            "{config}"
+        );
+        assert_eq!(
+            config
+                .lines()
+                .filter(|line| line.starts_with("url"))
+                .count(),
+            1
+        );
+        assert_eq!(quote_curl_value("a\u{7}b\tc"), "\"ab\\tc\"");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn sends_the_body_to_a_local_endpoint_through_curl() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut request_line = String::new();
+            reader.read_line(&mut request_line).expect("request line");
+            let mut content_length = 0usize;
+            let mut content_type = String::new();
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("header");
+                let line = line.trim_end();
+                if line.is_empty() {
+                    break;
+                }
+                let lower = line.to_ascii_lowercase();
+                if let Some(value) = lower.strip_prefix("content-length:") {
+                    content_length = value.trim().parse().expect("length");
+                }
+                if let Some(value) = lower.strip_prefix("content-type:") {
+                    content_type = value.trim().to_owned();
+                }
+            }
+            let mut body = vec![0; content_length];
+            reader.read_exact(&mut body).expect("body");
+            let mut stream = stream;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .expect("respond");
+            (
+                request_line,
+                content_type,
+                String::from_utf8(body).expect("utf8"),
+            )
+        });
+
+        let delivery = delivery_for(
+            NotifyFormat::Slack,
+            format!("http://127.0.0.1:{port}/hook?token=abc"),
+            &event(NotifyStatus::Blocked, "p1"),
+            SystemTime::UNIX_EPOCH,
+        );
+        send_delivery(&delivery).expect("delivery succeeds");
+        let (request_line, content_type, body) = server.join().expect("server thread");
+        assert!(
+            request_line.starts_with("POST /hook?token=abc "),
+            "{request_line}"
+        );
+        assert_eq!(content_type, "application/json");
+        assert_eq!(body, r#"{"text":"claude needs attention: herdr"}"#);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_delivery_error_hides_the_address() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        let url = format!("http://127.0.0.1:{port}/secret-token");
+        let delivery = delivery_for(
+            NotifyFormat::Json,
+            url.clone(),
+            &event(NotifyStatus::Done, "p1"),
+            SystemTime::UNIX_EPOCH,
+        );
+        let err = send_delivery(&delivery).expect_err("nothing listens");
+        assert!(!err.contains("secret-token"), "{err}");
+    }
+}

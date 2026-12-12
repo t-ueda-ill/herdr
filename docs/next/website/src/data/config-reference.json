@@ -1689,6 +1689,62 @@
       ]
     },
     {
+      "id": "notify",
+      "title": "Away notifications",
+      "keys": [
+        {
+          "key": "notify.webhook_url",
+          "type": "string",
+          "default": "\"\"",
+          "description": "Webhook address that receives a POST when an agent waits for input or finishes. Must start with `https://` or `http://`. Passed to `curl` on standard input, never in its arguments or in diagnostics. Empty sends nothing. A config reload applies it."
+        },
+        {
+          "key": "notify.webhook_url_env",
+          "type": "string",
+          "default": "\"\"",
+          "description": "Name of an environment variable of the Herdr server that holds the webhook address, so the address stays out of the config file. A non-empty value in that variable wins over `notify.webhook_url`."
+        },
+        {
+          "key": "notify.format",
+          "type": "enum",
+          "default": "\"json\"",
+          "description": "Request body. `json` sends `status`, `agent`, `workspace`, `workspace_id`, `pane_id`, `message`, and `time`; `slack` sends `{\"text\": ...}` for Slack incoming webhooks; `ntfy` sends plain text with a title for an ntfy topic. Pane output is never sent.",
+          "values": [
+            "json",
+            "slack",
+            "ntfy"
+          ]
+        },
+        {
+          "key": "notify.on",
+          "type": "array",
+          "default": "[\"blocked\", \"done\"]",
+          "description": "Agent states that send a notification: `blocked` when an agent waits for input, `done` when it finishes.",
+          "values": [
+            "blocked",
+            "done"
+          ]
+        },
+        {
+          "key": "notify.when",
+          "type": "enum",
+          "default": "\"away\"",
+          "description": "When to send. `away` sends while no client is attached or the attached terminal reports lost focus; `detached` only while no client is attached; `always` every time.",
+          "values": [
+            "away",
+            "detached",
+            "always"
+          ]
+        },
+        {
+          "key": "notify.min_interval_seconds",
+          "type": "integer",
+          "default": "60",
+          "description": "Shortest time between two notifications for the same pane and state. `0` sends every one."
+        }
+      ]
+    },
+    {
       "id": "advanced",
       "title": "Advanced",
       "keys": [

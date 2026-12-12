@@ -10,6 +10,7 @@ const KNOWN_TOP_LEVEL_CONFIG_KEYS: &[&str] = &[
     "experimental",
     "keys",
     "log",
+    "notify",
     "offhost",
     "onboarding",
     "preview",
@@ -415,8 +416,18 @@ fn load_live_config_from_str(content: &str) -> Result<LoadedConfig, Vec<String>>
         |section| config.agent_usage = section,
     );
 
+    load_live_section(
+        table,
+        "notify",
+        "notify config",
+        &mut diagnostics,
+        &mut invalid_sections,
+        |section| config.notify = section,
+    );
+
     diagnostics.extend(config.theme.diagnostics());
     diagnostics.extend(config.log.diagnostics());
+    diagnostics.extend(config.notify.diagnostics());
 
     Ok(LoadedConfig {
         config,
@@ -1028,6 +1039,50 @@ time_format = "hh:mi:ss"
         assert_eq!(loaded.config.log.file_name, "{session}-{space}-{pane}");
         assert_eq!(loaded.config.log.time_format, "hh:mi:ss");
         assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    }
+
+    #[test]
+    fn load_live_config_reads_the_notify_section() {
+        let loaded = load_live_config_from_str(
+            r#"
+[notify]
+webhook_url = "https://hooks.example.invalid/x"
+format = "slack"
+on = ["blocked"]
+when = "detached"
+min_interval_seconds = 5
+"#,
+        )
+        .unwrap();
+
+        let notify = &loaded.config.notify;
+        assert_eq!(notify.webhook_url, "https://hooks.example.invalid/x");
+        assert_eq!(notify.format, crate::config::NotifyFormat::Slack);
+        assert_eq!(notify.on, vec![crate::config::NotifyStatus::Blocked]);
+        assert_eq!(notify.when, crate::config::NotifyWhen::Detached);
+        assert_eq!(notify.min_interval_seconds, 5);
+        assert!(loaded.diagnostics.is_empty(), "{:?}", loaded.diagnostics);
+    }
+
+    #[test]
+    fn invalid_notify_address_is_reported_without_echoing_it() {
+        let loaded = load_live_config_from_str(
+            r#"
+[notify]
+webhook_url = "file:///secret-path"
+"#,
+        )
+        .unwrap();
+
+        assert_eq!(loaded.config.notify.resolved_url(), None);
+        assert!(loaded
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.starts_with("notify.webhook_url")));
+        assert!(loaded
+            .diagnostics
+            .iter()
+            .all(|diagnostic| !diagnostic.contains("secret-path")));
     }
 
     #[test]

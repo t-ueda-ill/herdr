@@ -93,6 +93,30 @@ impl HeadlessServer {
         let agent = known_agent
             .map(crate::detect::agent_label)
             .map(str::to_owned);
+        let notify_status = match kind {
+            crate::app::state::ToastKind::NeedsAttention => {
+                Some(crate::config::NotifyStatus::Blocked)
+            }
+            crate::app::state::ToastKind::Finished => Some(crate::config::NotifyStatus::Done),
+            crate::app::state::ToastKind::UpdateInstalled => None,
+        };
+        if let Some(status) = notify_status {
+            let presence = crate::notify::Presence::from_client_state(
+                !self.clients.is_empty(),
+                self.app.state.outer_terminal_focus,
+            );
+            self.external_notifier.notify(
+                &self.app.state.notify_config,
+                presence,
+                &crate::notify::NotifyEvent {
+                    status,
+                    agent: agent_label.to_owned(),
+                    workspace: workspace_label.clone(),
+                    workspace_id: workspace_id.clone(),
+                    pane_id: public_pane_id.clone(),
+                },
+            );
+        }
         self.send_to_client_shells(ServerMessage::SemanticNotification(
             protocol::SemanticNotification {
                 kind: semantic_kind,

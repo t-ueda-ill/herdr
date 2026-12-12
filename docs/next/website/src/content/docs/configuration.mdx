@@ -658,6 +658,24 @@ On macOS, `system` tries `terminal-notifier` first and falls back to `/usr/bin/o
 
 On Windows, `system` notifications remain in Notification Center. Clicking one selects its originating pane in the running Herdr client and brings its terminal window forward when Windows exposes that window. A click cannot reopen a closed client or select a pane from a restarted server. Windows Terminal can bring the owning window forward, but cannot reliably select a different outer terminal tab.
 
+### Away notifications
+
+`[notify]` sends a POST to a webhook when an agent waits for your input or finishes, so the event reaches your phone or chat while you are away from the terminal:
+
+```toml
+[notify]
+webhook_url_env = "HERDR_NOTIFY_URL"
+format = "slack"
+on = ["blocked", "done"]
+when = "away"
+```
+
+Keep the address out of the config file with `webhook_url_env`, which names an environment variable of the Herdr server; `webhook_url` holds the address directly. The address must start with `https://` or `http://`. Herdr passes it to `curl` on standard input, so it does not appear in process lists, and diagnostics never repeat it.
+
+`format` chooses the body: `json` sends Herdr's own fields (`status`, `agent`, `workspace`, `workspace_id`, `pane_id`, `message`, `time`), `slack` sends `{"text": ...}` for Slack incoming webhooks and compatible services, and `ntfy` sends plain text with a title for an [ntfy](https://ntfy.sh/) topic. The body names the agent, its state, and the space; it never holds pane output or titles.
+
+`when = "away"` sends only while no client is attached or the attached terminal has reported that it lost focus. `detached` sends only while no client is attached, and `always` sends every time. One pane sends the same state at most once per `min_interval_seconds` (60 by default). A failed request is logged and retried with the next event; it does not affect Herdr. A config reload applies changes.
+
 ## Sound
 
 Sound notifications play through the local Herdr client. Custom sounds must be mp3 files; Herdr resolves relative paths from the config file's directory.

@@ -1002,6 +1002,8 @@ pub struct AppState {
     /// `[agent_usage] account_labels`.
     pub agent_usage_labels: std::collections::BTreeMap<String, String>,
     pub agent_usage_read_codex_email: bool,
+    /// `[notify]`: external webhook for agents that wait or finish.
+    pub notify_config: crate::config::NotifyConfig,
     /// Expose the focused pane's cursor anchor to the outer terminal even when
     /// the pane requested `?25l`. See `[experimental] reveal_hidden_cursor_for_cjk_ime`.
     pub reveal_hidden_cursor_for_cjk_ime: bool,
@@ -1279,6 +1281,7 @@ impl AppState {
             agent_usage: Default::default(),
             agent_usage_labels: Default::default(),
             agent_usage_read_codex_email: false,
+            notify_config: crate::config::NotifyConfig::default(),
             reveal_hidden_cursor_for_cjk_ime: false,
             cjk_ime_agent_filter_configured: false,
             cjk_ime_agents: Vec::new(),

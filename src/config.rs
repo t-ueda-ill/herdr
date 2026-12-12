@@ -4,6 +4,7 @@ mod files_details;
 mod io;
 mod keybinds;
 mod model;
+mod notify;
 mod sidebar;
 mod sound;
 mod tab_bar;
@@ -31,6 +32,7 @@ pub use self::{
         StatusIndicatorStyle, TabBarPositionConfig, ToastClipboardPosition, ToastConfig,
         ToastDelivery, ToastHerdrPosition, UpdateChannelConfig, MAX_TOAST_DELAY_SECONDS,
     },
+    notify::{NotifyConfig, NotifyFormat, NotifyStatus, NotifyWhen},
     sidebar::{
         AgentSidebarToken, AgentsSidebarConfig, AgentsSidebarLayout, SidebarConfig,
         SidebarTokenStyle, SpaceSidebarToken, SpacesSidebarConfig,
