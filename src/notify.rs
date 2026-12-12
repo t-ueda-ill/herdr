@@ -25,18 +25,52 @@ const NTFY_TITLE: &str = "herdr";
 pub(crate) enum Presence {
     /// No client is attached.
     Detached,
-    /// A client is attached but its terminal reported that it lost focus.
+    /// Clients are attached, but none shows this server in a focused
+    /// terminal.
     Unfocused,
-    /// A client is attached and focused, or did not report focus.
+    /// A client shows this server and is focused, or did not report focus.
     Present,
 }
 
+/// One attached client as far as [`Presence`] cares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClientPresence {
+    /// A shell client. `active` is false once it switched to another server;
+    /// `focus` is what its terminal last reported, if it reports focus.
+    Shell { active: bool, focus: Option<bool> },
+    /// A terminal attach or observer, which reports no focus.
+    Terminal,
+}
+
 impl Presence {
-    pub(crate) fn from_client_state(client_attached: bool, outer_focus: Option<bool>) -> Self {
-        match (client_attached, outer_focus) {
-            (false, _) => Self::Detached,
-            (true, Some(false)) => Self::Unfocused,
-            (true, _) => Self::Present,
+    /// Active shell clients decide, since only they report focus: present
+    /// when one of them has not lost focus. Without any, a terminal attach
+    /// counts as present, and shells switched to another server count as
+    /// away.
+    pub(crate) fn from_clients(clients: impl IntoIterator<Item = ClientPresence>) -> Self {
+        let mut any_client = false;
+        let mut any_active_shell = false;
+        let mut any_terminal = false;
+        for client in clients {
+            any_client = true;
+            match client {
+                ClientPresence::Shell {
+                    active: true,
+                    focus,
+                } => {
+                    if focus != Some(false) {
+                        return Self::Present;
+                    }
+                    any_active_shell = true;
+                }
+                ClientPresence::Shell { active: false, .. } => {}
+                ClientPresence::Terminal => any_terminal = true,
+            }
+        }
+        match (any_client, any_active_shell, any_terminal) {
+            (false, _, _) => Self::Detached,
+            (true, false, true) => Self::Present,
+            _ => Self::Unfocused,
         }
     }
 
@@ -195,7 +229,13 @@ fn send_delivery(delivery: &Delivery) -> Result<(), String> {
         Some(config.into_bytes()),
         deadline,
     ) {
-        Ok(output) if output.status == Some(0) => Ok(()),
+        Ok(output) if output.status == Some(0) => match response_code(&output.stdout) {
+            Some(code) if (200..300).contains(&code) => Ok(()),
+            // Why a redirect fails: `--fail` passes it and curl follows none,
+            // since following would turn the POST into a GET.
+            Some(code) => Err(format!("webhook answered HTTP {code}")),
+            None => Err("curl reported no HTTP status".to_owned()),
+        },
         Ok(output) => Err(format!(
             "curl exited with {:?}: {}",
             output.status,
@@ -203,6 +243,11 @@ fn send_delivery(delivery: &Delivery) -> Result<(), String> {
         )),
         Err(err) => Err(format!("could not run curl: {err:?}")),
     }
+}
+
+/// The status `write-out` printed after the response body.
+fn response_code(stdout: &str) -> Option<u16> {
+    stdout.trim_end().rsplit('\n').next()?.trim().parse().ok()
 }
 
 fn first_line(text: &str) -> &str {
@@ -319,6 +364,7 @@ fn curl_config(delivery: &Delivery) -> String {
         "show-error".to_owned(),
         "fail".to_owned(),
         format!("max-time = {}", SEND_TIMEOUT.as_secs()),
+        r#"write-out = "\n%{http_code}""#.to_owned(),
         "request = \"POST\"".to_owned(),
         format!(
             "header = {}",
@@ -385,20 +431,50 @@ mod tests {
     }
 
     #[test]
-    fn presence_follows_attached_client_and_focus() {
+    fn presence_follows_active_shells_and_their_focus() {
+        let active = |focus| ClientPresence::Shell {
+            active: true,
+            focus,
+        };
+        let switched = |focus| ClientPresence::Shell {
+            active: false,
+            focus,
+        };
+        let terminal = ClientPresence::Terminal;
+        assert_eq!(Presence::from_clients([]), Presence::Detached);
         assert_eq!(
-            Presence::from_client_state(false, Some(true)),
-            Presence::Detached
-        );
-        assert_eq!(
-            Presence::from_client_state(true, Some(false)),
+            Presence::from_clients([active(Some(false))]),
             Presence::Unfocused
         );
         assert_eq!(
-            Presence::from_client_state(true, Some(true)),
+            Presence::from_clients([active(Some(true))]),
             Presence::Present
         );
-        assert_eq!(Presence::from_client_state(true, None), Presence::Present);
+        assert_eq!(Presence::from_clients([active(None)]), Presence::Present);
+        assert_eq!(
+            Presence::from_clients([active(Some(false)), active(None)]),
+            Presence::Present
+        );
+        // A connection switched to another server shows nothing of this one,
+        // whatever focus it last reported.
+        assert_eq!(
+            Presence::from_clients([switched(Some(true))]),
+            Presence::Unfocused
+        );
+        assert_eq!(
+            Presence::from_clients([switched(None), active(Some(false))]),
+            Presence::Unfocused
+        );
+        // A terminal attach reports no focus, so an unfocused shell decides.
+        assert_eq!(
+            Presence::from_clients([active(Some(false)), terminal]),
+            Presence::Unfocused
+        );
+        assert_eq!(Presence::from_clients([terminal]), Presence::Present);
+        assert_eq!(
+            Presence::from_clients([switched(Some(true)), terminal]),
+            Presence::Present
+        );
     }
 
     #[test]
@@ -640,6 +716,71 @@ mod tests {
         );
         assert_eq!(content_type, "application/json");
         assert_eq!(body, r#"{"text":"claude needs attention: herdr"}"#);
+    }
+
+    /// Answers one request with `response` after reading its headers and body.
+    #[cfg(unix)]
+    fn serve_once(response: &'static str) -> (u16, std::thread::JoinHandle<()>) {
+        use std::io::{BufRead, BufReader, Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let server = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut content_length = 0usize;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).expect("header");
+                let line = line.trim_end().to_ascii_lowercase();
+                if line.is_empty() {
+                    break;
+                }
+                if let Some(value) = line.strip_prefix("content-length:") {
+                    content_length = value.trim().parse().expect("length");
+                }
+            }
+            let mut body = vec![0; content_length];
+            reader.read_exact(&mut body).expect("body");
+            let mut stream = stream;
+            stream.write_all(response.as_bytes()).expect("respond");
+        });
+        (port, server)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_redirect_is_a_failed_delivery_and_the_error_hides_both_addresses() {
+        let (port, server) = serve_once(
+            "HTTP/1.1 301 Moved Permanently\r\nLocation: https://example.invalid/moved-token\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        let delivery = delivery_for(
+            NotifyFormat::Json,
+            format!("http://127.0.0.1:{port}/secret-token"),
+            &event(NotifyStatus::Done, "p1"),
+            SystemTime::UNIX_EPOCH,
+        );
+        let err = send_delivery(&delivery).expect_err("a redirect posts nothing");
+        server.join().expect("server thread");
+        assert!(err.contains("301"), "{err}");
+        assert!(!err.contains("secret-token"), "{err}");
+        assert!(!err.contains("moved-token"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_success_response_with_a_body_is_accepted() {
+        let (port, server) = serve_once(
+            "HTTP/1.1 201 Created\r\nContent-Length: 3\r\nConnection: close\r\n\r\nok\n",
+        );
+        let delivery = delivery_for(
+            NotifyFormat::Json,
+            format!("http://127.0.0.1:{port}/hook"),
+            &event(NotifyStatus::Done, "p1"),
+            SystemTime::UNIX_EPOCH,
+        );
+        send_delivery(&delivery).expect("a 2xx response is a delivery");
+        server.join().expect("server thread");
     }
 
     #[cfg(unix)]

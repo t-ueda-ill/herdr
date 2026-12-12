@@ -481,6 +481,18 @@ impl ClientConnection {
         self.is_shell_client() && self.shell_surface_active
     }
 
+    /// What `[notify]` reads of this client.
+    pub(crate) fn notify_presence(&self) -> crate::notify::ClientPresence {
+        if self.is_shell_client() {
+            crate::notify::ClientPresence::Shell {
+                active: self.shell_surface_active,
+                focus: self.outer_terminal_focus,
+            }
+        } else {
+            crate::notify::ClientPresence::Terminal
+        }
+    }
+
     /// Take the ordered endpoint command lane for one request and record whether its
     /// response must move this shell when it arrives.
     pub(crate) fn lease_shell_endpoint_command(
@@ -599,6 +611,20 @@ mod tests {
             crate::protocol::RenderEncoding::SemanticFrame,
             None,
         )
+    }
+
+    #[test]
+    fn a_shell_switched_to_another_server_is_inactive_for_notify() {
+        let mut client = shell_client();
+        client.outer_terminal_focus = Some(true);
+        client.shell_surface_active = false;
+        assert_eq!(
+            client.notify_presence(),
+            crate::notify::ClientPresence::Shell {
+                active: false,
+                focus: Some(true),
+            }
+        );
     }
 
     #[test]

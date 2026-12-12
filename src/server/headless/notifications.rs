@@ -101,9 +101,10 @@ impl HeadlessServer {
             crate::app::state::ToastKind::UpdateInstalled => None,
         };
         if let Some(status) = notify_status {
-            let presence = crate::notify::Presence::from_client_state(
-                !self.clients.is_empty(),
-                self.app.state.outer_terminal_focus,
+            let presence = crate::notify::Presence::from_clients(
+                self.clients
+                    .values()
+                    .map(crate::server::clients::ClientConnection::notify_presence),
             );
             self.external_notifier.notify(
                 &self.app.state.notify_config,

@@ -674,7 +674,7 @@ Keep the address out of the config file with `webhook_url_env`, which names an e
 
 `format` chooses the body: `json` sends Herdr's own fields (`status`, `agent`, `workspace`, `workspace_id`, `pane_id`, `message`, `time`), `slack` sends `{"text": ...}` for Slack incoming webhooks and compatible services, and `ntfy` sends plain text with a title for an [ntfy](https://ntfy.sh/) topic. The body names the agent, its state, and the space; it never holds pane output or titles.
 
-`when = "away"` sends only while no client is attached or the attached terminal has reported that it lost focus. `detached` sends only while no client is attached, and `always` sends every time. One pane sends the same state at most once per `min_interval_seconds` (60 by default). A failed request is logged and retried with the next event; it does not affect Herdr. A config reload applies changes.
+`when = "away"` sends only while no client shows this server in a focused terminal: none is attached, the attached terminal has reported that it lost focus, or the client has switched to another server. `detached` sends only while no client is attached, and `always` sends every time. One pane sends the same state at most once per `min_interval_seconds` (60 by default). A failed request is logged and retried with the next event; it does not affect Herdr. A config reload applies changes.
 
 ## Sound
 

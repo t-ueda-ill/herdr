@@ -22,8 +22,8 @@ pub struct NotifyConfig {
     /// Agent states that send: `blocked` (waits for your input) and `done`
     /// (finished and not looked at yet). Default: ["blocked", "done"].
     pub on: Vec<NotifyStatus>,
-    /// When to send: `away` (no client attached, or the attached terminal has
-    /// lost focus), `detached` (no client attached) or `always`.
+    /// When to send: `away` (no client shows this server in a focused
+    /// terminal), `detached` (no client attached) or `always`.
     /// Default: "away".
     pub when: NotifyWhen,
     /// Shortest time between two messages for the same pane and state, in
@@ -189,5 +189,19 @@ mod tests {
         assert!(config("HTTPS://example.invalid/x", "")
             .resolved_url_with(|_| None)
             .is_some());
+    }
+
+    #[test]
+    fn config_check_and_startup_report_a_bad_address_once() {
+        let config = crate::config::Config {
+            notify: config("ftp://example.invalid", ""),
+            ..crate::config::Config::default()
+        };
+        let notify_diagnostics: Vec<_> = config
+            .collect_diagnostics()
+            .into_iter()
+            .filter(|diagnostic| diagnostic.starts_with("notify."))
+            .collect();
+        assert_eq!(notify_diagnostics.len(), 1, "{notify_diagnostics:?}");
     }
 }

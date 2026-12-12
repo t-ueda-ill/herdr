@@ -1729,7 +1729,7 @@
           "key": "notify.when",
           "type": "enum",
           "default": "\"away\"",
-          "description": "When to send. `away` sends while no client is attached or the attached terminal reports lost focus; `detached` only while no client is attached; `always` every time.",
+          "description": "When to send. `away` sends while no client shows this server in a focused terminal; `detached` only while no client is attached; `always` every time.",
           "values": [
             "away",
             "detached",
