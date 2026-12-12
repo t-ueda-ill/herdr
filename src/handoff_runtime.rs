@@ -48,6 +48,8 @@ pub(crate) struct HandoffRuntimeState {
     /// The agent an in-band claim says is running in the shell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offhost_claim: Option<HandoffOffHostClaim>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program_status: Option<HandoffProgramStatus>,
 }
 
 /// A live `herdr-agent` start claim: the agent label and the token its exit
@@ -57,6 +59,15 @@ pub(crate) struct HandoffRuntimeState {
 pub(crate) struct HandoffOffHostClaim {
     pub kind: String,
     pub token: String,
+}
+
+#[cfg(unix)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct HandoffProgramStatus {
+    pub state: crate::detect::AgentState,
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_agent_label: Option<String>,
 }
 
 #[cfg(unix)]

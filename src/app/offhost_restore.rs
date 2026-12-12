@@ -99,7 +99,7 @@ impl App {
             cwd,
             self.state.pane_scrollback_limit_bytes,
             self.state.host_terminal_theme,
-            self.state.host_terminal_appearance,
+            self.pane_host_terminal_appearance(),
             self.state.pane_shell_config_for_terminal(terminal_id),
             &launch_env,
             pending.initial_history_ansi.as_deref(),

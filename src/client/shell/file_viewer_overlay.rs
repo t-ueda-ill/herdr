@@ -103,7 +103,7 @@ pub(super) fn render_file_viewer_overlay(
         let selected = index == viewer.selected && row.entry.is_some();
         let style = if selected {
             Style::default()
-                .fg(contrast(p))
+                .fg(p.accent_foreground())
                 .bg(p.accent)
                 .add_modifier(Modifier::BOLD)
         } else if row.entry.is_none() {

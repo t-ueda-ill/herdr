@@ -78,7 +78,7 @@ pub(super) fn render_worktree_create_overlay(
         *primary,
         " ↵ create and open ",
         Style::default()
-            .fg(contrast(p))
+            .fg(p.accent_foreground())
             .bg(p.accent)
             .add_modifier(Modifier::BOLD),
     );
@@ -227,7 +227,7 @@ pub(super) fn render_worktree_remove_overlay(
             " ↵ remove "
         },
         Style::default()
-            .fg(contrast(p))
+            .fg(p.fill_foreground())
             .bg(p.red)
             .add_modifier(Modifier::BOLD),
     );
