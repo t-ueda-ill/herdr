@@ -2,7 +2,8 @@
 //! and with `--log-input` what herdr sends it, to gzip-compressed files under
 //! `<dir>/<session>/` as asciicast v2, with the local date and time as a
 //! marker each minute. `[log]` in config.toml names the files and spells the
-//! times; `herdr log show` prints a file with a date and time on every event.
+//! times; `herdr log show` prints a file with a date and time on every event,
+//! and `herdr log report` lists the commands run in it.
 //!
 //! Not to be confused with `herdr.log` / `herdr-server.log`, the diagnostic
 //! log in [`crate::logging`].
@@ -11,6 +12,7 @@ mod cast;
 mod clock;
 pub(crate) mod launch;
 mod naming;
+mod report;
 mod show;
 mod sink;
 mod writer;
@@ -20,6 +22,7 @@ use std::sync::{Mutex, OnceLock};
 
 pub(crate) use clock::DEFAULT_TIME_FORMAT;
 pub(crate) use naming::{SpaceSource, WorkspaceLabel, DEFAULT_FILE_NAME};
+pub(crate) use report::{report_files, ReportFormat};
 pub(crate) use show::show_file;
 pub(crate) use writer::PaneRecorder;
 pub(crate) use writer::Recorder;

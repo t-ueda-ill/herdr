@@ -351,6 +351,29 @@ fn log_command() -> Command {
                         ),
                 ),
         )
+        .subcommand(
+            Command::new("report")
+                .about("List the commands run in recordings, with start time, duration and exit status")
+                .arg(
+                    Arg::new("file")
+                        .value_name("FILE")
+                        .required(true)
+                        .num_args(1..),
+                )
+                .arg(
+                    Arg::new("format")
+                        .long("format")
+                        .value_name("FORMAT")
+                        .value_parser(["markdown", "json"])
+                        .help("Write a Markdown table (default) or JSON"),
+                )
+                .arg(
+                    Arg::new("time-format")
+                        .long("time-format")
+                        .value_name("FORMAT")
+                        .help("Spell times with yyyy mm dd hh mi ss sss (default yyyy/mm/dd hh:mi:ss)"),
+                ),
+        )
 }
 
 fn skill_command() -> Command {

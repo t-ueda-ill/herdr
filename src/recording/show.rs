@@ -31,7 +31,7 @@ pub(crate) fn show_file(path: &Path, time_format: Option<&str>) -> io::Result<()
     }
 }
 
-fn open(path: &Path) -> io::Result<Box<dyn BufRead>> {
+pub(super) fn open(path: &Path) -> io::Result<Box<dyn BufRead>> {
     let mut file = BufReader::new(File::open(path)?);
     let gzip = file.fill_buf()?.starts_with(&[0x1f, 0x8b]);
     Ok(if gzip {
@@ -42,7 +42,7 @@ fn open(path: &Path) -> io::Result<Box<dyn BufRead>> {
 }
 
 /// The local offset from UTC at `secs` since the epoch.
-fn platform_offset_at(secs: i64) -> Option<i32> {
+pub(super) fn platform_offset_at(secs: i64) -> Option<i32> {
     let local = crate::platform::local_datetime_at(secs)?;
     i32::try_from(local.assume_utc().unix_timestamp() - secs).ok()
 }
