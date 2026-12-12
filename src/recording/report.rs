@@ -493,6 +493,21 @@ fn read_report(path: &Path) -> io::Result<RecordingReport> {
     build_report(&name, input, TerminalScreen::new)
 }
 
+/// The commands a work log finds in `output` of a pane `cols` wide, as if
+/// the pane printed all of it at once: text typed ahead of a prompt then
+/// echoes right after it.
+#[cfg(all(test, unix))]
+pub(crate) fn commands_in_output(output: &str, cols: u16) -> Vec<String> {
+    let recording = format!(
+        "{}\n{}\n",
+        serde_json::json!({"version": 3, "width": cols, "height": 24, "timestamp": 0}),
+        serde_json::json!([0.0, "o", output])
+    );
+    build_report("output", recording.as_bytes(), TerminalScreen::new)
+        .map(|report| report.commands.into_iter().map(|c| c.command).collect())
+        .unwrap_or_default()
+}
+
 /// Oldest recording first, so several panes' files read as one day.
 fn sort_reports(reports: &mut [RecordingReport]) {
     reports.sort_by(|a, b| a.started.cmp(&b.started).then_with(|| a.file.cmp(&b.file)));
@@ -904,6 +919,25 @@ mod tests {
 
     fn report_of(recording: &str) -> RecordingReport {
         build_report("a.cast.gz", recording.as_bytes(), FakeScreen::new).unwrap()
+    }
+
+    #[test]
+    fn a_command_pasted_right_after_a_prompt_with_an_input_mark_is_kept() {
+        let recording = [
+            header(),
+            event(
+                0.10,
+                "o",
+                "\u{1b}]133;A\u{7}user@host:~/repo$ \u{1b}]133;B\u{7}",
+            ),
+            event(0.12, "o", "cargo test --all"),
+            event(3.00, "o", "\r\n\u{1b}]133;C\u{7}ok\r\n"),
+        ]
+        .concat();
+
+        let report = build_report("a", recording.as_bytes(), TerminalScreen::new).unwrap();
+
+        assert_eq!(report.commands[0].command, "cargo test --all");
     }
 
     fn time(elapsed: f64) -> OffsetDateTime {

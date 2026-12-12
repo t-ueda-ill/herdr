@@ -22,6 +22,8 @@ use std::sync::{Mutex, OnceLock};
 
 pub(crate) use clock::DEFAULT_TIME_FORMAT;
 pub(crate) use naming::{SpaceSource, WorkspaceLabel, DEFAULT_FILE_NAME};
+#[cfg(all(test, unix))]
+pub(crate) use report::commands_in_output;
 pub(crate) use report::{report_files, ReportFormat};
 pub(crate) use show::show_file;
 pub(crate) use writer::PaneRecorder;

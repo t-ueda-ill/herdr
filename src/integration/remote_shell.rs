@@ -333,12 +333,22 @@ end
 /// Why zsh marks once while the launcher loads this: the launcher sources it
 /// from inside the first `precmd`, and zsh runs the hooks it had when that
 /// round began, so the first prompt would stay unmarked.
+/// Why `B` sits at the end of `PS1` and is not printed by the hook: input
+/// starts where the drawn prompt ends, and without `B` a work log must guess
+/// that point from timing, which drops text pasted right after the prompt.
+/// Why the hook adds it at every prompt: themes rebuild `PS1`. The check keeps
+/// one `B`, also when another integration, such as Ghostty's, added it.
 pub(crate) fn injected_prompt_marks_posix() -> String {
     r#"# herdr shell integration: marks prompts and command output (OSC 133) for the herdr in front of this shell.
 if [ -z "${TMUX:-}" ] && [ -z "${__herdr_marks:-}" ]; then
   __herdr_marks=1
   __herdr_prompt_mark() {
     { printf '\033]133;A\007' >/dev/tty; } 2>/dev/null || :
+    if [ -n "${BASH_VERSION:-}" ]; then
+      case $PS1 in *'133;B'*) ;; *) PS1="$PS1"'\[\e]133;B\a\]' ;; esac
+    elif [ -n "${ZSH_VERSION:-}" ]; then
+      case $PS1 in *'133;B'*) ;; *) PS1="$PS1"$'%{\e]133;B\a%}' ;; esac
+    fi
     return 0
   }
   __herdr_output_mark() {

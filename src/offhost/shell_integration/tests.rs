@@ -1143,7 +1143,48 @@ fn bash_marks_once_when_the_rc_file_already_holds_the_marks() {
 
     // One prompt before `echo one`, one before `exit`.
     assert_eq!(out.matches("\x1b]133;A").count(), 2, "{out:?}");
+    assert!(!out.contains("\x1b]133;B\x07\x1b]133;B"), "{out:?}");
     assert_eq!(out.matches("\x1b]133;C").count(), 2, "{out:?}");
+}
+
+fn assert_commands_typed_ahead_of_the_prompt_reach_the_work_log(
+    shell: &str,
+    rc_file: &str,
+    rc_body: &str,
+) {
+    let out = run_marked_shell(shell, rc_file, rc_body, "echo one\necho two\nexit");
+
+    let commands = crate::recording::commands_in_output(&out, 200);
+
+    assert_eq!(commands[..2], ["echo one", "echo two"], "{out:?}");
+}
+
+#[test]
+fn bash_commands_typed_ahead_of_the_prompt_reach_the_work_log() {
+    if !bash_sends_marks() {
+        return;
+    }
+    assert_commands_typed_ahead_of_the_prompt_reach_the_work_log("bash", ".bashrc", "PS1='$ '\n");
+}
+
+#[test]
+fn bash_commands_reach_the_work_log_when_a_prompt_command_rewrites_the_prompt() {
+    if !bash_sends_marks() {
+        return;
+    }
+    assert_commands_typed_ahead_of_the_prompt_reach_the_work_log(
+        "bash",
+        ".bashrc",
+        "PROMPT_COMMAND='PS1=\"$ \"'\n",
+    );
+}
+
+#[test]
+fn zsh_commands_typed_ahead_of_the_prompt_reach_the_work_log() {
+    if !installed("zsh") {
+        return;
+    }
+    assert_commands_typed_ahead_of_the_prompt_reach_the_work_log("zsh", ".zshrc", "PS1='$ '\n");
 }
 
 fn assert_output_without_a_final_newline_stays_with_its_command(shell: &str, rc_file: &str) {
