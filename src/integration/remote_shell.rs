@@ -338,6 +338,9 @@ end
 /// that point from timing, which drops text pasted right after the prompt.
 /// Why the hook adds it at every prompt: themes rebuild `PS1`. The check keeps
 /// one `B`, also when another integration, such as Ghostty's, added it.
+/// Why zsh skips it without `PROMPT_PERCENT`: `%{ %}` would then print as
+/// text, and nothing else keeps the escape out of the prompt width.
+/// Why the assignment is silenced: a readonly `PS1` refuses it at every prompt.
 pub(crate) fn injected_prompt_marks_posix() -> String {
     r#"# herdr shell integration: marks prompts and command output (OSC 133) for the herdr in front of this shell.
 if [ -z "${TMUX:-}" ] && [ -z "${__herdr_marks:-}" ]; then
@@ -345,9 +348,9 @@ if [ -z "${TMUX:-}" ] && [ -z "${__herdr_marks:-}" ]; then
   __herdr_prompt_mark() {
     { printf '\033]133;A\007' >/dev/tty; } 2>/dev/null || :
     if [ -n "${BASH_VERSION:-}" ]; then
-      case $PS1 in *'133;B'*) ;; *) PS1="$PS1"'\[\e]133;B\a\]' ;; esac
-    elif [ -n "${ZSH_VERSION:-}" ]; then
-      case $PS1 in *'133;B'*) ;; *) PS1="$PS1"$'%{\e]133;B\a%}' ;; esac
+      case ${PS1-} in *'133;B'*) ;; *) { PS1="${PS1-}"'\[\e]133;B\a\]'; } 2>/dev/null ;; esac
+    elif [ -n "${ZSH_VERSION:-}" ] && [[ -o promptpercent ]]; then
+      case ${PS1-} in *'133;B'*) ;; *) { PS1="${PS1-}"$'%{\e]133;B\a%}'; } 2>/dev/null ;; esac
     fi
     return 0
   }

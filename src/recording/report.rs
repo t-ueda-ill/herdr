@@ -739,6 +739,13 @@ impl ReplayScreen for TerminalScreen {
         let terminal = self.terminal.as_ref()?;
         let (row, col) = Self::cursor(terminal)?;
         let start = Self::prompt_start(terminal, row)?;
+        // Why the cursor's own cell after a print in the last column: the
+        // cursor stays on that cell until the next character wraps.
+        if terminal.cursor_pending_wrap().unwrap_or(false) {
+            return terminal
+                .read_text_screen((0, start), (col, row), false)
+                .ok();
+        }
         if col == 0 && row == start {
             return Some(String::new());
         }
@@ -938,6 +945,27 @@ mod tests {
         let report = build_report("a", recording.as_bytes(), TerminalScreen::new).unwrap();
 
         assert_eq!(report.commands[0].command, "cargo test --all");
+    }
+
+    #[test]
+    fn a_prompt_that_ends_in_the_last_column_stays_out_of_the_command() {
+        let recording = [
+            serde_json::json!({"version": 3, "width": 20, "height": 24, "timestamp": ORIGIN})
+                .to_string()
+                + "\n",
+            event(
+                0.10,
+                "o",
+                "\u{1b}]133;A\u{7}12345678901234567890\u{1b}]133;B\u{7}",
+            ),
+            event(0.12, "o", "echo one"),
+            event(3.00, "o", "\r\n\u{1b}]133;C\u{7}one\r\n"),
+        ]
+        .concat();
+
+        let report = build_report("a", recording.as_bytes(), TerminalScreen::new).unwrap();
+
+        assert_eq!(report.commands[0].command, "echo one");
     }
 
     fn time(elapsed: f64) -> OffsetDateTime {
