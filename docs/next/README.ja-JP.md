@@ -96,7 +96,7 @@ TUIの**open container**メニューからも開けます。
 
 Windowsホストではコンテナコマンドを利用できません。
 サーバー再起動後にコンテナのペインを復元すると、ホスト側のシェルが起動し、コンテナには自動で再接続しません。
-オプションと制限は[コンテナのCLIリファレンス](website/src/content/docs/ja/cli-reference.mdx#コンテナ)を参照してください。
+オプションと制限は[コンテナのCLIリファレンス](docs/next/website/src/content/docs/ja/cli-reference.mdx#コンテナ)を参照してください。
 
 ## 更新
 
@@ -111,12 +111,12 @@ herdr update
 
 ## ドキュメント
 
-- [クイックスタート](website/src/content/docs/ja/quick-start.mdx)
-- [キーボード操作](website/src/content/docs/ja/keyboard.mdx)
-- [設定](website/src/content/docs/ja/configuration.mdx)
-- [コンテナコマンドを含むCLIリファレンス](website/src/content/docs/ja/cli-reference.mdx)
-- [セッションの状態と復元](website/src/content/docs/ja/session-state.mdx)
-- [ソケットAPI](website/src/content/docs/ja/socket-api.mdx)
+- [クイックスタート](docs/next/website/src/content/docs/ja/quick-start.mdx)
+- [キーボード操作](docs/next/website/src/content/docs/ja/keyboard.mdx)
+- [設定](docs/next/website/src/content/docs/ja/configuration.mdx)
+- [コンテナコマンドを含むCLIリファレンス](docs/next/website/src/content/docs/ja/cli-reference.mdx)
+- [セッションの状態と復元](docs/next/website/src/content/docs/ja/session-state.mdx)
+- [ソケットAPI](docs/next/website/src/content/docs/ja/socket-api.mdx)
 
 これらのリンクは、このチェックアウトの作業用ドキュメントである`docs/next`を指します。
 未リリースの変更を含む場合があるため、配布済みの変更は[リリースノート](https://github.com/t-ueda-ill/herdr/releases)で確認してください。
@@ -136,14 +136,14 @@ just check
 ```
 
 Windowsの`just build`は、同梱するConPTYランタイムもパッケージ化します。
-Unixの`just check`にはWindows向けクロスコンパイルが含まれるため、[AGENTS.md](../../AGENTS.md#testing)のSDKセットアップが必要です。
+Unixの`just check`にはWindows向けクロスコンパイルが含まれるため、[AGENTS.md](AGENTS.md#testing)のSDKセットアップが必要です。
 
-変更を加える前に[AGENTS.md](../../AGENTS.md)を、IssueやPRを提出する前に[CONTRIBUTING.md](../../CONTRIBUTING.md)を読んでください。
-フォークのリリース手順は[AGENTS.md](../../AGENTS.md#release-channels-t-ueda-illherdr-fork)に記載しています。
+変更を加える前に[AGENTS.md](AGENTS.md)を、IssueやPRを提出する前に[CONTRIBUTING.md](CONTRIBUTING.md)を読んでください。
+フォークのリリース手順は[AGENTS.md](AGENTS.md#release-channels-t-ueda-illherdr-fork)に記載しています。
 
 ## ライセンスと派生元
 
-Herdrは[Apache License, Version 2.0](../../LICENSE)で配布しています。
+Herdrは[Apache License, Version 2.0](LICENSE)で配布しています。
 このフォークは[herdrdev/herdr](https://github.com/herdrdev/herdr)から派生したもので、上流プロジェクトと各貢献者は自身の著作物に関する権利を保持しています。
 同梱する第三者コンポーネントには、それぞれのライセンスと通知が適用されます。
 該当する文書は`vendor/`や`packaging/windows/licenses/`などに含まれています。

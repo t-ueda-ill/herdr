@@ -100,17 +100,20 @@ herdr pane read w1:p2 --source recent --lines 50
 | Worktree | `worktree.list`、`worktree.create`、`worktree.open`、`worktree.remove` |
 | コンテナ | `container.open`, `container.list`, `ssh.container.open`, `ssh.container.list` |
 | SSH ホスト | `ssh.open`, `ssh.hosts` |
-| ファイル | `directory.list`、`directory.index`、`files.stat`、`files.git_status`、`file.diff`、`file.read_bytes`、`pane.open_editor`、`pane.open_file`、`pane.directory.list`、`pane.directory.index`、`pane.directory.open_editor`、`pane.directory.open_file`、`pane.file.read`、`pane.file.stat`、`pane.file.write`、`pane.upload.begin`、`pane.upload.write`、`pane.upload.finish`、`pane.upload.cancel`、`pane.download.begin`、`pane.download.read`、`pane.download.cancel`、`preview.start`、`preview.list`、`preview.stop` |
+| ファイル | `directory.list`、`directory.index`、`files.stat`、`files.git_status`、`file.diff`、`file.read`、`file.read_bytes`、`files.search`、`pane.open_editor`、`pane.open_file`、`pane.directory.list`、`pane.directory.index`、`pane.directory.open_editor`、`pane.directory.open_file`、`pane.file.read`、`pane.file.stat`、`pane.file.write`、`pane.upload.begin`、`pane.upload.write`、`pane.upload.finish`、`pane.upload.cancel`、`pane.download.begin`、`pane.download.read`、`pane.download.cancel`、`preview.start`、`preview.list`、`preview.stop` |
 | タブ | `tab.create`、`tab.create_inherit`、`tab.list`、`tab.get`、`tab.focus`、`tab.rename`、`tab.move`、`tab.close` |
-| ペイン | `pane.split`、`pane.split_inherit`、`pane.swap`、`pane.move`、`pane.zoom`、`pane.layout`、`pane.process_info`、`pane.neighbor`、`pane.edges`、`pane.focus_direction`、`pane.resize`、`pane.list`、`pane.current`、`pane.get`、`pane.rename`、`pane.send_text`、`pane.send_keys`、`pane.send_input`、`pane.read`、`pane.report_agent`、`pane.report_agent_session`、`pane.report_metadata`、`pane.clear_agent_authority`、`pane.release_agent`、`pane.declare_agent`、`pane.close`、`pane.reconnect`、`pane.wait_for_output` |
+| ペイン | `pane.split`、`pane.split_inherit`、`pane.swap`、`pane.move`、`pane.zoom`、`pane.layout`、`pane.process_info`、`pane.neighbor`、`pane.edges`、`pane.focus`、`pane.focus_direction`、`pane.resize`、`pane.list`、`pane.current`、`pane.get`、`pane.rename`、`pane.send_text`、`pane.send_keys`、`pane.send_input`、`pane.input.set`、`pane.read`、`pane.report_agent`、`pane.report_agent_session`、`pane.report_metadata`、`pane.clear_agent_authority`、`pane.release_agent`、`pane.declare_agent`、`pane.close`、`pane.reconnect`、`pane.wait_for_output` |
 | ポップアップ | `popup.close` |
 | レイアウト | `layout.export`、`layout.apply`、`layout.set_split_ratio` |
 | エージェント | `agent.list`、`agent.get`、`agent.read`、`agent.explain`、`agent.send_keys`、`agent.prompt`、`agent.wait`、`agent.rename`、`agent.focus`、`agent.start`、`agent.usage`、`agent.report_usage` |
 | アシスト | `assist.products`、`assist.list`、`assist.start`、`assist.refresh` |
 | タスク | `task.submit`、`task.get`、`task.list`、`task.wait`、`task.cancel`、`task.result` |
 | イベント | `events.subscribe`、`events.wait` |
-| インテグレーション | `integration.install`、`integration.uninstall` |
+| 記録 | `recording.start`、`recording.stop` |
+| インテグレーション | `integration.list`、`integration.install`、`integration.uninstall` |
 | プラグイン | `plugin.link`、`plugin.list`、`plugin.unlink`、`plugin.enable`、`plugin.disable`、`plugin.action.list`、`plugin.action.invoke`、`plugin.log.list`、`plugin.pane.open`、`plugin.pane.focus`、`plugin.pane.close` |
+
+この表はすべてのメソッドを網羅していません。インストール済みのバイナリが受け付けるメソッドの全量は `herdr api schema --json` で確認できます。
 
 `agent.wait` はサーバー所有でイベント駆動です。解決したペイン占有者に固定されるため、置換されたエージェントが待機を満たすことはありません。`agent.prompt` は `until` と `timeout_ms` を持つ省略可能な `wait` オブジェクトを受け付けます。これにより、プロンプト送信と待機開始を 1 つのリクエストで行い、別々の呼び出し間の競合を避けられます。解決したエージェントがすでに `blocked` の場合、`agent.prompt` は入力を送信せず、待機も開始せずに `agent_blocked` を返します。SSH ペインやコンテナペインの中のエージェントには、`pane_id` と `agent` を渡した `pane.declare_agent` でそのエージェントを宣言するまで、`agent.prompt` と `agent.send_keys` が `agent_off_host_undeclared` を返します。`agent` を省くと宣言を取り消します。ローカルのペインには `pane_not_off_host` を返します。
 
@@ -207,7 +210,7 @@ macOS では、`pane.send_input`（`pane run` が使用）と `agent.start` は�
 {"id":"req_ratio","method":"layout.set_split_ratio","params":{"tab_id":"w1:t1","path":[],"ratio":0.6}}
 ```
 
-プロセスを起動するメソッドは `env` オブジェクトを受け付けます。Herdr はそのキー/値ペアを新しく起動されるプロセスにのみ適用します。Herdr は管理下のペインプロセスに `HERDR_SOCKET_PATH`、`HERDR_ENV=1`、`HERDR_WORKSPACE_ID`、`HERDR_TAB_ID`、`HERDR_PANE_ID` も注入します。呼び出し側が与えた環境変数と衝突した場合、Herdr 管理の変数が権威を持ちます。
+プロセスを起動するメソッドは `env` オブジェクトを受け付けます。Herdr はそのキー/値ペアを新しく起動されるプロセスにのみ適用します。Herdr は管理下のペインプロセスに `HERDR_SOCKET_PATH`、`HERDR_BIN_PATH`、`HERDR_ENV=1`、`HERDR_WORKSPACE_ID`、`HERDR_TAB_ID`、`HERDR_PANE_ID` も注入します。呼び出し側が与えた環境変数と衝突した場合、Herdr 管理の変数が権威を持ちます。
 
 `pane.swap` は方向指定と明示指定の両方の形式をサポートします:
 
@@ -399,7 +402,7 @@ worktree コマンドはライフサイクルイベントも発行します。`w
 
 作成・分割パラメーターは変更されず、SSH ホストは `ssh.open` でのみ渡されます。
 
-このソケットへの要求のうち、保護されたホストのペインを読む・操作するもの、またはそのペインを含むタブやスペースに対するものは `protected_host` を返します。一覧と `*.get` ではペインの情報を返します。[保護する SSH ホスト](/docs/configuration#保護する-ssh-ホスト)を参照してください。
+このソケットへの要求のうち、保護されたホストのペインを読む・操作するもの、またはそのペインを含むタブやスペースに対するものは `protected_host` を返します。一覧と `*.get` ではペインの情報を返します。[保護する SSH ホスト](/ja/docs/configuration#保護する-ssh-ホスト)を参照してください。
 
 ## ペインの実行場所で開く
 
@@ -418,6 +421,16 @@ worktree コマンドはライフサイクルイベントも発行します。`w
 元がホストで動いている場合、どちらのメソッドも通常のメソッドとまったく同じ動作です。それ以外では、新しいシェルは元の保存済みの起動情報を使い、Docker や ssh へ問い合わせ直しません。起動ディレクトリは、元のシェルが最後に報告したディレクトリ（OSC 7）です。報告がないとき、またはそのディレクトリがなくなっているときは、元の最初のディレクトリで、コンテナなら起動時の作業ディレクトリ、ssh ならログインディレクトリです。明示した `cwd` は `container.open` と同じくホスト側のパスです。このホスト上のコンテナでは、Herdr がコンテナを調べ直し、そのパスをバインドマウントで対応づけて作業ディレクトリを決めます。そのため調べ直しが `container_not_found` や `container_unavailable` エラーで失敗することがあります。ssh が元の場合、明示した `cwd` はローカルの `ssh` プロセスのディレクトリを決めるだけで、リモートのシェルは動かず、報告されたディレクトリが引き続き使われます。リモート Docker が元の場合も、明示した `cwd` ではリモートのシェルは動かず、報告されたディレクトリは使われません。リモートの起動に失敗した場合は、ホストシェルに戻らず、通常の `tab_create_failed` または `pane_split_failed` エラーを返します。
 
 クライアントは先にエンドポイントが公開するメソッドを確認します。この 2 つのメソッドを持たないサーバーでは、TUI は `tab.create` と `pane.split` にフォールバックし、ホストシェルを開きます。
+
+## ペインの記録
+
+`recording.start` は起動中のスペースかペインの記録を始め、`recording.stop` は止めます。どちらも `target` を取り、`{"workspace": {"workspace_id": "w1"}}` か `{"pane": {"pane_id": "w1:p1"}}` のどちらかを渡します。`recording.start` はさらに `dir` と `input`（既定は false）を取ります。`dir` はサーバーのマシン上のフォルダーで、絶対パスか、サーバーを動かすユーザーのホームを表す `~` で始めます。ファイルは `<dir>/<session>/` に `--log` と同じ名前で作られ、先頭に `herdr: recording started` のマーカーとその時点の画面が入ります。スペースを対象にすると、あとからそのスペースで開いたペインも記録します。スペース内ですでに記録中のペインは、ファイル、フォルダー、`input` の選択をそのまま保ちます。どちらも `ok` で答えます。`recording.start` は、`dir` が空か相対パスなら `invalid_params`、フォルダーにファイルを作れなければ `recording_unavailable`、記録中のペインを対象にすると `already_recording` を返します。フォルダーを変えるときは先に止めます。セッションを `--log` で起動していると、どちらも `session_recording` を返します。`--log` はサーバーが止まるまで全ペインを記録するためです。存在しない対象には `workspace_not_found` か `pane_not_found` を返します。セッションはこの選択をサーバーの再起動後も覚えています。
+
+```json
+{"id":"1","method":"recording.start","params":{"target":{"workspace":{"workspace_id":"w1"}},"dir":"~/herdr-logs","input":false}}
+```
+
+セッションを `herdr --log <dir>` で起動したとき、または `recording.start` の後は、記録中の各ペインのペイン情報に `recording` が入ります。書き込み中の gzip 圧縮 asciicast ファイルの `path` と、ペインに送った内容も記録するときに true になる `input` です。ディスクが追いつかず出力を捨てると `dropped_bytes` が、そのペインの記録が止まったか始まらなかったときは `error` が加わります。新しいファイルやエラーを知らせるイベントはありません。ペインを読み直して確認します。
 
 ## ペインの再接続
 
@@ -534,7 +547,7 @@ worktree コマンドはライフサイクルイベントも発行します。`w
 | `stale_pane_target` | `pane.open_editor` または `pane.open_file` の対象が、アクティブなワークスペースのフォーカス中のペインではない |
 | `pane_not_live` | `pane.open_editor` または `pane.open_file` の対象ペインで動いているシェルがない（復元に失敗した場合など） |
 | `editor_failed` | エディタのペインを起動できなかった |
-| `platform_unsupported` | サーバーが Windows 上で動作している。この場合、これらのメソッドは TUI クライアントにも提示されない |
+| `platform_unsupported` | Windows のサーバーに対する `pane.open_file`、`pane.directory.*` や `pane.file.*` のメソッド、またはコンテナや SSH を対象にした要求。Windows のサーバーは `pane.open_file` と off-host のメソッドを TUI クライアントに提示しない |
 
 ### アップロード
 
@@ -604,7 +617,7 @@ worktree コマンドはライフサイクルイベントも発行します。`w
 { "id": "p1", "method": "preview.start", "params": { "pane_id": "w1:p2", "root": "/srv/site", "entry": "/srv/site/docs/README.md" } }
 ```
 
-`start` は省略可能な `pane_id` を取ります。無いとき、またはシェルがサーバーのホストで動くペインのときは `root` はサーバーのファイルシステムにあり、コンテナか SSH のペインではそのペインの環境で読みます。`root` は絶対パスで、`entry` はその下の絶対パスです（省略可）。応答は `preview_started` で、`preview` に `preview_id`、`root`、`location`（サーバーのホストでは無し）、`port`、`url` を持ちます。URL のパスにはセッションのトークンが入っているので、秘密として扱ってください。同じ場所の同じ root をもう一度始めると、動いているプレビューを返します。`list` は `preview_list` で `previews` を返し、その `url` はルートを開きます。`stop` は `preview_id` を取り、`preview_stopped` を返します。
+`start` は省略可能な `pane_id` を取ります。無いとき、またはシェルがサーバーのホストで動くペインのときは `root` はサーバーのファイルシステムにあり、コンテナか SSH のペインではそのペインの環境で読みます。`root` は絶対パスで、`entry` はその下の絶対パスです（省略可）。応答は `preview_started` で、`preview` に `preview_id`、`root`、`location`（サーバーのホストでは無し）、`port`、`url` を持ちます。URL のパスにはセッションのトークンが入っているので、秘密として扱ってください。同じ場所の同じ root をもう一度始めると、動いているプレビューを返します。`list` は `preview_list` で `previews` を返し、その `url` はルートを開きます。`stop` は `preview_id` を取り、`preview_stopped` を返します。同時に動くプレビューは 5 つまでで、6 つ目を始めると最も古いものを止めます。
 
 | コード | 意味 |
 | --- | --- |
@@ -884,6 +897,8 @@ Herdr はローカルソケット上の改行区切り JSON を使います。Un
 {"id":"req_1","result":{"type":"pong"}}
 ```
 
+`pong` には、サーバーの Herdr のバージョン `version`、ワイヤープロトコルの番号 `protocol`、サーバーが提示する場合は `capabilities` も入ります。
+
 JSON のデコードまで到達したリクエスト行では、メソッドやパラメーターが無効な場合も含め、エラーレスポンスにもリクエストの `id` がそのまま含まれます。JSON が無効、またはトップレベルの文字列 `id` を一意に特定できない場合、エラーレスポンスは空の `id` を使います。無効な UTF-8 などのトランスポートエラーでは、レスポンスを返さずに接続を閉じる場合があります。
 
 イベント購読は、最初のレスポンスの後も接続を開いたままにします。
@@ -1154,7 +1169,7 @@ herdr agent wait w1:p1 --until blocked
 {
   "id": "req_1",
   "error": {
-    "code": "not_found",
+    "code": "pane_not_found",
     "message": "pane not found"
   }
 }

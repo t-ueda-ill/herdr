@@ -1,0 +1,1360 @@
+---
+title: Socket API
+description: Control a running Herdr server from scripts, tools, and coding agents.
+---
+
+Herdr exposes a local socket API for scripts and agents that need to inspect or control a running session.
+
+Most automation should start with the CLI wrappers. Use the raw socket API only when you need direct request/response control or long-lived event subscriptions.
+
+## Choose an integration layer
+
+| Layer | Use it for |
+| --- | --- |
+| Agent skill | Teaching a coding agent how to use Herdr from inside a pane. |
+| CLI wrappers | Shell scripts, simple orchestration, and human debugging. |
+| Raw socket API | Custom tools, protocol clients, and event subscribers. |
+
+The layers share the same control surface.
+
+## Schema
+
+The installed CLI can print the socket protocol schema bundled with that Herdr
+binary:
+
+```bash
+herdr api schema
+herdr api schema --json
+herdr api schema --output herdr-api.schema.json
+```
+
+Plain `herdr api schema` prints a short summary. `--json` prints the full JSON
+Schema document for tools, and `--output PATH` writes that document to a file.
+The schema covers raw requests, success responses, error responses, emitted
+events, and subscription events.
+
+## What you can control
+
+The socket API can:
+
+- create, list, focus, rename, and close workspaces
+- create, list, focus, rename, and close tabs
+- list, inspect, split, swap, focus, resize, rename, read, close, and send input to panes
+- list, inspect, read, prompt, wait on, rename, focus, start, and attach agents through CLI helpers
+- report custom agent state from hooks and plugins
+- subscribe to events and wait for output or state changes
+- install and uninstall built-in integrations
+- stop the server and reload config
+
+## CLI examples
+
+Create a workspace:
+
+```bash
+herdr workspace create --cwd ~/project --label api
+```
+
+Create a tab:
+
+```bash
+herdr tab create --label logs
+```
+
+Split a pane and run a command:
+
+```bash
+herdr pane split w1:p1 --direction right
+herdr pane run w1:p2 "npm test"
+```
+
+Inspect and rearrange panes:
+
+```bash
+herdr pane layout --current
+herdr pane neighbor --direction right --current
+herdr pane resize --direction right --amount 0.1 --current
+herdr pane swap --direction right --current
+herdr pane zoom --on --current
+herdr pane split w1:p1 --direction right --ratio 0.333
+```
+
+Wait for an agent:
+
+```bash
+herdr agent wait w1:p1 --until done
+```
+
+Read pane output:
+
+```bash
+herdr pane read w1:p2 --source recent --lines 50
+```
+
+## Raw methods
+
+Raw socket method names use dot notation:
+
+| Area | Methods |
+| --- | --- |
+| Server | `ping`, `server.stop`, `server.reload_config`, `server.agent_manifests`, `server.reload_agent_manifests` |
+| Notification | `notification.show` |
+| Client | `client.window_title.set`, `client.window_title.clear` |
+| Session | `session.snapshot` |
+| Workspace | `workspace.create`, `workspace.list`, `workspace.get`, `workspace.focus`, `workspace.rename`, `workspace.move`, `workspace.move_block`, `workspace.report_metadata`, `workspace.close` |
+| Worktree | `worktree.list`, `worktree.create`, `worktree.open`, `worktree.remove` |
+| Container | `container.open`, `container.list`, `ssh.container.open`, `ssh.container.list` |
+| SSH hosts | `ssh.open`, `ssh.hosts` |
+| Files | `directory.list`, `directory.index`, `files.stat`, `files.git_status`, `file.diff`, `file.read_bytes`, `pane.open_editor`, `pane.open_file`, `pane.directory.list`, `pane.directory.index`, `pane.directory.open_editor`, `pane.directory.open_file`, `pane.file.read`, `pane.file.stat`, `pane.file.write`, `pane.upload.begin`, `pane.upload.write`, `pane.upload.finish`, `pane.upload.cancel`, `pane.download.begin`, `pane.download.read`, `pane.download.cancel`, `preview.start`, `preview.list`, `preview.stop` |
+| Tab | `tab.create`, `tab.create_inherit`, `tab.list`, `tab.get`, `tab.focus`, `tab.rename`, `tab.move`, `tab.close` |
+| Pane | `pane.split`, `pane.split_inherit`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.declare_agent`, `pane.close`, `pane.reconnect`, `pane.wait_for_output` |
+| Popup | `popup.close` |
+| Layout | `layout.export`, `layout.apply`, `layout.set_split_ratio` |
+| Agent | `agent.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.start`, `agent.view.set`, `agent.view.clear`, `agent.usage`, `agent.report_usage` |
+| Assist | `assist.products`, `assist.list`, `assist.start`, `assist.refresh` |
+| Task | `task.submit`, `task.get`, `task.list`, `task.wait`, `task.cancel`, `task.result` |
+| Events | `events.subscribe`, `events.wait` |
+| Integrations | `integration.install`, `integration.uninstall` |
+| Plugins | `plugin.link`, `plugin.list`, `plugin.unlink`, `plugin.enable`, `plugin.disable`, `plugin.action.list`, `plugin.action.invoke`, `plugin.log.list`, `plugin.pane.open`, `plugin.pane.focus`, `plugin.pane.close` |
+
+`agent.wait` is server-owned and event-driven. It pins the resolved pane occupant so a replacement cannot satisfy the wait. `agent.prompt` accepts an optional `wait` object with `until` and `timeout_ms`; this submits the prompt and starts the wait in one request, avoiding a race between separate calls. If the resolved agent is already `blocked`, `agent.prompt` returns `agent_blocked` without sending input or starting the wait. For an agent inside an SSH or container pane, `agent.prompt` and `agent.send_keys` return `agent_off_host_undeclared` until `pane.declare_agent` with `pane_id` and `agent` declares that agent; omitting `agent` withdraws the declaration, and a local pane returns `pane_not_off_host`.
+
+`workspace.move_block` atomically moves the ordered `workspace_ids` before `before_workspace_id`; omit the anchor to move the block to the end. The ids must be unique and the anchor cannot be part of the block. The response contains the authoritative ordered workspace list.
+
+`session.snapshot` returns a one-time bootstrap snapshot for clients that keep
+their own local runtime cache. The response includes version/protocol metadata,
+focused workspace/tab/pane ids, workspace records, tab records, pane records,
+tab layout snapshots, and agent records. It is not a subscription. For cache
+bootstrap and recovery, subscribe first, then reconcile through authoritative
+reads as described under Event subscriptions below. Events invalidate cached state; they
+cannot be unconditionally replayed over a snapshot. Call `session.snapshot`
+again after reconnecting or when the local cache may be stale. Attached worktree provenance is included on workspace
+records. Full repo worktree discovery remains `worktree.list`.
+
+From the CLI, `herdr api snapshot` prints the live `session.snapshot` response
+as JSON for clients and agents that want a simple bootstrap command.
+
+Pane control methods use public pane ids such as `w1:p1`. Methods whose
+schema makes `pane_id` optional use the server's active focused pane when it is
+omitted. `pane.move` always requires the source `pane_id`.
+
+`pane.send_keys` and `pane.send_input.keys` accept Herdr key-combo strings:
+plain printable keys, special keys like `enter` and `esc`, modifier chords
+like `ctrl+h`, `control+j`, `alt+x`, and `shift+tab`, function keys like
+`f1`, and named punctuation like `minus` and `plus`. They do not accept
+`prefix+` binding strings.
+
+On macOS, `pane.send_input` (used by `pane run`) and `agent.start` check the terminal's current canonical input limit before accepting a command into the input queue. An oversized encoded line, including Enter, is rejected in full; wait for the shell prompt and retry. Multiple short lines and raw-mode input remain supported. Successful responses still acknowledge queue admission, not command execution. This check covers the current submission only: it cannot inspect an earlier incomplete line or guarantee the terminal mode will remain unchanged while input is queued.
+
+```json
+{"id":"req_current","method":"pane.current","params":{"caller_pane_id":"w1:p1"}}
+{"id":"req_layout","method":"pane.layout","params":{"pane_id":"w1:p1"}}
+{"id":"req_neighbor","method":"pane.neighbor","params":{"pane_id":"w1:p1","direction":"right"}}
+{"id":"req_edges","method":"pane.edges","params":{"pane_id":"w1:p1"}}
+{"id":"req_focus","method":"pane.focus_direction","params":{"direction":"right"}}
+{"id":"req_resize","method":"pane.resize","params":{"pane_id":"w1:p1","direction":"right","amount":0.1}}
+{"id":"req_zoom","method":"pane.zoom","params":{"pane_id":"w1:p1","mode":"toggle"}}
+{"id":"req_input","method":"pane.input.set","params":{"pane_id":"w1:p1","right_click":"pane"}}
+{"id":"req_split","method":"pane.split","params":{"direction":"right","ratio":0.333,"right_click":"pane","env":{"HERDR_ROLE":"tests"}}}
+{"id":"req_process","method":"pane.process_info","params":{"pane_id":"w1:p1"}}
+```
+
+`pane.current` returns a single `PaneInfo`. When `caller_pane_id` is present,
+Herdr returns that pane. When it is omitted, Herdr returns the active focused
+pane.
+
+`pane.input.set` sets `right_click` to `herdr` or `pane` for one pane. `herdr`
+is the default. `pane` forwards unmodified right-click hold and drag gestures
+when the application requests terminal mouse reporting; otherwise Herdr falls
+back to its pane menu. Right-clicking the pane frame always opens Herdr's menu.
+`pane.split` accepts the same optional `right_click` value for the newly created
+pane.
+
+`PaneInfo` includes `scroll` when terminal scroll metrics are available:
+
+```json
+{
+  "offset_from_bottom": 12,
+  "max_offset_from_bottom": 240,
+  "viewport_rows": 30
+}
+```
+
+Clients can treat `offset_from_bottom == 0` as at-bottom state.
+
+### Pane graphics
+
+Applications and plugins should emit the standard Kitty graphics protocol through
+their pane's terminal output. Herdr manages image placement, clipping, and
+visibility in compatible outer terminals.
+
+The external socket pane-overlay API has been removed: `pane.graphics.info`,
+`pane.graphics.set`, `pane.graphics.clear`, and `pane.graphics.stream` are no
+longer available. There is no replacement socket image API. Internal wire
+compatibility with older servers does not restore these public methods.
+
+`pane.layout` returns the tab layout snapshot with `workspace_id`, `tab_id`,
+`zoomed`, outer `area`, `focused_pane_id`, pane rects, and split rects/ratios.
+`pane.neighbor` and `pane.edges` include that same layout snapshot so clients
+can make the next decision without private layout state.
+
+`pane.process_info` returns the pane's shell pid, foreground process group id
+when available, and foreground processes with pid, name, argv/cmdline, and cwd
+when the platform exposes them.
+
+`layout.export` returns a portable tab layout tree. Omit `tab_id` and `pane_id`
+to export the active tab, pass `tab_id` to export that tab, or pass `pane_id` to
+export the tab containing that pane.
+
+```json
+{"id":"req_export","method":"layout.export","params":{"tab_id":"w1:t1"}}
+```
+
+The response includes `workspace_id`, `tab_id`, `zoomed`, `focused_pane_id`, and
+`root`. `root` is a BSP tree of `pane` and `split` nodes. Pane nodes can include
+`pane_id`, `label`, `cwd`, and argv `command`. Split nodes use
+`direction` (`right` or `down`), `ratio`, `first`, and `second`.
+
+`layout.apply` creates a fresh tab from a declarative tree. If `tab_id` is
+provided, Herdr creates the replacement tab first and then closes the old tab.
+This restores structure, labels, cwd, env, and optional argv commands; it does
+not preserve live PTYs, scrollback, or running processes.
+
+```json
+{
+  "id": "req_apply",
+  "method": "layout.apply",
+  "params": {
+    "workspace_id": "wabc",
+    "tab_label": "dev",
+    "focus": true,
+    "root": {
+      "type": "split",
+      "direction": "right",
+      "ratio": 0.65,
+      "first": {
+        "type": "pane",
+        "label": "editor",
+        "cwd": "/repo"
+      },
+      "second": {
+        "type": "pane",
+        "label": "tests",
+        "cwd": "/repo",
+        "command": ["sh", "-c", "just test"],
+        "env": { "HERDR_ROLE": "tests" }
+      }
+    }
+  }
+}
+```
+
+`layout.set_split_ratio` updates an existing split in a tab layout. The response
+is `type: "layout_split_ratio_set"` with the updated portable `layout`.
+
+```json
+{"id":"req_ratio","method":"layout.set_split_ratio","params":{"tab_id":"w1:t1","path":[],"ratio":0.6}}
+```
+
+Process-launching methods accept an `env` object. Herdr applies those key/value
+pairs to the newly launched process only. Herdr also injects `HERDR_SOCKET_PATH`,
+`HERDR_ENV=1`, `HERDR_WORKSPACE_ID`, `HERDR_TAB_ID`, and `HERDR_PANE_ID` into
+managed pane processes. Herdr-managed variables are authoritative when they
+conflict with caller-provided env.
+
+`pane.swap` supports directional and explicit forms:
+
+```json
+{"id":"req_swap_dir","method":"pane.swap","params":{"pane_id":"w1:p1","direction":"right"}}
+{"id":"req_swap_explicit","method":"pane.swap","params":{"source_pane_id":"w1:p1","target_pane_id":"w1:p2"}}
+```
+
+Swap is same-tab only. It preserves split shape, split ratios, pane ids, and
+running processes. The response is `type: "pane_swap"` with `changed`, optional
+`reason`, `source_pane_id`, optional `target_pane_id`, `focused_pane_id`, and
+`layout`. Reason values are `no_neighbor`, `same_pane`, `not_found`, and
+`cross_tab`. When a tab is zoomed, swap keeps zoom active and mutates the hidden
+full-tab layout.
+
+`pane.move` moves a running pane to a different tab, a new tab, or a new
+workspace:
+
+```json
+{"id":"req_move_tab","method":"pane.move","params":{"pane_id":"w1:p2","destination":{"type":"tab","tab_id":"w1:t2","target_pane_id":"w1:p3","split":"right","ratio":0.5},"focus":true}}
+{"id":"req_move_new_tab","method":"pane.move","params":{"pane_id":"w1:p2","destination":{"type":"new_tab","workspace_id":"w1","label":"logs"},"focus":true}}
+{"id":"req_move_new_workspace","method":"pane.move","params":{"pane_id":"w1:p2","destination":{"type":"new_workspace","label":"logs","tab_label":"main"},"focus":true}}
+```
+
+Existing-tab moves require `split: "right" | "down"`. `target_pane_id` is
+optional and defaults to the target tab's focused pane. Same-tab layout changes
+remain `pane.swap`; moving to the source tab returns `changed: false` with
+`reason: "same_tab"`. Moves involving a zoomed source or target tab return
+`changed: false` with `reason: "zoomed_tab"`.
+
+The response is `type: "pane_move"` with `changed`, optional `reason`,
+`previous_pane_id`, `previous_workspace_id`, `previous_tab_id`, the moved
+`pane`, optional `source_layout`, `target_layout`, optional created workspace or
+tab records, optional closed workspace or tab ids, and `focused_pane_id`.
+Cross-workspace moves keep the internal pane and terminal alive but assign a new
+public pane id in the destination workspace. Subscribers can listen for
+`pane.moved`; Herdr does not emit fake pane close/create events for the moved
+terminal process.
+
+`pane.zoom` toggles, enables, or disables zoom for the target pane's tab:
+
+```json
+{"id":"req_zoom_toggle","method":"pane.zoom","params":{"pane_id":"w1:p1"}}
+{"id":"req_zoom_on","method":"pane.zoom","params":{"pane_id":"w1:p1","mode":"on"}}
+{"id":"req_zoom_off","method":"pane.zoom","params":{"pane_id":"w1:p1","mode":"off"}}
+```
+
+Omitting `pane_id` targets the server's active focused pane. The response is
+`type: "pane_zoom"` with `changed`, `zoom_changed`, `focus_changed`, optional
+`reason`, `pane_id`, `focused_pane_id`, `zoomed`, and `layout`. `changed` is
+true when either zoom state or focus changed. Reason values are `single_pane`,
+`already_zoomed`, and `already_unzoomed`.
+
+The CLI wrapper for `notification.show` is:
+
+```bash
+herdr notification show "build failed" --body "api workspace" --position top-left --sound request
+```
+
+Show a user notification through the configured toast delivery:
+
+```json
+{"id":"req_notify","method":"notification.show","params":{"title":"build failed","body":"api workspace","position":"top-left","sound":"request"}}
+```
+
+`title` is required and must contain visible text after control characters and repeated whitespace are removed. `body` is optional. Herdr collapses newlines, tabs, carriage returns, and repeated whitespace into spaces, then trims notification text to 80 characters for `title` and 240 characters for `body`. An empty sanitized `title` returns `invalid_params`. `position` is optional and applies only when `ui.toast.delivery = "herdr"`; desktop positions are relative to the full Herdr frame, and omitted positions use `ui.toast.herdr.position`. Terminal, system, and off delivery ignore `position`. `sound` is optional and can be `none`, `done`, or `request`; it defaults to `none` and plays only when the notification is shown.
+
+The response reports whether anything was shown:
+
+```json
+{"id":"req_notify","result":{"type":"notification_show","shown":true,"reason":"shown"}}
+```
+
+Possible reasons are `shown`, `disabled`, `rate_limited`, `no_foreground_client`, and `busy`. `disabled` means `ui.toast.delivery = "off"`. `busy` means an existing in-app toast was not replaced. Terminal and system delivery are best-effort through the current foreground attached Herdr client.
+
+Set or clear the foreground client's outer terminal window title:
+
+```json
+{"id":"req_title","method":"client.window_title.set","params":{"title":"herdr api"}}
+{"id":"req_title_clear","method":"client.window_title.clear","params":{}}
+```
+
+`client.window_title.clear` hands the title back to `ui.window_title`. The response is
+`type: "client_window_title"` with `changed` and reason `set`, `cleared`, or
+`no_foreground_client`.
+
+Worktree methods manage Git checkouts as Herdr workspaces. `worktree.create` creates a checkout and returns the new `workspace`, `tab`, `root_pane`, and `worktree` records. If the requested branch already exists locally, it checks out that branch; otherwise it creates the branch from the requested base or `HEAD`. `worktree.open` opens an existing checkout or returns the already-open workspace. `worktree.remove` runs `git worktree remove` against a linked child workspace and never deletes the branch.
+
+Create a worktree from a source workspace:
+
+```json
+{"id":"req_1","method":"worktree.create","params":{"workspace_id":"w1","branch":"worktree/api","focus":false}}
+```
+
+Open an existing checkout:
+
+```json
+{"id":"req_2","method":"worktree.open","params":{"workspace_id":"w1","branch":"worktree/api","focus":true}}
+```
+
+Remove a linked checkout:
+
+```json
+{"id":"req_3","method":"worktree.remove","params":{"workspace_id":"2","force":false}}
+```
+
+Use at most one of `workspace_id` or `cwd` for `worktree.list`, `worktree.create`, and `worktree.open`; omit both to use the active workspace. Use exactly one of `path` or `branch` for `worktree.open`. Raw socket `cwd` and `path` values must be absolute; the CLI expands relative `--cwd` and `--path` values before sending requests. Workspace responses include optional `worktree` provenance when a workspace belongs to a Herdr worktree group. Worktree commands can emit `workspace.updated` when an existing workspace gains or changes worktree provenance.
+
+Worktree commands also emit lifecycle events. `worktree.create` emits `workspace.created`, `tab.created`, `pane.created`, and `worktree.created`. `worktree.open` emits `worktree.opened`, and it also emits workspace/tab/pane creation events when it opens a new Herdr workspace. `worktree.remove` emits `worktree.removed`; if the linked workspace is still open, it also emits `workspace.closed`.
+
+`workspace.close` rejects closing a primary workspace while linked-worktree workspaces are open unless its params include `"close_group": true`, returning `workspace_group_close_required` when explicit group intent is missing. An explicit group close emits one `workspace.closed` event for each workspace it closes.
+
+## Containers
+
+`container.open` starts a shell inside a running Docker container. `target` nests the ordinary create or split params under one of `workspace`, `tab`, or `split`; the result is the same as the nested method's. `container` is a Compose `project/service`, or a container name or ID. The in-container directory is the `herdr.workdir` label or the image `WorkingDir`, never a bind-mount mapping of `cwd`.
+
+`ssh.container.open` takes the same params plus a required `host`: a `Host` alias from `~/.ssh/config` whose Docker holds the container. The `docker` CLI then runs over ssh through the shared connection ssh panes use, which needs a key-based or already-shared login (open an ssh pane to the host first otherwise). It is a separate method so that a server without it rejects the request instead of ignoring `host` and opening a local container.
+
+```json
+{
+  "id": "req_1",
+  "method": "container.open",
+  "params": {
+    "container": "myapp/web",
+    "target": { "tab": { "workspace_id": "w1", "focus": false } }
+  }
+}
+```
+
+`container.list` returns the running containers. `workspace_id` is optional and keeps only containers matching that workspace. `ssh.container.list` takes a required `host` and lists the Docker of that ssh host instead; those containers carry `ssh_host` and no `workspace_id`, so combining it with `workspace_id` returns an empty list.
+
+```json
+{ "id": "req_2", "method": "container.list", "params": { "workspace_id": "w1" } }
+```
+
+```json
+{
+  "id": "req_2",
+  "result": {
+    "type": "container_list",
+    "containers": [
+      {
+        "reference": "myapp/web",
+        "id": "3f2a9c...",
+        "name": "myapp-web-1",
+        "project": "myapp",
+        "service": "web",
+        "working_dir": "/home/me/myapp",
+        "workspace_id": "w1",
+        "is_default": true
+      }
+    ]
+  }
+}
+```
+
+`project`, `service`, `working_dir`, `workspace_id`, and `ssh_host` are omitted when unknown. Errors:
+
+| Code | Meaning |
+| --- | --- |
+| `invalid_container` | `container` is empty or malformed |
+| `container_not_found` | no such container, including stopped ones |
+| `container_unavailable` | Docker is missing, failed, or took longer than 5 seconds (20 seconds over ssh), or the ssh host needs a login first |
+| `invalid_ssh_host` | `host` of `ssh.container.open` or `ssh.container.list` is not a valid `Host` alias |
+| `platform_unsupported` | the server runs on Windows |
+
+Create and split params stay unchanged; the container reference travels only in `container.open` and `ssh.container.open`.
+
+## SSH hosts
+
+`ssh.open` starts a shell on a remote host over SSH. `host` is a `Host` alias from `~/.ssh/config`, optionally written as `user@alias`. `target` nests the ordinary create or split params under exactly one of `workspace`, `tab`, or `split`; the result is the same as the nested method's (`workspace_created`, `tab_created`, or `pane_info`).
+
+```json
+{
+  "id": "req_1",
+  "method": "ssh.open",
+  "params": {
+    "host": "prod",
+    "target": { "workspace": { "label": "prod", "focus": true } }
+  }
+}
+```
+
+`ssh.hosts` takes empty params and returns the literal `Host` aliases of `~/.ssh/config`.
+
+```json
+{ "id": "req_2", "method": "ssh.hosts", "params": {} }
+```
+
+```json
+{
+  "id": "req_2",
+  "result": {
+    "type": "ssh_hosts",
+    "hosts": [
+      { "alias": "prod", "hostname": "prod.example.com", "user": "deploy" },
+      { "alias": "lab" }
+    ]
+  }
+}
+```
+
+`hostname` and `user` are omitted when the alias's own `Host` block does not set them. Pane info includes `ssh_host`, the alias without any `user@` prefix. Errors:
+
+| Code | Meaning |
+| --- | --- |
+| `invalid_ssh_host` | `host` is empty, starts with `-`, or has characters outside `A-Z a-z 0-9 . _ @ -` |
+| `ssh_host_not_found` | no such literal `Host` alias in `~/.ssh/config` |
+| `ssh_unavailable` | the `ssh` client is not on `PATH`, or `~/.ssh/config` cannot be read |
+| `platform_unsupported` | the server runs on Windows |
+| `protected_host` | the alias starts with `[offhost] protected_host_prefix` |
+
+Create and split params stay unchanged; the SSH host travels only in `ssh.open`.
+
+Any request on this socket that would read or drive a pane on a protected host, or act on the tab or space that holds one, returns `protected_host`. Listings and `*.get` still describe the pane. See [Protected SSH hosts](/docs/configuration#protected-ssh-hosts).
+
+## Opening where a pane runs
+
+`tab.create` and `pane.split` always start a shell on the server's host. `tab.create_inherit` and `pane.split_inherit` start it where an existing pane's shell runs now: in the same container, over the same ssh login, or through the same remote Docker host. A pane counts as off-host only while its container or ssh shell is running; a restored pane that is still connecting gives a host one.
+
+`tab.create_inherit` takes the `tab.create` params plus an optional `source_pane_id`. Without it, the source is the focused pane of the target workspace (`workspace_id`, or the active workspace). `pane.split_inherit` takes the `pane.split` params, and the source is the pane being split. The results are the same as the plain methods'.
+
+```json
+{
+  "id": "req_1",
+  "method": "tab.create_inherit",
+  "params": { "workspace_id": "w1", "source_pane_id": "w1:p2", "label": "logs" }
+}
+```
+
+When the source runs on the host, both methods behave exactly like the plain ones. Otherwise the new shell reuses the source's stored launch, without asking Docker or ssh again, and starts in the directory the source's shell last reported (OSC 7). Without a report, or when that directory no longer exists, it starts in the source's original directory: a container's launch working directory, or the ssh login directory. An explicit `cwd` is a host path, as in `container.open`. For a container on this host, Herdr looks the container up again and maps that path through its bind mounts to pick the working directory, so the lookup can fail with a `container_not_found` or `container_unavailable` error. For ssh sources, an explicit `cwd` only sets the directory of the local `ssh` process and does not move the remote shell, and the reported directory still applies. For remote Docker sources, an explicit `cwd` likewise does not move the remote shell, and no reported directory is applied. A remote launch that fails returns the usual `tab_create_failed` or `pane_split_failed` error instead of falling back to a host shell.
+
+Clients check the endpoint's advertised methods first. Against a server that lacks these two methods, the TUI falls back to `tab.create` and `pane.split`, which open a host shell.
+
+## Pane recording
+
+When the session was started with `herdr --log <dir>`, pane info carries `recording` for each pane: `path` of the gzip-compressed asciicast file being written, and `input`, true when what is sent to the pane is recorded too. `dropped_bytes` appears once output was left out because the disk could not keep up, and `error` when recording stopped or never started for the pane. No event announces a new file or an error; read the pane again to see them.
+
+## Reconnecting panes
+
+After a server restart, restored container and ssh panes connect again on their own. When the `ssh` or `docker` process of such a pane exits with a nonzero code or a signal, the pane stays instead of closing, and its pane info carries `disconnected`, with `exit_code` when the process exited with one. `pane.reconnect` takes a `pane_id`, starts the connection again, and answers `ok`; a pane that is not disconnected returns `pane_not_disconnected`. A container pane looks its container up again first, so a recreated compose service is found by name.
+
+```json
+{ "id": "req_1", "method": "pane.reconnect", "params": { "pane_id": "w1:p2" } }
+```
+
+## Files
+
+`directory.list`, `directory.index`, and `pane.open_editor` back the TUI file viewer. They read the server's filesystem, so a remote client sees the same files. In all three, `workspace_id` and `pane_id` are optional: an explicit `pane_id` wins, otherwise the target is the focused pane of `workspace_id` or of the focused workspace. The root is the host directory a plain `tab.create` would open in from that pane, which for an ssh or container pane is its launch directory on the host. Without a live pane, the root is the workspace's new-terminal directory. Raw `path` values must be absolute.
+
+`directory.list` lists one directory, `path` or the root. Directories and links to directories come first, then names in case-insensitive order. `.git` is never listed. Dotfiles and ignored entries are returned with flags so that the client decides what to show; the 2,000-entry limit counts them.
+
+```json
+{ "id": "req_1", "method": "directory.list", "params": { "path": "/home/me/app" } }
+```
+
+```json
+{
+  "id": "req_1",
+  "result": {
+    "type": "directory_list",
+    "root": "/home/me/app",
+    "path": "/home/me/app",
+    "canonical": "/home/me/app",
+    "entries": [
+      { "name": "docs", "kind": "symlink", "target_kind": "dir", "hidden": false, "ignored": false },
+      { "name": "src", "kind": "dir", "hidden": false, "ignored": false },
+      { "name": ".env", "kind": "file", "size": 120, "hidden": true, "ignored": true }
+    ],
+    "truncated": false,
+    "pane_id": "w1:p1"
+  }
+}
+```
+
+`kind` is `file`, `dir`, `symlink`, or `other`. `target_kind` is what a symlink resolves to and is omitted for dangling links. `size` (regular files only) and `mtime` (milliseconds since the Unix epoch) are optional. `canonical` is the listed directory with symlinks resolved; a client compares it with ancestors to stop link loops. `ignored` comes from one `git check-ignore` call and is omitted outside a Git work tree. `truncated` is true when the directory held more entries than were returned, and `omitted` then says how many were left out. Names that are not valid UTF-8 cannot be written as JSON strings, so they are left out and counted in `unlistable`. `pane_id` names the live pane whose directory is `root`; it is omitted when there was none and `root` is the fallback directory.
+
+`directory.index` lists the files of the Git repository containing `path` or the root: tracked and untracked, non-ignored, relative to `repo_root`, sorted, at most 50,000. Nested repositories and submodules are left out, and so are paths that are not valid UTF-8. Outside a repository, `repo_root` is omitted and `entries` is empty.
+
+```json
+{ "id": "req_2", "method": "directory.index", "params": {} }
+```
+
+```json
+{
+  "id": "req_2",
+  "result": {
+    "type": "directory_index",
+    "repo_root": "/home/me/app",
+    "entries": [".env", "README.md", "src/main.rs"],
+    "truncated": false
+  }
+}
+```
+
+The Git calls of one request share a 5-second deadline. When Git is missing, refuses the repository, or runs out of time, the request still succeeds with `git_error` set and falls back to non-Git results: `ignored` is omitted, or the index is empty, with `truncated` set after a timeout. Set `trust_repository` to `true` to pass `safe.directory` for the discovered repository, as the worktree methods do.
+
+`pane.open_editor` takes a required absolute `path` to a file and runs `${EDITOR:-vi}` from the pane's shell environment in a zoomed overlay pane over the target. The result is `pane_info` for the editor pane. When the editor exits, the overlay closes and the previous focus and zoom return. A missing file is created only if the editor saves it.
+
+`pane.open_file` opens a file the same way, with the same target rules, and adds two optional parameters: `line` (1 or more) starts at that line by passing `+line` to programs known to accept it (such as `vi`, `vim`, `nvim`, `nano`, `emacs`, `less`, and `more`, but not their BusyBox applets); others open at the top, and `mode` is `editor` (the default) or `pager`. `pager` runs `$PAGER`, else `less`, else `more`, else `cat`; every pager but `less` is followed by a `[press Enter]` prompt, and GNU `less` gets `-+F`. It answers `not_found` for a missing file and `binary_file` for a file with a NUL byte in its first 8000 bytes. A directory is `invalid_params` in both modes. The result is `pane_info` for the overlay pane. The method is not advertised by a Windows server; a client that does not see it falls back to `pane.open_editor`, without the line and with the editor.
+
+```json
+{ "id": "req_3", "method": "pane.open_file", "params": { "path": "/home/me/app/src/main.rs", "line": 42, "mode": "pager" } }
+```
+
+`files.stat` takes a required absolute `path` and reports what a listing leaves out for that one path. The result has type `file_stat` and a `stat` object:
+
+```json
+{
+  "id": "req_4",
+  "result": {
+    "type": "file_stat",
+    "stat": { "path": "/home/me/app/src", "kind": "dir", "mtime": 1767225600000, "mode": 493, "owner": "me", "children": 12 }
+  }
+}
+```
+
+`kind` is as in `directory.list` and describes the path itself, so a symlink reports `symlink` with its stored `link_target`. `size` is present for regular files, `mtime` is in milliseconds since the Unix epoch, and `mode` is `st_mode & 0o7777` (setuid, setgid, and sticky included). `owner` is the account name, or the numeric uid when no account matches. `children` counts the direct entries of a directory, or of the directory a link reaches, leaving out `.git`; counting stops at 10,000 and then sets `children_limited` to `true`, which is otherwise omitted. Every field except `path` is optional, and a Windows server omits `mode` and `owner`. A relative or unreadable `path` answers `file_error`.
+
+`files.git_status` takes an absolute `root` inside a Git work tree and answers `files_git_status` with the work tree's `top` and an `entries` list of the changed paths below `root`: each has an absolute `path` and the two-letter `git status --porcelain` `code`, index state first (`" M"` modified in the work tree, `"A "` added, `"??"` untracked). A renamed path is listed by its new name. Outside a work tree it answers `file_error`.
+
+`file.diff` takes an absolute file `path` and answers `file_diff` with the unified `diff` against `HEAD`; a file Git does not track is shown as wholly added. A diff over 1 MiB is cut and `truncated` is true.
+
+`file.read_bytes` takes an absolute `path` and answers `file_bytes` with the file's `size` and its bytes base64-encoded in `data`, for files `file.read` refuses as not text. A file over 8 MiB answers `too_large`.
+
+These three read the server's own filesystem and are advertised with the file viewer.
+
+`files.search` matches may carry an optional `context`: `{ "before": [...], "after": [...] }` with up to two lines on each side of the hit, each cut to 200 characters, as they were when searched. Only the first 1,000 matches carry it, and older servers never send it.
+
+`pane.directory.list`, `pane.directory.index`, `pane.file.read`, `pane.file.stat`, `pane.directory.open_editor`, and `pane.directory.open_file` do the same for the filesystem a pane's shell sees when that shell runs over SSH or inside a container (including a container behind an SSH host). They exist beside the methods above because those mean "this host's filesystem" and their shapes are fixed. `pane_id` is required and must name a live off-host pane; a host pane gets `invalid_params`. `path` is an absolute POSIX path inside the pane's environment and may not contain `..`. The server runs a fixed POSIX `sh` script there (BusyBox is enough) over a non-interactive connection (`BatchMode`): `ssh_unavailable` means the host cannot be reached without a prompt, `container_unavailable` or `container_not_found` that docker cannot see the container, and `offhost_shell_unavailable` that the environment has no `sh`.
+
+Every result carries `location`: `{ "kind": "ssh" | "container", "ssh_host"?, "container"? }` (`ssh_host` is the alias, `container` the canonical name). `pane.directory.list` answers `pane_directory_list`, shaped like `directory_list` without `pane_id`. Its `root` is the pane's working directory (the cwd its shell reported over OSC 7, else the container's working directory, else the SSH login directory, else `/`) even when `path` is given. `size` and `mtime` are still omitted, `.git` is never listed, and `git_error` is `untrusted repository` when git refuses the repository. `pane.directory.index` answers `pane_directory_index`: the tracked and untracked files below `repo_root`, which is always present and, without git, the searched directory (up to 50,000 files, ignored ones included). `pane.file.read` answers `pane_file_document` with the same `document` as `file.read`. Its `revision` is a `cksum` digest; `revision` equal to the file's answers `unchanged` without content. `poll: true` marks a background refresh with a 5-second deadline instead of the usual one (5 seconds for a local container, 20 for SSH). `pane.directory.open_editor` runs the editor in the pane's own shell and login mode as a zoomed overlay, like `pane.open_editor`, and answers `pane_info` for the editor pane; the target must be the focused pane of the active workspace.
+
+`pane.file.write` takes `pane_id`, `path`, the `revision` that `pane.file.read` returned for the text being replaced, and the new `text`. It writes the file in place, keeping its mode and owner, and answers `pane_file_written` with `location`, `path` and the new `revision`. When the file no longer has `revision` it writes nothing and answers `conflict`, so an edit made meanwhile is not overwritten. It does not create files: a missing `path` answers `not_found`, a directory `file_error`, and a file the shell cannot write `permission_denied`.
+
+`pane.file.stat` answers `pane_file_stat` with `location` and the same `stat` as `files.stat`, read with `ls -ldn`, and `children` is counted from an unsorted `ls` cut at the limit. Its `owner` is always the numeric uid, `mtime` is present only where the environment has a `stat` command, and `children` is omitted for a directory that cannot be read. A missing `path` answers `not_found`, and a path behind a folder that cannot be searched answers `permission_denied`. For such a path `pane.directory.open_file` still opens the program, which reports the error itself. `pane.directory.open_file` is `pane.open_file` for an off-host pane: it takes `pane_id`, `path`, and the optional `line` and `mode`, uses the login environment's `EDITOR` and `PAGER`, and answers `pane_info`. Both are advertised only by Unix servers; a client that does not see `pane.directory.open_file` falls back to `pane.directory.open_editor`.
+
+Errors:
+
+| Code | Meaning |
+| --- | --- |
+| `invalid_params` | `path` is relative, `pane.open_editor` or `pane.open_file` got a directory, or `pane_id` is not in `workspace_id` |
+| `not_found` | the `path` of `directory.list` or `directory.index` does not exist, or the file for `mode: "pager"` does not exist |
+| `binary_file` | the file for `mode: "pager"` has a NUL byte in its first 8000 bytes |
+| `not_a_directory` | `directory.list` got a file |
+| `permission_denied` | the directory cannot be read |
+| `directory_read_failed` | another filesystem error |
+| `directory_busy` | 8 directory reads are already running; retry shortly |
+| `file_error` | `files.stat` got a relative path or could not read `path`, or `files.git_status` got a `root` outside a Git work tree |
+| `conflict` | `pane.file.write` found the file changed since it was read |
+| `too_large` | `file.read_bytes` got a file over 8 MiB |
+| `workspace_not_found`, `pane_not_found` | the target does not exist, or `pane.open_editor` or `pane.open_file` found no focused pane |
+| `stale_pane_target` | the `pane.open_editor` or `pane.open_file` target is not the focused pane of the active workspace |
+| `pane_not_live` | the `pane.open_editor` or `pane.open_file` target has no running shell, for example after a failed restore |
+| `editor_failed` | the editor pane could not be started |
+| `platform_unsupported` | the server runs on Windows, which also leaves these methods out of what it advertises to TUI clients |
+
+### Uploads
+
+`pane.upload.begin`, `pane.upload.write`, `pane.upload.finish`, and `pane.upload.cancel` copy files a client holds into the environment a pane's shell sees: the server host, a container, or an SSH host. `herdr pane upload` and drops in the TUI use them. Nothing is visible in the destination until finish publishes everything at once; a failed, cancelled, or abandoned upload leaves nothing behind.
+
+```json
+{ "id": "u1", "method": "pane.upload.begin", "params": { "pane_id": "w1:p2", "names": ["notes.txt", "assets"], "entries": 3, "bytes": 2048 } }
+```
+
+`begin` takes a `pane_id` (a workspace pane) or a `terminal_id` (a popup or a directly attached terminal), or neither for the server's own filesystem, in which case `destination` is required. `destination` is an absolute directory in that environment; without it the files go to the pane's working directory (OSC 7, then the container's working directory), else the remote home directory. `names` lists the 1 to 1,024 top-level names (each at most 255 bytes, without `/` or control characters, and not starting with `.herdr-upload-`), and `entries` and `bytes` declare the totals. It answers `pane_upload_started` with `upload_id`, `location` (`kind` is also `host` here), the resolved `destination`, the `conflicts` among `names` that already exist there, `chunk_bytes` (524,288), and `window` (2).
+
+Each `write` carries `upload_id`, a `/`-separated `path` starting with one of the names, a base64 `data` chunk of at most `chunk_bytes` decoded bytes, its `offset`, and `last` on the final chunk of a file. The first chunk of a path also carries `entry`: `kind` (`file`, `directory`, or `symlink`), `mode` (permission bits up to `0o777`), optional `mtime` in Unix seconds, `size` for files, and `link_target` for links. Parents come before their children and a file's chunks are sent in order. Write answers `pane_upload_progress` with `received_entries` and `received_bytes`. At most `window` writes may be unanswered on one ordered stream; a client that opens a new socket per request, like the CLI, sends one at a time.
+
+`finish` takes `upload_id` and `collision`: `fail` publishes nothing when a name exists and keeps the upload open for another finish, `rename` publishes `name (1).ext`, and `replace` replaces existing entries, directories as a whole. It answers `pane_upload_finished` with `location`, `destination`, the published absolute `paths` in the order of `names`, and `warnings` such as a modification time that could not be set. `cancel` takes `upload_id` and answers `ok`. An upload also ends when its pane or popup closes, its client disconnects, a server handoff starts, or nothing arrives for 10 minutes before the first write or 2 minutes between writes. The server allows 4 uploads at a time, 2 per client, of at most 16 GiB and 100,000 entries each.
+
+| Code | Meaning |
+| --- | --- |
+| `invalid_params` | a path, name, chunk, offset, or entry header is not valid, or a write came out of order |
+| `upload_too_large` | the declared or received totals pass the server's limits or the declaration |
+| `upload_busy` | too many uploads, or more writes than `window` |
+| `upload_not_found`, `upload_cancelled` | the upload ended, expired, or belongs to another client |
+| `upload_conflict` | `collision` was `fail` and a name exists; the message names them |
+| `upload_failed` | writing, publishing, or rolling back failed; the message has the details |
+| `stale_pane_target` | the pane's environment changed or the pane ended during the upload |
+| `not_found`, `not_a_directory`, `permission_denied` | the destination directory is missing, not a directory, or not writable |
+| `container_unavailable`, `container_not_found`, `offhost_shell_unavailable` | as for `pane.directory.*` |
+| `ssh_unavailable` | the SSH pane's connection is not shared (ControlMaster), or the host cannot be reached |
+| `platform_unsupported` | a container or SSH destination on a Windows server |
+
+Shell-mode TUI clients send these requests as `endpoint.upload.request.v1` endpoint controls and use them only when the server advertises all four methods and the `pane_upload_control` capability; a direct attach asks with `endpoint.upload.probe.v1`. Without them, drops paste the local path as before.
+
+### Downloads
+
+`pane.download.begin`, `pane.download.read`, and `pane.download.cancel` stream files and folders out of the environment a pane's shell sees (the server host, a container, or an SSH host) to a client. `herdr pane download` and `download…` in the file workbench use them. The server keeps no copy of the bytes on its disk and reads the source only as fast as the client asks, one answer per `read`. The client assembles the tree and publishes it when the stream ends.
+
+```json
+{ "id": "d1", "method": "pane.download.begin", "params": { "pane_id": "w1:p2", "paths": ["/etc/hosts", "/var/log/app"], "max_bytes": 131072 } }
+```
+
+`begin` takes an optional `pane_id` (a workspace pane); without it the source is the server's own filesystem. `paths` lists 1 to 1,024 absolute paths in that environment, each at most 4,096 bytes and 256 KiB together, without `..` or control characters. Their last components become the top-level names, which must be unique and valid (at most 255 bytes, not starting with `.herdr-upload-`). A top-level symbolic link is followed and its target's content is saved; links inside folders stay links. `max_bytes` caps the decoded data one answer carries (default and ceiling 524,288; 0 is refused). It answers `pane_download_started` with `download_id`, `location`, `names`, the estimates `entries` and `bytes` from a walk made before it returns, `chunk_bytes`, and `window` (2).
+
+`read` takes `download_id` and `seq`, starting at 0 and increasing by one: each read takes the next part of the stream, so a stream is ordered and at most `window` reads may be unanswered (a client that opens a new socket per request, like the CLI, sends one at a time). It answers `pane_download_chunk` with `seq`, `records`, `sent_entries`, `sent_bytes`, `done`, and `warnings`. A record has the shape of a `pane.upload.write`: a `/`-separated `path` starting with one of the names, `entry` on the first record of a path, `offset`, base64 `data`, and `last`. Directories and links are one record. Parents come before their children. `records` may be empty while the source is slow (a heartbeat, after at most 25 seconds). The final answer has `done: true` and no records, and carries `warnings`: skipped entries and other non-fatal problems, at most 32 KiB, with control characters escaped. A read with the wrong `seq` is refused with `invalid_params` and the session continues; after `done` or an error that ends the session, reads that were already in flight get `download_not_found` or `download_cancelled`, and a client drops them.
+
+`cancel` takes `download_id` and answers `ok`. A download also ends when its pane closes or changes environment, its client disconnects, a server handoff starts, nothing is read for 120 seconds before the first read or between reads, or the source stops sending for 120 seconds. The server allows 4 downloads at a time, 2 per client, of at most 16 GiB and 100,000 entries each.
+
+| Code | Meaning |
+| --- | --- |
+| `invalid_params` | a path or name is not valid, a count or length is over the limit, `max_bytes` is 0, a top-level item is a FIFO, socket, or device, or `seq` is wrong |
+| `not_found`, `permission_denied` | a path is missing or cannot be read when the download begins |
+| `download_too_large` | the walk or the stream passes 16 GiB or 100,000 entries |
+| `download_busy` | too many downloads, or more reads than `window` |
+| `download_not_found`, `download_cancelled` | the download ended, expired, or belongs to another client |
+| `download_source_changed` | a file changed, vanished, or could not be read while it was streamed |
+| `download_failed` | the source stopped sending, its output was malformed, or the answer did not fit a frame; the message has the details |
+| `stale_pane_target` | the pane's environment changed or the pane ended during the download |
+| `container_unavailable`, `container_not_found`, `offhost_shell_unavailable` | as for `pane.directory.*` |
+| `ssh_unavailable` | the SSH pane's connection is not shared (ControlMaster), or the host cannot be reached |
+| `platform_unsupported` | a container or SSH source on a Windows server |
+
+Shell-mode TUI clients send these requests as `endpoint.download.request.v1` endpoint controls, with answers in `endpoint.download.response.v1`, and use them only when the server advertises all three methods and the `pane_download_control` capability. Without them the `download…` menu item says `this server cannot send files; update Herdr there`.
+
+### Previews
+
+`preview.start`, `preview.list`, and `preview.stop` serve a folder to a browser on the server's loopback with live reload; `herdr preview` and `preview in browser` in the file workbench use them.
+
+```json
+{ "id": "p1", "method": "preview.start", "params": { "pane_id": "w1:p2", "root": "/srv/site", "entry": "/srv/site/docs/README.md" } }
+```
+
+`start` takes an optional `pane_id`; without it, or for a pane whose shell runs on the server host, `root` is on the server's filesystem, and for a container or SSH pane it is read in that pane's environment. `root` is absolute; `entry` is an optional absolute path under it. It answers `preview_started` with `preview`: `preview_id`, `root`, `location` (absent for the server host), `port`, and `url`. The URL carries a session token in its path, so treat it as a secret. Starting the same root in the same place again answers with the running preview. `list` answers `preview_list` with `previews`; their `url` opens the root. `stop` takes `preview_id` and answers `preview_stopped`.
+
+| Code | Meaning |
+| --- | --- |
+| `invalid_params` | `root` is not absolute, contains `..`, or is not a folder on the server host, or `entry` is not under `root` |
+| `not_found` | `root` does not exist on the server host |
+| `pane_not_found`, `pane_not_live` | the pane is unknown or has no running shell |
+| `preview_not_found` | no running preview has that id |
+| `preview_failed` | the server could not listen on loopback |
+| `platform_unsupported` | a container or SSH pane on a Windows server |
+
+Read failures in a container or over SSH show in the browser as the page, not as API errors.
+
+### Assists
+
+`assist.products`, `assist.list`, `assist.start`, and `assist.refresh` open a coding-agent CLI of the server's machine next to a pane, to advise on what the pane shows; `herdr assist` uses them.
+
+```json
+{ "id": "a1", "method": "assist.start", "params": { "pane_id": "w1:p2", "product": "codex", "placement": "auto" } }
+```
+
+`products` answers `assist_products` with `products`: `product` (`claude`, `codex`, or `copilot`) and the `path` found on the server's `PATH`. `start` takes `pane_id`, an optional `product` (default: the first found), `placement` (`auto`, `right`, or `below`; default `auto`), and `focus` (default `true`). It answers `assist_started` with `assist` and `created`; `created` is `false` when the pane already had an assist, which is focused instead. `assist` has `pane_id` (the assist's pane), `target_pane_id` (absent once the read pane has closed), `product`, and `context_path`, the file the assist reads. `refresh` takes the assist or the pane it reads, writes the file again, sends the assist one line through the `agent.prompt` path, and answers `assist_refreshed`; it refuses what `agent.prompt` refuses. `list` answers `assist_list` with `assists`. `task.submit` refuses an assist with `assist_not_task_target`.
+
+| Code | Meaning |
+| --- | --- |
+| `pane_not_found` | the pane is unknown |
+| `pane_is_assist` | `start` named an assist's own pane |
+| `assist_product_not_found` | the CLI is not on the server's `PATH`; the message lists what was found |
+| `assist_context_failed` | the server could not write the context file |
+| `assist_start_failed` | the CLI could not be started |
+| `assist_not_found` | the pane has no assist, or the assist has closed |
+| `assist_target_closed` | the pane the assist reads has closed |
+
+### Agent usage
+
+`agent.usage` and `agent.report_usage` carry the 5-hour and 1-week usage shown in the sidebar; `herdr agent usage` and `herdr agent report-usage` use them.
+
+```json
+{ "id": "u1", "method": "agent.report_usage", "params": { "pane_id": "w1:p2", "agent": "claude", "windows": [{ "window_minutes": 300, "used_percent": 42, "resets_at": 1796301952 }] } }
+```
+
+`usage` takes no params and answers `agent_usage` with `accounts`, one for each account with a running `claude` or `codex` agent: `agent`, `account_label`, `account_id` (absent until Herdr has read the account), `locations` (ids as `agent list --location` takes), and `windows`. `report_usage` takes `pane_id`, `agent` (`claude` or `codex`), and `windows`, records them for the account where that pane runs, and answers `ok`. A window with an earlier reset than the one Herdr has is ignored. It refuses an unknown `agent` with `invalid_agent`. A pane that no longer exists counts as this host, as only local processes reach the socket; a Claude Code background session keeps the pane id of the pane that started it.
+
+## Prompt tasks
+
+`agent.prompt` reports that the text reached the pane, not that the agent took it. `task.submit` takes the same `target` and `text` and returns a task that Herdr follows until the agent's turn ends:
+
+```json
+{ "id": "1", "method": "task.submit", "params": { "target": "reviewer", "text": "fix the failing test" } }
+```
+
+The result is `task_info` with a `task` object: `task_id` (`t_<n>`, numbers continue across server restarts), `state`, `target`, `terminal_id`, `pane_id`, `location`, `text`, `evidence`, `created_at_ms`, `submitted_at_ms`, `finished_at_ms`, `reason`, `key`, `result_path`, `requester_terminal_id`, and `parent_task_id`. `task.submit` refuses what `agent.prompt` refuses, with the same error codes, and records nothing then.
+
+To retry safely after a lost connection or a timeout, pass a `key` (1 to 256 bytes). A second `task.submit` with the same `key`, `target`, and `text` returns the first task and sends nothing, even when the agent now waits for input or its pane is gone. The same `key` with another `target` or `text` fails with `task_key_conflict`. Herdr keeps a key as long as it keeps its task.
+
+```json
+{ "id": "2", "method": "task.submit", "params": { "target": "reviewer", "text": "fix the failing test", "key": "run42/fix" } }
+```
+
+With `"result_file": true`, Herdr adds one line to the prompt that asks the agent to write only its result to `result_path`, a file on the task's location (a new folder named `herdr-task-<random>` for each task, in the system temp folder for a local pane, or in `/tmp` over ssh or in a container). Herdr creates the local folder for your user only, and refuses the task with `task_result_folder_unsafe` when it cannot. The agent creates the remote folder. Herdr removes a local result file when it drops the finished task from its list; remote files stay until the remote host cleans its temp folder. `text` keeps the text you sent. When the task finishes, Herdr copies the first 64 KiB of the result file into its task list, so the result stays readable after the temp folder is cleaned, the remote host is gone, or the server restarts. After the task finishes, `task.result` returns `task_result` with `task_id`, `source`, `path`, `text`, and `truncated` (present and `true` when the copy holds only the first 64 KiB): `source` is `file` when the copy or the result file was read, and `screen` when Herdr returned the last 40 lines of the agent pane as they were when the task ended, because no file was asked for or the agent did not write it. When a result file was asked for but could not be read, `file_error` says why. `task.result` fails with `task_not_finished` while the task runs, and with `task_result_unavailable` when there is no file and no screen was saved, for example because the pane closed first.
+
+```json
+{ "id": "3", "method": "task.result", "params": { "task_id": "t_4" } }
+```
+
+`requested_by` names the pane that asks; the CLI fills it from `HERDR_PANE_ID`. Herdr records that pane's terminal as `requester_terminal_id` and, when the pane runs a task at that time, that task as `parent_task_id`. A pane Herdr does not know records nothing. `task.submit` fails with `task_cycle` when the target is the asking pane, or already waits for it through running or queued tasks, because neither task could then start.
+
+| `state` | Meaning |
+| --- | --- |
+| `queued` | The agent is not `idle` or `done`, or another task is ahead; nothing was sent yet |
+| `submitted` | Written to the pane; waiting for the agent to react |
+| `running` | The agent became `working` after the send |
+| `needs_input` | The agent became `blocked` after the send |
+| `completed` | The agent became `idle` or `done` after it took the task |
+| `stalled` | No `working` or `blocked` within 5 seconds; the next task can start |
+| `lost` | The write failed, the pane closed, or the agent ended |
+| `cancelled` | Removed from the queue before it was sent |
+
+Each agent terminal runs one task at a time; later ones wait in order and go out when the agent is `idle` or `done`. Only a state change after the send counts, so the end of an earlier turn never completes a task. `evidence` is `hook` when a lifecycle hook of an official integration reported that change and `screen` when screen detection did. `completed` means the turn ended; it does not judge the work. A late reaction does not revive a `stalled` task.
+
+`task.wait` takes `task_id`, optional `until` (a list of states), and optional `timeout_ms`. It answers `task_info` when the task finishes or reaches a state in `until`, and `timeout` when the time runs out first; the task itself keeps going. `task.get` takes `task_id`. `task.list` returns the tasks oldest first; `location` keeps the tasks at that location id, where `ssh:<alias>` also keeps the containers reached through it. `task.cancel` takes `task_id` and works only on a `queued` task; other states return `task_already_sent`. An unknown id returns `task_not_found`. Herdr keeps the last 200 finished tasks and saves the task list to `tasks.json` beside `session.json`, readable by your user only, so finished tasks and their results survive a server restart. A task that had not finished when the server stopped comes back as `lost` with the reason `the server stopped before the task finished`; Herdr does not send it again. When an update replaces the server without stopping the panes, the new server keeps unfinished tasks as they were, because the agents keep running. A retry with the `key` of a kept task still returns that task.
+
+Subscribe to `task.updated` to receive the `task` object on each change.
+
+## Agent view queries
+
+`agent.view.set` installs one transient declarative projection for the built-in
+Agents view. The projection is reevaluated whenever agent facts or current UI
+context change. It controls the expanded and collapsed sidebar, mobile Agents
+list, mouse targets, indexed focus, and next/previous Agent navigation. It does
+not change `agent.list`, notifications, detection, or global attention counts.
+
+Show agents in the currently presented Space or agents needing attention
+elsewhere, then order by attention and most recent state transition:
+
+```json
+{
+  "id": "view_set",
+  "method": "agent.view.set",
+  "params": {
+    "source": "plugin:example.agent-views",
+    "label": "focus",
+    "filter": {
+      "op": "any",
+      "filters": [
+        {
+          "op": "eq",
+          "field": "workspace_id",
+          "value": {"context": "current_workspace_id"}
+        },
+        {
+          "op": "in",
+          "field": "status",
+          "values": ["blocked", "done"]
+        }
+      ]
+    },
+    "sort": [
+      {"field": "attention", "order": "desc"},
+      {"field": "state_change_seq", "order": "desc"}
+    ]
+  }
+}
+```
+
+Filter nodes use `op` values `all`, `any`, `not`, `eq`, `in`, or `exists`.
+Built-in filter fields are `status`, `workspace_id`, `tab_id`, `pane_id`,
+`agent`, `seen`, and `state_change_seq`. Use `{"token":"name"}` as a field to
+filter plugin-reported pane metadata. Values are strings, booleans, unsigned
+numbers, or a context object. Context values are `current_workspace_id` and
+`current_tab_id`, and may only be compared to the matching ID field. In a
+saved-machine client, the selected server's view applies to the combined agent
+list. Current workspace and tab context includes that selected machine, so an
+identical ID on another machine does not match; independent filter branches,
+such as `status` being `blocked`, still match agents on any connected machine.
+Effective status values are `idle`, `working`, `blocked`, `done`, and `unknown`;
+`done` means idle and not yet seen.
+
+Sort fields are `workspace_order`, `tab_order`, `pane_order`, `attention`,
+`status`, `agent`, `seen`, `state_change_seq`, or `{"token":"name"}`. Sorts are
+stable, evaluated in order, and accept `asc` or `desc`. Missing values stay
+after present values. When `sort` is omitted, the existing
+`ui.agent_panel_sort` policy remains active. A custom sort temporarily replaces
+that policy without rewriting config.
+
+`source` identifies the owner. Plugins use `plugin:<HERDR_PLUGIN_ID>`; Herdr
+rejects plugin-owned sets when that plugin is missing or disabled. Other callers
+may use their own non-`plugin:` source. A successful set atomically replaces the
+previous view. The view lasts until it is cleared, replaced, its owning plugin
+is disabled, unlinked, or uninstalled, or the server exits. Plugins that want
+durable behavior should save the query under `HERDR_PLUGIN_STATE_DIR` and
+reapply it from a `[[startup]]` hook.
+
+Clear unconditionally, or only when the named source still owns the view:
+
+```json
+{"id":"view_clear","method":"agent.view.clear","params":{}}
+{"id":"view_clear_owned","method":"agent.view.clear","params":{"source":"plugin:example.agent-views"}}
+```
+
+A source mismatch leaves the active view unchanged. Set and clear responses use
+`type: "agent_view"` and report `active`, `source`, and optional `label`.
+
+## Plugin APIs
+
+The plugin API is an early interface for executable workflow tools. A plugin is
+a package with a `herdr-plugin.toml` manifest. The manifest declares startup
+hooks, shareable actions, event hooks, terminal pane entrypoints, and link
+handlers. Startup hooks run once after restore when the API is ready.
+Actions and panes are manifest-only; runtime action registration and runtime
+argv pane creation are not part of v1.
+
+Installed and linked plugins persist across restarts. Herdr writes a
+`plugins.json` registry file alongside `session.json` on `plugin.link`,
+`plugin.unlink`, `plugin.enable`, and `plugin.disable`. The
+`herdr plugin install` and `herdr plugin link` CLIs also write the same registry
+when Herdr is not running, then startup loads it automatically. On startup,
+Herdr re-reads each manifest from its original path; if the file is missing or
+unparseable, the entry is kept with a `warnings` field so `plugin.list` surfaces
+it.
+
+Herdr validates event hook `on` values against known event names at link time.
+An unrecognised name does not block the link, but the returned plugin info
+includes a warning (e.g. `"unknown event 'worktree.craeted'"`). Check the
+`warnings` field in the `plugin.link` and `plugin.list` responses.
+
+Link a local plugin manifest:
+
+```json
+{"id":"req_plugin_link","method":"plugin.link","params":{"path":"/path/to/plugin","enabled":true}}
+```
+
+`plugin.link` also accepts optional `source` metadata. The CLI uses this when it installs from GitHub so `plugin.list` can show origin, requested ref, resolved commit, and managed checkout path:
+
+```json
+{"id":"req_plugin_link","method":"plugin.link","params":{"path":"/managed/plugin/herdr-plugin.toml","enabled":true,"source":{"kind":"github","owner":"ogulcancelik","repo":"herdr-plugin-examples","subdir":"worktree-bootstrap","requested_ref":"main","resolved_commit":"abc123","managed_path":"/data/plugins/github/<managed-checkout>","installed_unix_ms":1780000000000}}}
+```
+
+The path can be a plugin directory containing `herdr-plugin.toml` or a direct
+manifest path. The manifest shape is:
+
+```toml
+id = "example.worktree-bootstrap"
+name = "Worktree Bootstrap"
+version = "0.1.0"
+min_herdr_version = "0.7.0"
+description = "Prepare new worktrees"
+platforms = ["linux", "macos", "windows"]
+
+[[build]]
+command = ["bun", "install"]
+
+[[actions]]
+id = "bootstrap"
+title = "Bootstrap worktree"
+contexts = ["workspace"]
+command = ["bun", "run", "bootstrap.ts"]
+
+[[events]]
+on = "worktree.created"
+command = ["bun", "run", "bootstrap.ts"]
+
+[[panes]]
+id = "board"
+title = "Worktree board"
+placement = "overlay"
+command = ["bun", "run", "board.ts"]
+
+[[link_handlers]]
+id = "github-issue"
+title = "Open GitHub issue"
+pattern = "^https://github\\.com/[^/]+/[^/]+/(issues|pull)/[0-9]+$"
+action = "bootstrap"
+```
+
+`min_herdr_version` is required. The server refuses to link a plugin when the
+field is missing, invalid, or newer than the running Herdr binary.
+
+Declare `platforms` at the top level with the OS identifiers (`linux`, `macos`,
+`windows`) your plugin supports. Omitting `platforms` is allowed for local
+development. `plugin.link` succeeds, but the response includes a warning.
+Individual build commands, actions, event hooks, panes, and link handlers can
+declare their own `platforms` to override the plugin-level list; if omitted they
+inherit from the plugin. Invoking an action or opening a pane whose effective
+platforms do not include the current OS returns a `platform_unsupported` error.
+
+List, enable, disable, or unlink linked plugins:
+
+```json
+{"id":"req_plugin_list","method":"plugin.list","params":{}}
+{"id":"req_plugin_disable","method":"plugin.disable","params":{"plugin_id":"example.worktree-bootstrap"}}
+{"id":"req_plugin_enable","method":"plugin.enable","params":{"plugin_id":"example.worktree-bootstrap"}}
+{"id":"req_plugin_unlink","method":"plugin.unlink","params":{"plugin_id":"example.worktree-bootstrap"}}
+```
+
+Actions are resolved from the linked manifest. `plugin.action.list` returns all actions across installed plugins; pass `plugin_id` to filter.
+
+```json
+{"id":"req_plugin_actions","method":"plugin.action.list","params":{}}
+{"id":"req_plugin_actions_filtered","method":"plugin.action.list","params":{"plugin_id":"example.worktree-bootstrap"}}
+```
+
+`plugin.action.list` returns each action's effective `platforms` after applying
+plugin-level inheritance.
+
+Invoke an action by its qualified id or bare action id:
+
+```json
+{"id":"req_plugin_invoke","method":"plugin.action.invoke","params":{"action_id":"example.worktree-bootstrap.bootstrap","context":{"invocation_source":"keybinding"}}}
+```
+
+`plugin.action.invoke` resolves the manifest action, starts the manifest
+command, and returns the Herdr-built invocation context plus the started command
+log record. Missing context fields are filled from the active workspace, tab,
+focused pane, worktree provenance, and request id. Invoking an action from a
+disabled plugin returns a `plugin_disabled` error.
+
+Herdr injects `HERDR_SOCKET_PATH`, `HERDR_BIN_PATH`, `HERDR_ENV=1`,
+`HERDR_PLUGIN_ID`, `HERDR_PLUGIN_ROOT`, `HERDR_PLUGIN_CONFIG_DIR`,
+`HERDR_PLUGIN_STATE_DIR`, `HERDR_PLUGIN_CONTEXT_JSON`, and available
+`HERDR_WORKSPACE_ID`, `HERDR_TAB_ID`, and `HERDR_PANE_ID` values. Action
+commands also receive `HERDR_PLUGIN_ACTION_ID`; event hooks receive
+`HERDR_PLUGIN_EVENT` and `HERDR_PLUGIN_EVENT_JSON`; pane commands receive
+`HERDR_PLUGIN_ENTRYPOINT_ID`.
+
+List recent action and event command logs:
+
+```json
+{"id":"req_plugin_logs","method":"plugin.log.list","params":{"plugin_id":"example.worktree-bootstrap","limit":20}}
+```
+
+Event hooks run for enabled installed plugins when Herdr emits a matching event
+name such as `worktree.created`.
+
+There is no Herdr-managed plugin storage API in v1. `HERDR_PLUGIN_CONFIG_DIR`
+and `HERDR_PLUGIN_STATE_DIR` are path discovery only; plugins own their files,
+schemas, migrations, and cleanup.
+
+Open a managed terminal UI:
+
+```json
+{"id":"req_plugin_pane","method":"plugin.pane.open","params":{"plugin_id":"example.board","entrypoint":"board","placement":"zoomed","target_pane_id":"w1:p1","env":{"HERDR_ROLE":"board"},"focus":true}}
+```
+
+`plugin.pane.open` requires an installed, enabled, platform-compatible plugin,
+then launches the requested manifest `[[panes]]` entrypoint as an argv-backed
+terminal pane. Manifest pane `placement` defaults to `overlay`; request
+`placement` overrides the manifest with `overlay`, `popup`, `split`, `tab`, or
+`zoomed`. Overlay and popup placements use the active tiled pane as launch
+context. Popup terminals are session-modal and do not change the tab layout;
+optional `width` and `height` fields set their outer size as terminal cells or
+percentages such as `"80%"`. Omitted dimensions default to half the terminal
+size, with too-small values clamped to the popup minimum. A popup has no pane
+ID, remains outside all `pane.*` and agent APIs, emits no pane lifecycle events,
+leaves plugin focus context on the underlying tiled pane, and does not export
+`HERDR_PANE_ID` to its process. Popup launch returns `ok`; `popup.close` closes
+the active popup and returns
+`popup_not_open` when none exists. Split and zoomed panes target an existing
+pane; tab panes can target a workspace. Split, tab, zoomed, and overlay panes
+behave like normal Herdr panes, and `plugin.pane.focus` and `plugin.pane.close`
+continue to operate on those panes.
+
+## Socket transport
+
+Herdr uses newline-delimited JSON over a local socket. On Unix, that socket is a
+Unix domain socket. On Windows, it is a named pipe.
+
+Send one request per line:
+
+```json
+{"id":"req_1","method":"ping","params":{}}
+```
+
+A successful response includes the same `id`:
+
+```json
+{"id":"req_1","result":{"type":"pong"}}
+```
+
+For request lines that reach JSON decoding, error responses also echo the request's
+`id`, including when the method or parameters are invalid. If the JSON is invalid
+or has no unambiguous top-level string `id`, the error response uses an empty `id`.
+Transport errors, such as invalid UTF-8, can close the connection without a response.
+
+Event subscriptions keep the connection open after the initial response.
+
+## Socket paths
+
+The default socket lives under your Herdr config directory.
+
+Named sessions have separate sockets:
+
+```text
+~/.config/herdr/herdr.sock
+~/.config/herdr/sessions/<name>/herdr.sock
+```
+
+Resolution order:
+
+1. explicit CLI `--session <name>`
+2. `HERDR_SOCKET_PATH`
+3. `HERDR_SESSION=<name>`
+4. default session socket
+
+Use `HERDR_SOCKET_PATH` only for low-level overrides.
+
+For plugins, prefer invoking `HERDR_BIN_PATH` and the CLI wrappers when you need
+portable Windows behavior. Raw socket clients are responsible for using the
+platform-native local socket form.
+
+## Agent state reporting
+
+Integrations report agent state with `pane.report_agent`.
+
+```json
+{
+  "id": "req_1",
+  "method": "pane.report_agent",
+  "params": {
+    "pane_id": "w1:p1",
+    "source": "custom:docs",
+    "agent": "docs-bot",
+    "state": "working",
+    "message": "building docs"
+  }
+}
+```
+
+`state` carries semantic agent state and affects waits, notifications, and
+rollups. Report display-only values separately through metadata.
+
+Session-only official integrations report native session references with `pane.report_agent_session`. State-reporting integrations can still include native session references in `pane.report_agent`. State-independent session reports do not affect waits, notifications, or rollups.
+
+```json
+{
+  "id": "req_2",
+  "method": "pane.report_agent_session",
+  "params": {
+    "pane_id": "w1:p1",
+    "source": "herdr:codex",
+    "agent": "codex",
+    "agent_session_id": "..."
+  }
+}
+```
+
+Both methods accept an optional `resume_argv` array with the command that resumes the reporter's current session after a Herdr server restart. Its first element must be a plain command name, not a path. It allows at most 64 elements and 8 KiB in total, and no element may contain an apostrophe or control character; invalid values fail with `invalid_resume_argv` and the report is not applied. A custom agent must hold the pane through `pane.report_agent` before it can attach a command; otherwise the request fails with `resume_not_accepted`. Herdr keeps the command only while the same `source` and `agent` hold the pane, and it takes precedence over Herdr's built-in resume command for that agent. Older Herdr versions ignore the field.
+
+```json
+{
+  "id": "req_3",
+  "method": "pane.report_agent_session",
+  "params": {
+    "pane_id": "w1:p1",
+    "source": "custom:my-agent",
+    "agent": "my-agent",
+    "agent_session_id": "...",
+    "resume_argv": ["my-agent", "--resume", "..."]
+  }
+}
+```
+
+`pane.get`, `pane.list`, `agent.get`, and `agent.list` expose a read-only `agent_session` object when Herdr has a stored native session reference:
+
+```json
+{
+  "agent_session": {
+    "source": "herdr:codex",
+    "agent": "codex",
+    "kind": "id",
+    "value": "..."
+  }
+}
+```
+
+If no native session reference is stored, the field is omitted.
+
+`pane.get`, `pane.list`, `agent.get`, and `agent.list` also expose `foreground_cwd` when Herdr can resolve the cwd of the process currently controlling the pane PTY. The existing `cwd` field remains the pane/workspace cwd used for labels, follow-cwd behavior, and restored session state.
+
+`PaneInfo` and `AgentInfo` expose optional `terminal_title` and `terminal_title_stripped` fields. `terminal_title` is the latest OSC 0/2 title after safety normalization. `terminal_title_stripped` removes one recognized leading activity or spinner glyph and following whitespace. These server-owned values are ephemeral across a cold restart and are independent of the metadata `title` and semantic agent state.
+
+Use `pane.report_metadata` when a user hook wants to customize presentation without taking over lifecycle state from a Herdr integration.
+
+```json
+{
+  "id": "req_2",
+  "method": "pane.report_metadata",
+  "params": {
+    "pane_id": "w1:p1",
+    "source": "user:claude-title",
+    "agent": "claude",
+    "title": "Refactor auth middleware",
+    "display_agent": "Claude: auth",
+    "state_labels": {
+      "working": "refactoring auth",
+      "idle": "ready",
+      "done": "review ready"
+    },
+    "tokens": {
+      "summary": "refactor auth",
+      "model": "opus"
+    },
+    "ttl_ms": 3600000
+  }
+}
+```
+
+Metadata reports are display-only. Valid metadata can override the pane title, displayed agent name, visible state labels, and arbitrary named tokens. `working`, `blocked`, `idle`, waits, notifications, and rollups still come from semantic state. Native session restore comes from stored official session references. `agent` is an optional guard for presentation fields against the authoritative agent label; `applies_to_source` similarly guards presentation fields against the active lifecycle authority source. These guards do not apply to token patches: token reporters own clearing and TTL refresh. Use `display_agent` to change the visible name. `state_labels` keys must be `idle`, `working`, `blocked`, `done`, or `unknown`.
+
+Token maps are per-resource patches. A string sets a key, JSON `null` clears it, and omitted keys remain unchanged. The latest accepted update wins. Optional TTL applies independently to token keys updated by that report. Pane tokens are exposed by pane and agent get/list responses and can be rendered as `$name` in Agent sidebar rows. A report may mention at most 16 token keys, and a pane or workspace may retain at most 32 keys. Token names are 1–32 ASCII letters, digits, underscores, or hyphens.
+
+Workspace tokens use the same contract:
+
+```json
+{"id":"req_3","method":"workspace.report_metadata","params":{"workspace_id":"w1","source":"user:jj","tokens":{"jj_status":"2 changes","old":null},"ttl_ms":5000}}
+```
+
+Workspace get/list responses expose the resulting `tokens` map, and Space sidebar rows can render values such as `$jj_status`. Changes and TTL expiry emit `workspace.metadata_updated` with the latest workspace snapshot. This metadata event is available to API subscribers but does not invoke plugin event hooks.
+
+Presentation text is normalized before storage. Herdr trims surrounding whitespace, removes control characters, and caps `title`, `display_agent`, each state label, and token values at 80 characters. Empty normalized token values clear that key.
+
+`source` and `applies_to_source` are source identifiers. They must be 80 characters or fewer and may contain only ASCII letters, digits, colon, dot, underscore, and hyphen.
+
+Use `ttl_ms` for short-lived metadata. It must be between `1` and `86400000` milliseconds. Omit `ttl_ms` for metadata that should stay until replaced, cleared, or the pane/workspace closes. Presentation fields retain their existing source-scoped expiry behavior; each token updated by the call receives its own deadline. Token metadata is not restored after a server restart.
+
+Use `seq` when a hook may send updates out of order. For the same `source`, reports with a sequence number less than or equal to the last accepted sequence are accepted by the API but ignored by the pane state. A pane or workspace accepts sequenced token reports from at most 32 distinct sources during its lifetime; clearing or expiry does not release those source slots.
+
+## Event subscriptions
+
+Subscribe to events when you need a long-lived stream:
+
+```json
+{
+  "id": "sub_1",
+  "method": "events.subscribe",
+  "params": {
+    "subscriptions": [
+      { "type": "pane.agent_status_changed", "pane_id": "w1:p1", "agent_status": "blocked" }
+    ]
+  }
+}
+```
+
+The first response acknowledges the subscription. Later lines are pushed events.
+All entries must be valid: if any referenced pane does not exist, Herdr rejects
+the entire request with an error and closes the connection. Refresh the pane list
+and retry rather than assuming the other entries were subscribed.
+Lifecycle subscriptions start when the request is accepted and do not replay
+events retained before that point.
+
+Lifecycle and agent-status events are drained in bounded batches, in order within
+each subscription. Event history is not durable. If a subscriber falls behind
+the retained history, including while its subscriptions are being initialized,
+the server sends an error response with the original request `id` and
+`error.code: "events_lost"`, then closes that subscription connection instead of
+silently continuing with missing events. Other clients remain connected.
+The history is shared across event types, so an overrun is reported even when
+the evicted events might not have matched this subscription's filters.
+
+On `events_lost`, treat the cached state as stale. Open a new subscription,
+wait for `subscription_started`, and keep reading while requesting
+`session.snapshot` on another connection. Use authoritative reads to reconcile
+current state: replace the cache with the snapshot, and treat incoming events
+as invalidation signals that trigger another read. Serialize refreshes and
+refresh again if events arrive while a read is in flight.
+
+Snapshots and events have no shared sequence boundary. Ordering is guaranteed
+within each subscription entry, not across entries or relative to a snapshot,
+so do not unconditionally replay buffered event payloads onto the snapshot.
+Recovery restores current state, not the missing event history. Another
+`events_lost` requires resubscribing and reconciling again. Slow readers may
+need to increase read throughput or reduce event load.
+
+Workspace event subscriptions include `workspace.created`, `workspace.updated`, `workspace.metadata_updated`, `workspace.renamed`, `workspace.moved`, `workspace.reordered`, `workspace.closed`, and `workspace.focused`. `workspace.metadata_updated` reports token changes and TTL expiry without invoking plugin event hooks. Other workspace events describe Herdr UI/runtime lifecycle. `workspace.created` includes optional `workspace.worktree` provenance when the workspace belongs to a worktree group. `workspace.moved` includes the moved `workspace_id`, requested `insert_index`, and updated ordered `workspaces` list. `workspace.reordered` includes the atomically moved `workspace_ids`, optional `before_workspace_id`, and authoritative ordered `workspaces` list. `workspace.closed` includes a final `workspace` snapshot when Herdr can still identify it before removal.
+Tab event subscriptions include `tab.created`, `tab.closed`, `tab.focused`,
+`tab.renamed`, and `tab.moved`. `tab.moved` includes the moved `tab_id`,
+`workspace_id`, requested `insert_index`, and updated ordered `tabs` list for
+that workspace.
+Pane event subscriptions include `pane.created`, `pane.updated`, `pane.closed`, `pane.focused`,
+`pane.moved`, `pane.exited`, `pane.agent_detected`,
+`pane.output_matched`, `pane.agent_status_changed`, and `pane.scroll_changed`.
+`pane.focused` also reports manual pane selection changes from any client attached
+to this server. It does not move other clients' views, and its payload does not
+identify the client. Selecting an already-selected pane does not emit it again.
+Terminal-title changes can emit `pane.updated`, but spinner-only raw-title changes do not emit it when `terminal_title_stripped` is unchanged.
+`pane.scroll_changed` is scoped to one `pane_id` and emits `pane_id`,
+`workspace_id`, and the current `scroll` metrics whenever Herdr observes a
+changed scroll snapshot.
+Layout event subscriptions include `layout.updated`. The event carries the
+updated `PaneLayoutSnapshot` for one tab. Clients maintaining a cache with
+`session.snapshot` should use this event to refresh the affected layout through
+an authoritative read; a delayed payload may predate their latest snapshot.
+
+Worktree event subscriptions include `worktree.created`, `worktree.opened`, and `worktree.removed`. Worktree events describe Git checkout lifecycle. `worktree.created` includes the opened `workspace` and created `worktree`. `worktree.opened` includes the target `workspace`, opened `worktree`, and `already_open`. `worktree.removed` includes the `workspace_id`, removed `worktree`, and `forced`.
+
+Use `events.subscribe` for lifecycle events. Dedicated wait helpers are documented separately when a one-shot wait is supported.
+
+## Reading panes
+
+Use `pane.read` through the CLI unless you are writing a protocol client.
+
+```bash
+herdr pane read w1:p1 --source visible --lines 80
+herdr pane read w1:p1 --source recent --lines 120
+herdr pane read w1:p1 --source recent-unwrapped --lines 120
+herdr pane read w1:p1 --source detection
+```
+
+`recent-unwrapped` is useful for logs because it ignores soft wrapping.
+`detection` returns the bottom-buffer snapshot used by agent screen detection.
+
+## Waiting for state
+
+Use waits to coordinate agents and scripts.
+
+```bash
+herdr agent wait w1:p1 --until done
+herdr agent wait w1:p1 --until blocked
+```
+
+Agent waits observe semantic state, not arbitrary command completion.
+
+## Response shapes
+
+Successful responses look like this:
+
+```json
+{
+  "id": "req_1",
+  "result": {
+    "type": "pane_info",
+    "pane": {
+      "pane_id": "w1:p1",
+      "terminal_id": "term_abc123",
+      "workspace_id": "w1",
+      "tab_id": "w1:t1",
+      "focused": true,
+      "agent_status": "working",
+      "revision": 42
+    }
+  }
+}
+```
+
+`server.agent_manifests` returns the active agent detection manifest sources and remote update diagnostics without reloading rules:
+
+```json
+{
+  "id": "req_1",
+  "result": {
+    "type": "agent_manifest_status",
+    "last_check_unix": 1781043522,
+    "last_result": "checked",
+    "manifests": [
+      {
+        "agent": "cursor",
+        "source": "/home/me/.config/herdr/agent-detection/cursor.toml",
+        "source_kind": "local override",
+        "active_version": "2026.06.10.1",
+        "cached_remote_version": "2026.06.10.1",
+        "local_override_shadowing_remote": true,
+        "remote_update_result": "current"
+      }
+    ]
+  }
+}
+```
+
+Fields such as `last_check_unix`, `last_result`, `active_version`, `cached_remote_version`, `remote_update_result`, `remote_update_error`, `remote_last_checked_unix`, and `warning` are omitted when not available. `server.reload_agent_manifests` returns `agent_manifest_reload` with the same `manifests` item shape after reloading the in-memory rule cache.
+
+`agent.explain` evaluates the target pane's detection snapshot in the running server using the server's active manifest cache:
+
+```json
+{
+  "id": "req_2",
+  "method": "agent.explain",
+  "params": { "target": "w1:p1" }
+}
+```
+
+The response contains the same explain object printed by `herdr agent explain --json`, including the final state, manifest source and version, matched rule, evaluated rule evidence, skip-state reason, idle fallback reason, and `screen_detection_skip_reason` when a full lifecycle hook authority makes screen rules non-authoritative.
+
+Clients need a running server that supports `agent.explain`; after upgrading Herdr, restart or live-handoff the server before relying on this method.
+
+Errors look like this:
+
+```json
+{
+  "id": "req_1",
+  "error": {
+    "code": "not_found",
+    "message": "pane not found"
+  }
+}
+```
+
+## Protocol stability
+
+The client-rendered Herdr UI uses a stable endpoint generation for local and SSH
+servers. Client and server builds do not need to match. During connection setup,
+they agree on the core snapshot, screen, input, and blob codecs, and the server advertises
+the API methods and optional capabilities it supports. Saved SSH federation requires the
+`surface_interest` capability so only the selected machine streams a pane surface and the
+`health_check` capability so a quiet broken connection cannot remain Online indefinitely. A server
+without this lifecycle support stays at Attention until it is explicitly updated. Other missing methods disable
+only those actions and show a client-local notice; they do not disconnect the UI. Rejected
+or timed-out actions are also reported without ending the connection. Servers
+from before endpoint generation 1 need one final update.
+
+The numbered binary protocol remains for same-install and internal operations,
+including direct terminal attach and live handoff. Check `ping` or `herdr status`
+before using those operations across different builds. JSON API clients should
+ignore unknown fields and handle unsupported methods as normal errors.

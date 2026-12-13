@@ -1,0 +1,766 @@
+---
+title: 設定
+description: Herdr のキーバインド、テーマ、サイドバーの挙動、通知、高度なオプションを設定します。
+---
+
+Herdr は設定ファイルなしで動作します。キー、テーマ、サイドバーのレイアウト、通知、高度な挙動をカスタマイズしたい場合に追加してください。
+
+設定やキーバインドを探していますか？すべてのキー、型、デフォルト値、許容値は[設定リファレンス](/ja/docs/config-reference/)で検索できます。このページでは、セットアップ、一般的なレシピ、リファレンスの一行だけでは説明しきれない設定構造を中心に説明します。
+
+## 設定ファイル
+
+Herdr は次の場所から設定を読み込みます:
+
+```text
+Linux and macOS: ~/.config/herdr/config.toml
+Windows:          %APPDATA%\herdr\config.toml
+```
+
+システム上で解決された設定ファイルのパスは、`herdr --help` で確認できます。
+
+完全なデフォルト設定を表示します:
+
+```bash
+herdr --default-config
+```
+
+完全な出発点が欲しい場合は、これを設定として保存してください:
+
+```bash
+herdr --default-config > ~/.config/herdr/config.toml
+```
+
+設定値が無効な場合、Herdr は安全なデフォルト値にフォールバックし、起動時に警告を表示します。
+
+`onboarding` が存在しないか true の場合、Herdr は初回セットアップを表示します。オンボーディングから先へ進むと `onboarding = false` が書き込まれ、設定のインテグレーションタブが開きます。セットアップ後にこのフローをスキップしたい場合に設定してください。
+
+```toml
+onboarding = false
+```
+
+## 設定のリロード
+
+`config.toml` を編集した後、実行中のサーバーをリロードします:
+
+```bash
+herdr server reload-config
+```
+
+Herdr のグローバルメニューを開いて `reload config` を選ぶこともできます。
+
+リロードは、ペインを再起動せずにほとんどの UI 設定を適用します。起動時のみの設定には引き続き再起動が必要です。
+
+テーマ、サイドバーのレイアウト、コピー動作などの表示設定は、SSH マシンを表示している場合もクライアントのローカル設定から読み込みます。ペインのデフォルト、worktree、インテグレーション、カスタムコマンドは、ペインが動くサーバー側の設定です。UI の `reload config` は、クライアントのローカル設定と選択中サーバーの設定を両方リロードします。ローカルキーバインドも反映されます。`--remote-keybindings server` を指定した場合は、選択中サーバーのキーバインドを使います。
+
+## ヘッドレスターミナルのサイズ
+
+クライアントが接続されていない場合、サーバーはレイアウトと新しく作成されるペインに 120×40 の仮想ターミナルを使います。ヘッドレスオーケストレーション用のフォールバックは次のように変更できます:
+
+```toml
+[server]
+headless_cols = 160
+headless_rows = 50
+```
+
+クライアントが 1 つだけ接続されている場合、すべてのタブがそのサイズに従います。複数のクライアントが接続されている場合、表示中の各タブは、最後にそのタブへフォーカス、選択、または操作したクライアントのサイズに従います。1 つを除くすべてのクライアントが切断すると、すべてのタブは残ったクライアントのサイズへすぐに戻ります。クライアントが 1 つも残っていない場合、既存のペイン PTY は最後のサイズを保ち、新しいヘッドレスレイアウトには設定したフォールバックが使われます。
+
+## ターミナルのデフォルト
+
+新しく作成される対話型ペインに Herdr が使う実行ファイルを設定します:
+
+```toml
+[terminal]
+default_shell = "nu"
+```
+
+未設定または空の場合、Herdr は Unix では `$SHELL`、次に `/bin/sh` を使います。Windows では、`PATH` 上で解決できる場合は `pwsh.exe`（PowerShell 7）を使い、それ以外は標準搭載の `powershell.exe`（Windows PowerShell 5.1）を使います。これは実行ファイル名またはパスであり、シェルのコマンドラインではありません。既存のペインは再作成されるまで現在のシェルを保ちます。カスタムコマンドキーバインドの文字列は、Unix ではペインコマンドに `/bin/sh -c`、デタッチコマンドに `/bin/sh -lc` を通して実行され、Windows では `cmd.exe /d /c` を通して実行されます。
+
+新しく作成される対話型ペインのシェルの起動方法を設定します:
+
+```toml
+[terminal]
+shell_mode = "auto"
+```
+
+`shell_mode = "auto"` は macOS でログインシェルを起動するため、`/usr/libexec/path_helper` のようなログイン時のみの PATH 設定や Homebrew のシェル初期化が新しいペインで実行されます。他のプラットフォームでは、既存の非ログインシェルの挙動を保ちます。ログインシェルでの起動を強制するには `"login"` を、無効にするには `"non_login"` を使ってください。コマンドペイン、デタッチされたカスタムコマンドキーバインド、明示的な argv 起動は、既存のコマンド実行経路を保ちます。
+
+新しいペイン、タブ、ワークスペースの作業ディレクトリポリシーを設定します:
+
+```toml
+[terminal]
+new_cwd = "follow"
+```
+
+`new_cwd = "follow"` はデフォルトの挙動を保ち、元のペインまたはワークスペースを継承します。元のワークスペースがない場合、Herdr は `$HOME` で起動します。常に `$HOME` で起動するには `"home"` を、Herdr のプロセスディレクトリを使うには `"current"` を、または `"~/Projects"` のような固定パスを使ってください。CLI またはソケット API から明示的に指定された `--cwd` の値は引き続き優先されます。
+
+## Worktree
+
+サイドバーから作成される Git worktree チェックアウトに Herdr が使うルートディレクトリを設定します:
+
+```toml
+[worktrees]
+directory = "~/.herdr/worktrees"
+```
+
+Herdr は `<directory>/<repo>/<branch-slug>` の下にチェックアウトを作成します。隣接ディレクトリ方式のチェックアウトには、`~/Projects/herdr-worktrees` のようなディレクトリを設定してください。相対値は、アプリが設定を適用するときに絶対パスへ解決されます。
+
+worktree アクションは Git ワークスペースの行から使えます。`New worktree` はチェックアウトを作成し、入力したブランチがすでに存在する場合は既存のローカルブランチをチェックアウトし、存在しない場合はブランチを作成します。その後、新しい Herdr ワークスペースとして開き、元のワークスペースの下にグループ化します。`Open worktree...` はそのリポジトリにある既存の Git worktree チェックアウトを一覧表示します。すでに開いているチェックアウトを選ぶとそこへフォーカスし、閉じているチェックアウトを選ぶと同じグループで開きます。
+
+グループ化された worktree も通常の Herdr ワークスペースと同様に動作します。フォーカス、名前変更、クローズができ、それぞれ独自のタブとペインを持ちます。親の行は元のワークスペースです。親の行を閉じると Herdr のグループ全体が閉じますが、チェックアウトのフォルダーやブランチは削除されません。
+
+worktree チェックアウトの削除は明示的に行います。グループ化された子ワークスペースで `Delete worktree checkout...` を使うと `git worktree remove` が実行されます。Herdr はまず Git に安全な削除を要求します。チェックアウトに変更済みまたは未追跡のファイルがあり Git が拒否した場合、Herdr は強制削除を実行する前にもう一度確認します。ブランチは削除されません。
+
+## リモートアタッチ
+
+リモートアタッチは、デフォルトで一時的なキープアライブと、対応する環境では接続再利用を使って SSH 接続を管理します。
+
+```toml
+[remote]
+manage_ssh_config = true
+```
+
+有効な場合、`herdr --remote` は最初にユーザーとシステムの SSH 設定を取り込み、その後にフォールバックの `ServerAliveInterval` と `ServerAliveCountMax` の値を加えた、プライベートな一時 SSH 設定を書き込みます。ユーザー自身のキープアライブ設定が優先されます。Linux と macOS クライアントは、最初に認証した接続を再利用するため、アタッチごとにプライベートな OpenSSH コントロールソケットも使います。Windows OpenSSH ではこの接続再利用を使いません。Herdr が生成した設定やコントロールソケットを使わず、通常の `ssh` でリモートアタッチを実行するには `manage_ssh_config = false` を設定してください。
+
+## SSH ペインとコンテナペイン
+
+Herdr は SSH ペインとコンテナペインのシェルを、短いランチャー経由で起動します。ランチャーはシェルの作業ディレクトリを報告する一時スクリプトを読み込ませるので、サイドバー、ファイルワークベンチ、新規タブと分割が `cd` に追従します。同じスクリプトが、ペイン内で実行したコーディングエージェントの起動と終了も知らせます（[別のマシン上のエージェント](/ja/docs/agents#別のマシン上のエージェント)を参照）。さらに、各プロンプトとコマンド出力の開始位置も知らせるので、コピーモードでコマンド単位の移動と選択ができます（[コマンド単位のコピー](/ja/docs/keyboard#コマンド単位のコピー)を参照）。この通知があると、改行で終わらない出力のあとでも、プロンプトは新しい行から始まります。リモートのファイルは書き換えません。スクリプトは一時ディレクトリに置かれ、シェルの起動後に削除されます。
+
+```toml
+[offhost]
+shell_integration = true
+```
+
+`shell_integration = false` にすると素のシェルを起動します。設定は、その後に開くペインから効きます。SSH ペインやコンテナペインからの新規タブや分割は、シェルが最後に報告したディレクトリで開きます。そのディレクトリがなくなっていれば、ペインを起動したディレクトリで開きます。`~/.ssh/config` に `RemoteCommand` を持つ SSH ホストは、ランチャーを使わず常に設定どおりに起動します。ペインの中で tmux が起動したシェルには、スクリプトは読み込まれません。対応するシェルは bash、zsh、fish、sh（dash、ash）で、それ以外は今までどおり起動します。sh では、ログインプロファイルが `ENV` を設定すると統合が読み込まれません。
+
+### 保護する SSH ホスト
+
+`~/.ssh/config` の `Host` 別名が `protected_host_prefix` で始まる SSH ホストは保護されます。たとえば本番機の別名を `noref_prod` にしておくと、別のペインのコーディングエージェントは Herdr を通してそのホストに届きません。
+
+```toml
+[offhost]
+protected_host_prefix = "noref_"
+```
+
+保護されたホストのペイン（そのホスト上のコンテナも含む）では、次のようになります。
+
+- herdr CLI と JSON API は、ペインの読み取り、入力、移動、閉じる操作、ファイル操作を断ります。ペインを含むタブとスペースへの要求も断ります。エラーコードは `protected_host` です。`herdr terminal attach` と `herdr terminal session` もペインを断ります。`ssh.open`、`ssh.container.open`、`ssh.container.list` はホストそのものを断ります。`herdr pane list` などの一覧には表示されます。
+- Herdr はペインと SSH 接続を共有しません。`-o ControlMaster=no -o ControlPath=none` を渡すので、利用者自身の SSH 設定にある接続共有も無効になり、手元のプロセスがペインのログインを使ってホストでコマンドを実行することはできません。共有接続を使う機能（ファイルワークベンチ、アップロード、ダウンロード、画像の貼り付けなど）は、そのペインでは使えません。そのペインに対して、エディタやファイル、スクロールバックを重ねて開くことも、プレビューを開始することもしません。
+
+作業中のウィンドウからはこれまでどおり操作でき、Ask AI もペインを読めます。そのペインの Ask AI は `claude` だけを、シェルも MCP ツールもなしで開きます（[`herdr assist`](/ja/docs/cli-reference) を参照）。そのアシストもペインと同じく保護され、ペインを閉じた後も変わりません。このアシストが開いている間は、引き継ぎ先のサーバーが保護を知らないため、`herdr server live-handoff` を断ります。アシストの文脈ファイルと、ペインの [`--log`](/ja/docs/cli-reference) の記録は通常のローカルファイルで、手元のどのプロセスからも読めます。接頭辞は大文字と小文字を区別しません。`protected_host_prefix = ""` にすると、どのホストも保護しません。サーバーは起動時に接頭辞を読むので、設定を再読み込みしても変わりません。ライブハンドオフでも、引き継ぎ元のサーバーの接頭辞が使われます。
+
+鍵が使える場合（`ssh-agent` に鍵を読み込んでいる場合など）は、Ask AI 以外の手元のプロセスが自分で `ssh` を起動してホストに入ることはできます。
+
+### ペインの記録
+
+`[log]` では、[`herdr --log`](/ja/docs/cli-reference) が書くファイルの名前と、ローカルの日時の書式を設定します。サーバーは起動時にこの設定を読みます。
+
+```toml
+[log]
+file_name = "{space}-{start}-pane-{pane}"
+time_format = "[yyyy/mm/dd hh:mi:ss.sss]"
+```
+
+`file_name` の `{space}` は、ワークスペースに名前が付けられていればその名前（名前の変更や、コンテナピッカーが付ける Docker 名など、開いたときに付いた名前）、なければペインが動くコンテナ、なければ SSH の接続先、なければワークスペースのフォルダーから決まる名前です。`{pane}` はペイン番号で、必ず含めます。`{session}` はセッション名、`{start}` はファイルを開いたローカル時刻（`yyyymmdd-hhmmss`）です。`/` などファイル名に使えない文字は `_` に、ホームフォルダーの `~` は `home` に置き換えます。space はペインを開いた時点のもので、あとで名前を変えても追従しません。
+
+記録は asciicast v2 のままなので、asciinema で再生できます。各イベントの時刻はヘッダの `timestamp`（秒単位）からの秒数なので、`timestamp` に足すとイベントの日時になります。さらに、分が変わって最初のイベントの前に、ローカルの日時をマーカーとして書きます（例: `[61.250000, "m", "[2026/11/25 10:31:00.250]"]`）。プレイヤーのマーカー一覧や、`zless` で読んだときに見えます。`herdr log show FILE` を使うと、すべてのイベントの前にローカルの日時を付けて表示します（例: `[2026/11/25 10:30:12.250] o "$ ls\r\n"`）。`time_format` では `yyyy`、`mm`、`dd`、`hh`、`mi`、`ss`、`sss`（ミリ秒）がローカルの日付と時刻に置き換わり、それ以外の文字はそのまま残ります。マーカーと `herdr log show` の両方に使います。不正な値は警告を出して既定値を使います。
+
+## ブラウザのプレビュー
+
+`[preview]` では、[`herdr preview`](/ja/docs/cli-reference#プレビュー) と `preview in browser` がフォルダを配信する方法と、ブラウザを開く方法を設定します。
+
+```toml
+[preview]
+directory_listing = true
+open_command = []
+```
+
+`directory_listing` は、`index.html` の無いフォルダを開いたとき、そのフォルダのファイルとフォルダを一覧します。一覧のリンクはプレビューのトークンを保ちます。`false` にすると、そのようなフォルダには `index.html` が現れるのを待つページを返します。設定を再読込すると、動いているプレビューにも反映します。
+
+`open_command` は、プレビューをブラウザで開くプログラムと引数です（例: `["wslview"]`、`["firefox", "--new-tab", "{url}"]`）。シェルを通さずに実行し、`{url}` という引数をプレビューのアドレスに置き換えます。`{url}` が無ければアドレスを最後に足します。効くのはプレビューだけで、ペインでクリックしたリンクはプラットフォームの方法で開きます。TUI は起動時に、`herdr preview start --open` は実行のたびに読みます。空のときは `$BROWSER` を試してから、プラットフォームの方法で開きます。macOS は `open`、Windows は既定のブラウザ、Linux は `xdg-open` で、WSL では `xdg-open` の前に `wslview` と `explorer.exe` を試します。失敗で終わった方法は飛ばして次を試し、3 秒たっても動いている方法は開けたとみなします。
+
+## キーバインド
+
+プレフィックスの導入ガイドと検証済みのプレフィックスなし構成については、[キーボード](/ja/docs/keyboard/)を参照してください。
+
+Herdr には tmux に似たプレフィックスモードがあります。デフォルトのプレフィックスは `ctrl+b` です。キーバインド文字列は明示的です。`prefix+n` は設定されたプレフィックスを押してから `n` を押すという意味で、`ctrl+alt+n` はターミナルモードの直接ショートカットです。
+
+小さなキーバインドの上書きは次のようになります:
+
+```toml
+[keys]
+prefix = "ctrl+b"
+goto = "prefix+g"
+new_tab = "prefix+c"
+next_tab = "prefix+n"
+previous_tab = "prefix+p"
+focus_pane_left = "prefix+h"
+navigate_workspace_down = "j"
+navigate_pane_down = "ctrl+j"
+split_horizontal = "prefix+minus"
+```
+
+`keys.prefix` は、複数のキーからプレフィックスモードに入りたい場合には配列も受け付けます。たとえば、macOS とリモート Linux マシンで 1 つの設定を共有できます:
+
+```toml
+[keys]
+prefix = ["ctrl+space", "ctrl+s"]
+```
+
+設定したどのプレフィックスでも同じプレフィックスモードに入り、すべての `prefix+...` アクションを開始できます。最初の項目がステータスバーに表示されるプライマリプレフィックスとなり、`prefix+?` のアプリ内ヘルプパネルにはすべてのプレフィックスが表示されます。
+
+デフォルトのキーマップはプレフィックス優先なので、Herdr がシェル、エディタ、tmux、ターミナルアプリから入力を奪うことはありません。[設定リファレンス](/ja/docs/config-reference/)で `keys.` を検索すると、すべてのアクションとデフォルトのバインドを確認できます。`prefix+?` で開くアプリ内ヘルプパネルには、現在有効なバインドが表示されます。
+
+1 つのアクションに複数のショートカットが必要な場合、バインドを配列にすることもできます:
+
+```toml
+[keys]
+next_tab = ["prefix+n", "ctrl+alt+]"]
+```
+
+任意のアクションはデフォルトでは未設定です。プレフィックスモードの挙動には `prefix+` でバインドし、意図的に直接ショートカットにする場合は明示的な修飾キーコードを使ってください。たとえば、リサイズモードに入らず tmux のように 1 回のキー操作でペインをリサイズできます:
+
+```toml
+[keys]
+resize_pane_left = "ctrl+shift+alt+left"
+resize_pane_down = "ctrl+shift+alt+down"
+resize_pane_up = "ctrl+shift+alt+up"
+resize_pane_right = "ctrl+shift+alt+right"
+```
+
+キー文字列には、通常のキー、`ctrl+a`、`shift+n`、`alt+1`、`cmd+k` のような修飾キーの組み合わせ、`enter`、`tab`、`esc`、`left`、`right`、`up`、`down` のような特殊キーが使えます。`minus`、`comma`、`ampersand`、`plus`、`backtick` のような名前付き記号も使えます。`n` のような通常の印字可能キーの直接バインドは入力を妨げるため危険です。意図的に直接バインドするのでなければ `prefix+n` を使ってください。`navigate_workspace_*` と `navigate_pane_*` のフィールドはナビゲートモード専用で、`j` や `k` のような通常のキーを使えます。これらには `prefix+`、`esc`、`enter`、`tab`、`shift+tab`、`left`、`right`、修飾なしの `1` から `9` は使えません。左右の矢印キーは、左ペインと右ペインへのナビゲーションの恒久的なエイリアスです。これらのナビゲートモードショートカットは、`focus_pane_down = "prefix+j"` のような一般アクションのバインドから独立しています。両方に同じキーが使われている場合、ナビゲートモードが開いている間はナビゲートモードのショートカットが優先されます。Alt、Cmd/Super、修飾キー付き記号は、ターミナルと tmux の設定に依存します。
+
+古いカスタムキーバインドを使っていて新しいデフォルトが欲しい場合は、`herdr config reset-keys` を実行してください。Herdr は `config.toml` をバックアップし、`[keys]` と `[[keys.command]]` を削除し、再起動または `herdr server reload-config` の後に組み込みの v2 デフォルトを使います。
+
+## インデックス付きジャンプ
+
+インデックス付きキーバインドは、通常のキーバインドフィールドで `1..9` を使います:
+
+```toml
+[keys]
+switch_tab = "prefix+1..9"
+switch_workspace = "prefix+shift+1..9"
+focus_agent = "prefix+alt+1..9"
+```
+
+レガシーな `[keys.indexed]` テーブルは互換性のために引き続きパースされますが、新しい設定では明示的なアクションフィールドを使ってください。
+
+## カスタムコマンドキーバインド
+
+カスタムコマンドも同じキーバインド構文を使います。
+
+```toml
+[[keys.command]]
+key = "prefix+alt+g"
+type = "popup"
+command = "lazygit"
+description = "run lazygit"
+width = "80%"
+height = "80%"
+```
+
+`type = "popup"` は、タブレイアウトを変更せずにセッションモーダルなポップアップを開きます。
+ポップアップは、コマンドが終了するまで Escape を含むすべてのターミナル入力を受け取ります。
+`width` と `height` は任意です。省略するとデフォルトの半分のサイズになり、数値ならターミナルセル数、`"80%"` のような文字列ならターミナル領域に対する割合を指定できます。
+寸法にはポップアップの枠が含まれ、小さすぎる値は最小サイズに制限されます。
+ポップアップコマンドは `HERDR_PANE_ID` を受け取りません。背後のタイルペインには `HERDR_ACTIVE_PANE_ID` を使ってください。
+
+Unix と macOS では、分割やタブを追加せずに一時的なターミナルを開くこともできます:
+
+```toml
+[[keys.command]]
+key = "prefix+t"
+type = "popup"
+command = "exec \"${SHELL:-sh}\""
+description = "open scratch terminal"
+width = "80%"
+height = "80%"
+```
+
+Windows では、代わりに `command = "powershell.exe -NoLogo"` のようなシェルコマンドを使ってください。
+シェルを終了するとポップアップが閉じ、タイル表示に戻ります。
+
+`type = "pane"` は一時的なペインを開き、コマンドの終了時に閉じます。
+
+`type = "shell"` はバックグラウンドでデタッチ実行します。
+
+`type = "plugin_action"` はインストール済みプラグインのアクション id を呼び出します。アクション id がグローバルに一意でない場合は修飾 id を使ってください:
+
+```toml
+[[keys.command]]
+key = "prefix+l"
+type = "plugin_action"
+command = "example.layout.apply"
+description = "apply layout"
+```
+
+任意で `description` を指定できます。指定すると、キーバインドヘルプパネル（`prefix+?` で開く）に、デフォルトの `'custom command'` ラベルの代わりに表示されます。
+
+カスタムコマンドは、利用可能な場合に `HERDR_SOCKET_PATH`、`HERDR_BIN_PATH`、`HERDR_ACTIVE_WORKSPACE_ID`、`HERDR_ACTIVE_TAB_ID`、`HERDR_ACTIVE_PANE_ID`、`HERDR_ACTIVE_PANE_CWD` を受け取ります。Herdr が検出できる場合、シェルコマンドはフォーカス中のペインの作業ディレクトリから実行されます。
+
+Windows では、カスタムコマンド文字列に `cmd.exe /d /c` が使われるため、環境変数には `%HERDR_BIN_PATH%` 構文を使います。PowerShell 構文を実行するには、たとえば `powershell.exe -NoProfile -Command "..."` のように明示的に呼び出してください。
+
+## テーマ
+
+組み込みテーマを選びます:
+
+```toml
+[theme]
+name = "catppuccin"
+```
+
+すべての組み込みテーマは、[設定リファレンス](/ja/docs/config-reference/)で `theme.name` を検索してください。Herdr の UI 色をホストターミナルの ANSI パレットに従わせたいときは `terminal` を使ってください。
+
+Unix では、リサイズまたは `SIGWINCH` 後の再描画時にも、Herdr はホストターミナルの色を再読み込みします。テーマ切り替えツールがライト/ダーク通知を送らずに OSC でターミナル色を変更する場合は、新しいパレットを適用した後に `kill -WINCH <client-pid>` を送ってください。サーバーではなく、アタッチ中の Herdr クライアントを対象にします。既存のペインは動作し続けます。直接の `herdr terminal attach` セッションでは、パレットの問い合わせはアタッチ先アプリケーションに委ねられます。
+
+ホストターミナルがライト/ダークの外観変更を報告したときに、Herdr が自身の UI テーマを切り替えるようにするには、テーマの自動切り替えを有効にします:
+
+```toml
+[theme]
+name = "catppuccin"
+auto_switch = true
+light_name = "catppuccin-latte"
+dark_name = "catppuccin"
+```
+
+`auto_switch` のデフォルトは `false` なので、既存のテーマ設定は手動の挙動を保ちます。`light_name` または `dark_name` を省略すると、設定された `name` に対応する組み込みの姉妹テーマが存在する場合はそれを使います。たとえば `tokyo-night`/`tokyo-night-day` や `gruvbox`/`gruvbox-light` です。設定画面でテーマを手動選択すると `auto_switch` は無効になります。
+
+個々の色を上書きできます:
+
+```toml
+[theme.custom]
+sidebar_bg = "#181825"
+active_row_bg = "#1e1e2e"
+selection_bg = "#313244"
+panel_bg = "reset"
+accent = "#a6e3a1"
+green = "#a6e3a1"
+blue = "#89b4fa"
+red = "#f38ba8"
+yellow = "#f9e2af"
+```
+
+`sidebar_bg` を使うと、デスクトップのサイドバーだけに背景色を設定できます。省略した場合、サイドバーはホストターミナルの背景を使います。`active_row_bg` は、区切り線やスクロールバートラックに影響を与えず、アクティブな Space とフォーカス中の Agent 行の背景色を変更します。`selection_bg` は、サイドバーの Navigate モードのカーソル行の背景色を変更します。
+
+色の値には、hex、名前付きの色、`rgb(r,g,b)`、または `reset`、`default`、`none`、`transparent` のようなリセットエイリアスが使えます。
+
+`auto_switch` が有効な場合は、ライト/ダーク別のサブテーブルを共有カスタム色の上に重ねられます:
+
+```toml
+[theme.custom]
+accent = "#89b4fa"
+
+[theme.custom.light]
+panel_bg = "#eff1f5"
+text = "#4c4f69"
+
+[theme.custom.dark]
+panel_bg = "#1e1e2e"
+text = "#cdd6f4"
+```
+
+有効なパレットには、組み込みテーマ、`[theme.custom]`、`[theme.custom.light]` または `[theme.custom.dark]` の順で適用されます。モード別のサブテーブルを省略すると、既存の共有上書きの挙動が維持されます。
+
+## UI とサイドバー
+
+サイドバーは Herdr のメインダッシュボードです。サイズ、折りたたみモード、Agent パネルの並び順、マウスの挙動、ペインの境界線、その他の表示設定については、[設定リファレンス](/ja/docs/config-reference/)で `ui.` を検索してください。
+
+`ui.pane_borders` は `"auto"`（デフォルト。分割ペインだけに境界線を表示）、`"always"`（単独ペインにも枠を表示）、`"off"` を受け付けます。単独ペインの辺はすべて外側の辺なので、枠を表示するには `ui.pane_outer_borders = true` も必要です。従来の真偽値も有効で、`true` は `"auto"`、`false` は `"off"` に対応します。
+
+`[ui]` の `tab_bar_position = "bottom"` を設定すると、デスクトップのタブ行をターミナルペインの下に配置できます。Prefix、Navigate、Copy、Resize の各モードバーは、表示中だけ下部のタブ行を置き換えます。デフォルトは `"top"` です。
+
+タブ行の右端に、tmux のような順序付きステータス領域を設定できます:
+
+```toml
+[ui]
+tab_bar_right = [
+  { type = "zoom" },
+  { type = "hostname" },
+  { type = "datetime", format = "%H:%M" },
+  { type = "text", text = "prod" },
+  { type = "command", command = "~/.config/herdr/status.sh", interval_seconds = 5, timeout_seconds = 2 },
+]
+tab_bar_right_separator = " · "
+```
+
+ステータス領域はデフォルトでは空です。`zoom` を追加すると、アクティブなタブがズーム中のとき固定の `ZOOM` ピルが表示されます。各タブの既存の `Z` マーカーとは独立しています。`hostname`、`datetime`、`command` は Herdr サーバー上で解決されるため、`herdr --remote` ではリモートマシンの値が表示されます。日時エントリは `strftime` 形式を使います。`%z` や `%s` のように UTC オフセットまたは Unix タイムスタンプを必要とする指定子は、値がサーバーローカルの壁時計時刻であるため拒否されます。
+
+コマンドエントリはすぐに実行され、その後 `interval_seconds` ごとに更新されます。描画をブロックせず、前回の実行と重複しません。間隔は 1〜31,536,000 秒、タイムアウトは 1〜3,600 秒です。Herdr は成功した出力の最終行を使い、ESC で始まるターミナル制御シーケンスは装飾として解釈せずに除去します。失敗、空の出力、`timeout_seconds` 経過後には値を消去します。カスタムコマンドキーバインドと同じアクティブなワークスペース、タブ、ペイン、ソケット、バイナリ、作業ディレクトリのコンテキストが提供されます。コマンドは Linux、macOS、Windows で利用でき、Linux と macOS では `/bin/sh -lc`、Windows では `cmd.exe /d /c` が使われます。
+
+区切り文字は、表示されているエントリの間にだけ挿入されます。直接連結するには `tab_bar_right_separator = ""` を設定します。タブ行が狭い場合、ステータス領域全体がタブとそのコントロールに場所を譲ります。
+
+### 外側のターミナルのウィンドウタイトル
+
+Herdr はペイン内のターミナルをエミュレートするため、ペイン内で書き込まれた `OSC 0`/`OSC 2` のタイトルは Herdr で止まります。Herdr は自身が動作しているターミナルに独自のタイトルを書き込み、ウィンドウマネージャーやターミナルのタブバーはこれを読み取ります:
+
+```toml
+[ui]
+window_title = "{hostname}: {workspace}"
+```
+
+トークンは `{hostname}`、`{workspace}`、`{tab}`、`{pane}`(フォーカス中のペインの手動名)、`{terminal_title}`(フォーカス中のペイン自身のターミナルタイトルからスピナーを取り除いたもの)です。波括弧そのものを書くには `{{` と `}}` を使います。値のないトークンは空になります。
+
+タイトルは Herdr サーバー上で生成されるため、`herdr --remote` で接続した場合や SSH 越しに `herdr` を実行した場合でも、`{hostname}` はペインが動作しているマシンを指します。外側のターミナルのタイトルに触れないようにするには `window_title = ""` を設定します。
+
+`client.window_title.set` は設定されたタイトルを上書きし、`client.window_title.clear` がそれを戻します。
+
+Agent の状態は、デフォルトではコンパクトな色付きドットで表示されます。blocked、working、done、idle、unknown を色だけでなく形でも区別するには、設定画面で **distinct symbols** を選ぶか、次のように設定します:
+
+```toml
+[ui]
+status_indicators = "symbols"
+```
+
+これらの記号は静的なので、このオプションでスピナーアニメーションが有効になることはありません。
+
+### Files の詳細表示
+
+files タブの一覧の下にある詳細欄には、選択中の項目の情報が表示されます。選択の種類ごとに `[ui.files.details]` でテンプレートを指定できます。デフォルトは次のとおりです:
+
+```toml
+[ui.files.details]
+file = "{name}\n{size} · {mtime} · {mode} {owner}"
+directory = "{name}/\n{children} · {mtime} · {mode} {owner}"
+multi = "{count} · {total_size}"
+match = "{path}:{line}\n{context}"
+max_lines = 8
+```
+
+| テンプレート | 使われる場面 |
+| --- | --- |
+| `file` | ファイルを選択しているとき。 |
+| `directory` | ディレクトリを選択しているとき。`..` を選択しているときや何も選択していないときは、表示中のフォルダの情報を表示します。 |
+| `multi` | 1 件以上のエントリにマークを付けているとき。 |
+| `match` | 内容検索のヒットを選択しているとき。 |
+
+| トークン | 値 |
+| --- | --- |
+| `{name}` | エントリ名。 |
+| `{path}` | パス。 |
+| `{kind}` | `file`、`directory`、`symlink`、`other` のいずれか。 |
+| `{size}` | 2 進単位のサイズ。例: `12.3 KiB`。 |
+| `{size_bytes}` | バイト単位のサイズ。 |
+| `{mtime}` | 更新日時(ローカル時刻の `YYYY-MM-DD HH:MM`)。 |
+| `{mtime_iso}` | 更新日時(UTC の RFC 3339)。 |
+| `{hidden}` | ドットファイルなら `hidden`、それ以外は空。 |
+| `{ignored}` | Git で無視されているエントリなら `ignored`、それ以外は空。 |
+| `{link_target}` | シンボリックリンクのリンク先。 |
+| `{mode}` | `rwxr-xr-x` のようなパーミッション。setuid、setgid、sticky ビットは `s`/`S`/`t`/`T` で表します。Windows では空。 |
+| `{owner}` | 所有者名。SSH ペインとコンテナペインでは数値の uid。Windows では空。 |
+| `{children}` | 直下のエントリ数(`.git` を除く)。例: `12 items`。数え上げは `10000+ items` で止まります。 |
+| `{count}` | マークしたエントリの数(フォルダを含む)を `3 selected` の形で表したもの。`multi` でのみ使えます。 |
+| `{total_size}` | マークしたファイルの合計サイズ。フォルダの中身は数えません。SSH やコンテナのタブのように、サイズが分からないファイルが含まれるときは空になります。`multi` でのみ使えます。 |
+| `{line}` | ヒットした行の番号。`match` でのみ使えます。 |
+| `{context}` | ヒット行と前後最大 2 行を `grep -C` 形式で並べたもの: `11-text`、`12:hit`、`13-text`。詳細欄が低いときはヒット行が見えるよう前後の行を減らします。`match` でのみ使えます。 |
+
+`\n` で改行します。波括弧そのものを書くには `{{` と `}}` を使います。空のトークンに隣接する、空白と記号だけのリテラルは表示されません。たとえば `{size} · {mtime}` は、更新日時が不明ならサイズだけになります。値と値の間に残るものは 1 つにまとめ、`→ {link_target}` のような前置きはトークンに値があれば表示します。トークンがすべて空の行は表示されず、テンプレートを空にするとその種類では詳細欄が非表示になります。解釈できないテンプレートは設定の診断メッセージを出したうえでデフォルトに戻ります。
+
+詳細欄の高さは描画される行数で決まり、上限は `max_lines` と files タブの本体の 3 分の 1 のうち小さいほうです。一覧が 5 行未満になる場合は表示されません。files メニューの **toggle details** で、クライアントごとに表示と非表示を切り替えられます。
+
+これらの設定は、他の `[ui]` の表示設定と同じくクライアントが読み込みます。
+
+### サイドバーの行レイアウト
+
+展開されたデスクトップサイドバーは、各 Agent をそれが動いている Space の下に並べます。`[ui.sidebar.agents]` に `layout = "panel"` を設定すると、Space の下の別パネルに並べます。Agent ビューを表示している間は、Space をまたいだビューの順序を保つためにパネルを使います。折りたたんだサイドバーは、番号付きの Space と Agent を 2 つの区画に分けたままです。設定（`prefix+s`）の `sidebar` 節でこの 2 つを切り替えると、選択を設定ファイルに保存します。
+
+展開されたデスクトップサイドバーでは、`rows` の各内側の配列が 1 行として描画されます。完全なデフォルトレイアウトは次のとおりです:
+
+```toml
+[ui.sidebar.agents]
+row_gap = 0
+rows = [
+  ["state_icon", "machine", "workspace", "tab"],
+  ["agent"],
+]
+
+[ui.sidebar.spaces]
+row_gap = 0
+rows = [
+  ["state_icon", "workspace"],
+  ["branch", "git_status"],
+]
+```
+
+Agent の行では、次の組み込みトークンを使えます:
+
+- `state_icon` — エージェントの意味的な状態を示す色付きアイコン。
+- `state_text` — `idle`、`working`、`blocked`、`done`、`unknown`。報告された表示ラベルがある場合はそれも含みます。
+- `machine` — クライアントに複数のマシンがある場合のマシンラベル。ローカルマシン 1 台だけの場合は省略されます。
+- `workspace` — ワークスペース名。
+- `tab` — 利用可能な場合はタブ名。
+- `pane` — 利用可能な場合はペイン名。
+- `agent` — 検出または報告されたエージェントの表示名。
+- `terminal_title` — 安全性のための正規化後の最新の OSC 0/2 ターミナルタイトル。
+- `terminal_title_stripped` — 認識された先頭のアクティビティまたはスピナーのグリフ 1 つと、それに続く空白を除去したターミナルタイトル。
+- `$name` — `name` という名前のカスタムペインメタデータ。
+
+Space の行では、次の組み込みトークンを使えます:
+
+- `state_icon` — Space 内で集約されたエージェント状態を示す色付きアイコン。
+- `state_text` — Space 内で集約されたエージェント状態のテキスト。
+- `workspace` — ワークスペース名。
+- `branch` — 利用可能な場合は Git ブランチ。
+- `git_status` — 0 でない場合は Git の ahead と behind の件数。
+- `$name` — `name` という名前のカスタムワークスペースメタデータ。
+
+トークンは設定された順序で描画されます。Herdr は通常、隣接する値を ` · ` で区切り、`state_icon` の後には空白を 1 つ入れます。値がない場合、その値と区切りは表示されません。すべてのトークンに値がない行は表示されません。既存のカスタム行は変更されません。カスタムの複数マシンレイアウトでマシンを識別したい場合は、`machine` を明示的に追加してください。各レイアウトは最大 16 行、各行は最大 16 トークンです。
+
+トークンエントリにはインラインのスタイルテーブルも使えます:
+
+```toml
+[ui.sidebar.agents]
+rows = [
+  ["state_icon", { token = "workspace", bold = false }, "tab"],
+  [{ token = "$summary", fg = "#89b4fa", bold = true, dim = false }],
+]
+```
+
+`fg` は厳密な `#RGB` または `#RRGGBB`、`bold` と `dim` は真偽値です。省略したフィールドはコンテキストのスタイルを保持し、明示的な `false` はその修飾を解除します。スタイルは 1 つの出現箇所だけに適用されます。`fg` を指定した `git_status` では、既定の緑/赤ではなく ahead と behind の両方が同じ色になります。区切りと行の背景は変更されません。
+
+テキスト値のトークンには、順序付きの `rules` を最大 16 個指定できます。各ルールには `equals`、`contains`、`starts_with`、`gt`、`lt` のいずれか 1 つの条件と、任意の `fg`、`bold`、`dim` 上書きを指定します:
+
+```toml
+[ui.sidebar.agents]
+rows = [
+  ["state_icon", "workspace", "tab"],
+  [{ token = "machine", fg = "#fff", rules = [{ equals = "Local", fg = "#f55" }, { equals = "Fedora", ignore_case = true, fg = "#51a2da" }] }, "agent"],
+  [{ token = "$load", fg = "#fff", rules = [{ gt = 80, fg = "#f55", bold = true }, { gt = 50, fg = "#fc0" }] }],
+]
+```
+
+最初に一致したルールだけを適用します。指定されたスタイルはその出現箇所のデフォルトを上書きし、省略したフィールドは継承します。一致しなければデフォルトを保ちます。判定には表示幅で切り詰める前の値全体を使います。ルールに `hide = true` を指定すると、一致したトークンとその区切りを非表示にします。残るトークンがない行も非表示になります。たとえば `{ token = "machine", fg = "#61afef", rules = [{ equals = "Local", hide = true }] }` は、ラベルが正確に `Local` の場合にマシントークンを非表示にします。接続の種類ではなくラベルを比較します。`hide = false` または省略時は表示を維持します。上書きを指定しないルールでも、一致するとそこで判定を終了してデフォルトを保ちます。
+
+`equals`、`contains`、`starts_with` は文字列を受け取り、大文字と小文字を区別します。`ignore_case = true` は ASCII だけを区別しなくなり、非 ASCII 文字は引き続き区別します。空文字列の `equals` は空の値だけに一致し、空の `contains` と `starts_with` は存在するすべての値に一致します。
+
+`gt` と `lt` は有限の数値を閾値とし、等しい値は含みません。値全体が有限の数値として解析できる必要があり、小数と指数表記は使えますが、空白、単位、`NaN`、無限大は一致しません。数値ルールに `ignore_case` は指定できません。比較は浮動小数点で行い、大きな整数の厳密な比較には使えません。
+
+ルールは Agent 行、`rows_by_agent` の上書き、Space 行のテキスト値の組み込みトークンとカスタム `$name` トークンに使えます。上の例では `$load` が `"90"` なら赤の太字、`"60"` なら黄色、`"90%"` なら白のままです。未報告のトークンは表示されません。`state_icon` と複合トークン `git_status` は固定スタイルだけを受け付け、ルールは使えません。不明な条件や不正なルールは設定読み込み時に拒否します。正規表現、あいまい一致、スクリプトには対応しません。
+
+`row_gap` は、Agent パネルと Space パネルごとに、エントリ間の空白行数を指定します。デフォルトは `0` で、エントリを詰めて表示します。以前の間隔に戻すには `1` に設定します。`rows` で定義したコンテンツ行の間隔には影響しません。連続するインデントされた worktree の子は、1 つの Space グループとして詰めて表示されます。
+
+既知のエージェントについて Agent の完全なレイアウトを上書きするには、`rows_by_agent` を使います:
+
+```toml
+[ui.sidebar.agents]
+rows = [
+  ["state_icon", "agent", "state_text"],
+  ["workspace", "tab"],
+]
+
+[ui.sidebar.agents.rows_by_agent]
+claude = [
+  ["state_icon", "agent", "state_text"],
+  ["terminal_title_stripped"],
+  ["workspace", "tab"],
+]
+```
+
+上書きは `rows` を置き換えるもので、拡張するものではありません。上書きのキーには、`claude`、`codex`、`pi` のような大文字と小文字を区別する正規エージェント ID を使います。`claude-code` のような検出エイリアスは使えません。カスタム報告されたエージェントを含め、上書きがないエージェントには `rows` が使われます。
+
+カスタム `$name` トークンは動的な値であり、リテラルテキストではありません。トークンをレイアウトに追加してから、スクリプトまたはプラグインで値を報告します:
+
+```toml
+[ui.sidebar.agents]
+rows = [
+  ["state_icon", "agent", "$model"],
+  ["$summary"],
+  ["workspace", "tab"],
+]
+```
+
+```bash
+herdr pane report-metadata <pane_id> \
+  --source my-agent-hook \
+  --token model=opus \
+  --token summary="reviewing authentication"
+```
+
+カスタム Space トークンには、同じ方法で `herdr workspace report-metadata` を使います。報告されていないカスタムトークンは表示されません。
+
+メタデータの報告元が提供できるのは値だけで、スタイルはローカルのサイドバー設定で管理します。上限、クリア、シーケンス、有効期限については、[CLI リファレンス: report metadata](/ja/docs/cli-reference/#ペイン)を参照してください。
+
+サイドバーの行設定は、展開されたデスクトップサイドバーにだけ適用されます。折りたたみ表示とモバイル表示はコンパクトなレイアウトを保ちます。
+
+### エージェントの使用量
+
+Claude Code か Codex がペインで動いている間、サイドバーにアカウントごとの 5 時間と 1 週間の使用量と、それぞれのリセット時刻を表示します。`layout = "panel"` ではエージェントの見出しの下に、それ以外ではフッターの上に出ます。5 時間の枠はリセットの時刻を、1 週間の枠は曜日を表示します。リセットを過ぎた枠は `–` になります。80% で黄色、95% で赤になります。
+
+使用量の行（エージェント名・アカウント・使用量）のどこかをクリックすると、4 つの表示形式を順に切り替えます。選んだ形式はクライアントが覚えます。**menu → settings → usage** でも選べ、選んだ形式は `ui.agent_usage_style` に保存します。ターミナルのクライアントは起動時にこの形式を使います。herdr-gpui はこの設定を読まず、クリックで選んだ形式を自分で覚えます。
+
+| 形式 | 表示 |
+| --- | --- |
+| `clock`（既定） | `42% 14:30`: 使用率と、リセットの時刻または曜日 |
+| `countdown` | `42% 2h13m`: 使用率と、リセットまでの残り時間 |
+| `bar` | `█▋░░ 14:30`: 使用率のゲージと、リセットの時刻 |
+| `pace` | `42%▲ 14:30`: 使用率。枠の経過時間の割合より多く使っていれば `▲`、それ以外は `▼` |
+
+```toml
+[ui]
+agent_usage_style = "countdown"
+```
+
+使用量は 1 分ごとに、エージェント自身のファイルから読みます。サーバーのホストのほか、SSH とコンテナのペインでも読みます。トークンを含むファイルは読まず、[保護する SSH ホスト](#保護する-ssh-ホスト)は読みに行きません。
+
+- Codex: `$CODEX_HOME/sessions`（既定は `~/.codex/sessions`）の最新のセッションファイル。
+- Claude: `~/.claude.json` のアカウントと、statusLine コマンドが受け取る使用量。Claude は使用量を statusLine コマンドにしか渡さないため、statusLine がなければ `herdr integration install claude` が設定します。自分の statusLine がある場合は、そのスクリプトに 1 行足します。次の行は、スクリプトが入力を `input=$(cat)` で読んでいる前提です。どちらも `jq` は要りません。
+
+サーバーのホストでは、直接報告します。
+
+```sh
+printf '%s' "$input" | herdr agent report-usage --from claude-statusline >/dev/null 2>&1 &
+```
+
+`herdr` が動かない SSH ホストやコンテナでは、入力のうち使用量の部分だけを、自分だけが読める権限で、Herdr がそこで読むファイルに書きます。
+
+```sh
+{ umask 077; mkdir -p ~/.cache/herdr/usage && printf '%s' "$input" | tr -d '\n' | grep -oE '"rate_limits" *: *\{([^{}]*\{[^{}]*\})*[^{}]*\}' | sed 's/^"rate_limits" *: *//' > ~/.cache/herdr/usage/claude.json.tmp && [ -s ~/.cache/herdr/usage/claude.json.tmp ] && mv ~/.cache/herdr/usage/claude.json.tmp ~/.cache/herdr/usage/claude.json; } 2>/dev/null
+```
+
+`CODEX_HOME` と `CLAUDE_CONFIG_DIR` は、サーバーまたは SSH のログインが持つ値で読みます。ペインの中で別の値を設定して起動したエージェントは別には読みません。Herdr からはペインの環境変数が見えないためです。
+
+複数の場所で動く同じアカウントは 1 か所でだけ読み、1 行で表示します。アカウントが違えば行を分けます。行の名前は、アカウントのメールアドレスの `@` より前、または id の先頭で、6 文字までです。`herdr agent usage` が表示する `account_id` で名前を付けられます。
+
+```toml
+[agent_usage]
+account_labels = { "acct-9f3a21bc" = "work" }
+```
+
+Codex はメールアドレスを、トークンと同じ `$CODEX_HOME/auth.json` にしか持たないため、既定では Codex の行は id で名前が付きます。`read_codex_email = true` にすると、サーバーのホストと SSH・コンテナのペインで、そこにある `id_token` の email クレームを読み、Claude と同じように名前を付けます。Herdr はトークンを使わずに捨て、リモートの読み取りが返すのはアカウント id とメールアドレスだけです。メールアドレスは、ログイン中のアカウントが最新のセッションのアカウントと同じときだけ使います。
+
+```toml
+[agent_usage]
+read_codex_email = true
+```
+
+## 通知
+
+Herdr は、バックグラウンドのエージェントが完了したり入力を必要としたりしたときに通知できます:
+
+```toml
+[ui.toast]
+delivery = "herdr"
+delay_seconds = 1
+
+[ui.toast.herdr]
+position = "bottom-right"
+```
+
+アプリ内トーストには `herdr`、SSH 越しでも使いやすい外側のターミナル通知には `terminal`、ローカル OS の通知サービスには `system`、ポップアップを無効にするには `off` を選びます。Herdr はアクティブなタブのポップアップを抑制します。位置、遅延の挙動、クリップボードのフィードバック設定については、[設定リファレンス](/ja/docs/config-reference/)で `ui.toast` を検索してください。
+
+macOS では、`system` は最初に `terminal-notifier` を試し、利用できない場合や失敗した場合は `/usr/bin/osascript` にフォールバックします。このフォールバックは通知センターで Script Editor として表示され、ホストターミナルをアクティブにできません。`brew install terminal-notifier` で `terminal-notifier` をインストールできます。対応するターミナルを Herdr が検出できた場合、通知のクリック時にそのターミナルアプリをアクティブにできます。または、`terminal` を選んで対応する外側のターミナルに通知を送信させてください。
+
+Windows の `system` 通知は通知センターに残ります。クリックすると、実行中の Herdr クライアントで元のペインを選択し、Windows が対象ウィンドウを取得できればターミナルを前面に出します。閉じたクライアントを開き直したり、再起動したサーバーのペインを選択したりはできません。Windows Terminal ではウィンドウを前面に出せますが、外側の別タブを確実に選択することはできません。
+
+## サウンド
+
+サウンド通知はローカルの Herdr クライアントで再生されます。カスタムサウンドは mp3 ファイルでなければなりません。相対パスは設定ファイルのディレクトリから解決されます。
+
+```toml
+[ui.sound]
+path = "sounds/notification.mp3"
+done_path = "sounds/done.mp3"
+request_path = "sounds/request.mp3"
+```
+
+`path` はすべてのサウンド通知に 1 つの音を設定します。`done_path` と `request_path` は、完了音と入力要求音だけを上書きします。
+
+エージェント別のサウンド上書きには `default`、`on`、`off` を指定できます。キーには `claude`、`codex`、`devin`、`droid` のような検出されたエージェントラベルを使います。Droid はデフォルトでミュートされています。
+
+```toml
+[ui.sound.agents]
+droid = "off"
+claude = "on"
+```
+
+## 高度な設定
+
+スクロールバックの上限、ネストされた起動、その他の高度な設定や実験的設定については、[設定リファレンス](/ja/docs/config-reference/)を検索してください。ペイン画面履歴を有効にする前に、[セッション状態と復元](/ja/docs/session-state/)を参照してください。このガイドでは、ペインの内容を保存する場合のセキュリティ上のトレードオフを説明しています。
+
+## Kitty graphics
+
+アプリケーションとプラグインは、ペインのターミナル出力に送られる標準の Kitty graphics プロトコルを通じて統合します。Herdr は、対応する外側のターミナルでこれらの画像をデフォルトで描画します。外部ソケットのペインオーバーレイ API は削除され、代替となるソケット画像 API はありません。
+
+ポップアップ、メニュー、通知は、覆う領域に合わせて画像を切り抜きます。各画像の残りは表示されたままで、覆われた部分はオーバーレイが閉じると戻ります。画像はダイアログの背景と一緒に暗くなりません。
+
+Herdr は、アプリケーションの変更や環境変数による切り替えなしで、利用可能なファイル転送方式を自動的に選びます。ローカル Unix の Ghostty クライアントでは、画像データをターミナル出力へエンコードする代わりに、一時ファイル経由で送信できます。最初に小さなファイル読み取りプローブで対応状況を確認します。その他のターミナル、SSH で起動したクライアント、ネストしたマルチプレクサーでは、この最終区間の最適化にインライン出力を使い続けます。
+
+対象となるローカルクライアントでは、ネイティブ RGBA 画像はピクセルバイトではなく、Herdr が所有するスナップショットへのパスとしてサーバーからクライアントへ送られます。未対応のクライアントや失敗した転送はインライン配信にフォールバックします。リモートサーバーのパスがローカルターミナルへ転送されることはありません。画像の配置、クリッピング、可視性は Herdr が管理します。
+
+Linux では、ファイル全体を使う非圧縮 RGBA アップロードについて、Herdr がピクセルを読み取る前にコピーオンライトのスナップショットを作成できます。これには、Herdr 専用の `/var/tmp` ストアへのクローンをファイルシステムがサポートしている必要があります。未対応のファイルシステム、一時ファイルのアップロード、共有メモリ、その他の形式では通常のローダーを使います。スナップショットは 1 個あたり 16 MiB、合計 64 MiB に制限されます。アニメーションと未対応クライアントでは、必要な時点でピクセルを読み取ります。Herdr は画像を受理した後、変更可能な生成元パスに依存しません。
+
+PNG アップロードでは完全なデコードと検証を引き続き行います。破損画像の検証を外側のターミナルへ先送りすることはありません。
+
+Kitty graphics の描画を無効にするには、次のように設定します:
+
+```toml
+[terminal]
+kitty_graphics = false
+```
+
+既存の設定との互換性のため、従来の `experimental.kitty_graphics` 設定も引き続き使用できます。両方が設定されている場合は、`terminal.kitty_graphics` が優先されます。
+
+この設定を変更した場合は、対象の Herdr サーバーを再起動するか、クライアントを再アタッチする必要があります。リモートセッションでは、サーバー側の設定が Kitty graphics の解析を制御し、ローカルクライアント側の設定が外側のターミナルへの出力を制御します。
+
+## Agent セッション復元
+
+Herdr はデフォルトで、サーバーの再起動後に対応する Agent の会話を再開します:
+
+```toml
+[session]
+resume_agents_on_restore = true
+startup_per_agent_delay_ms = 100
+```
+
+起動時の競合を減らすため、自動復元ではデフォルトで 100 ミリ秒間隔でエージェントを 1 つずつ起動します。起動条件を満たした最初のエージェントはすぐに起動します。`startup_per_agent_delay_ms = 0` で間隔を無効にできます。手動起動と明示的なターミナルへの接続には影響しません。変更を適用するには Herdr サーバーを再起動してください。
+
+公式インテグレーションからの有効なネイティブセッション参照を持つペインだけが再開できます。その他のペインは通常のシェルとして復元されます。対応する Agent と永続化の挙動については、[セッション状態と復元](/ja/docs/session-state/)を参照してください。
+
+## IME カーソルトラッキング
+
+macOS では、ハードウェアカーソルを隠す AI Agent TUI によって、ネイティブ入力メソッドの変換候補ウィンドウがフォーカス中のペインを追跡できなくなることがあります。これらのペインでカーソルアンカーを表示するには、次のように設定します:
+
+```toml
+[experimental]
+reveal_hidden_cursor_for_cjk_ime = true
+cjk_ime_agents = ["claude", "pi", "codex"]
+```
+
+`cjk_ime_agents` で対象を限定すると、関係のないアプリケーションに余分なハードウェアカーソルが表示されるのを避けられます。使用できる Agent 名とカーソル形状については、[設定リファレンス](/ja/docs/config-reference/)でこれらのキーを検索してください。
+
+## プレフィックス入力ソースの切り替え
+
+macOS と Windows では、プレフィックスコマンドとプレフィックスから起動したモードがアクティブな間、Herdr が ASCII 対応の入力ソースへ一時的に切り替えるようにできます:
+
+```toml
+[experimental]
+switch_ascii_input_source_in_prefix = true
+```
+
+macOS ではその時点の ASCII 対応キーボードレイアウトへ切り替えます。Windows では IME を英語（ASCII）入力へ切り替えます。ターミナル入力に戻るかテキストフィールドに入ると、Herdr は以前の入力ソースを復元します。この設定は他のプラットフォームには影響しません。
+
+:::caution[Windows では韓国語 IME のみ対応]
+Windows でのサポートは現時点で韓国語 IME に限定されています。それ以外の言語の IME を使用している場合、この設定は入力ソースを変更しません。
+:::
+
+## 環境変数
+
+| 変数 | 目的 |
+| --- | --- |
+| `HERDR_CONFIG_PATH` | 設定ファイルのパスを上書きする。 |
+| `HERDR_SESSION` | CLI コマンドで名前付きセッションを選択する。 |
+| `HERDR_SOCKET_PATH` | 低レベルなソケットパスを上書きする。 |
+| `HERDR_LOG` | ログフィルタリングを設定する。例: `HERDR_LOG=herdr=debug`。 |
+| `HERDR_DISABLE_SOUND` | `[ui.sound] enabled = true` でも音の再生を無効にする。 |
+
+## ログ
+
+ログは、起動時の警告、インテグレーションの状態、ソケット API の挙動を診断するときに役立ちます。
+
+主なログファイル:
+
+```text
+~/.config/herdr/herdr.log
+~/.config/herdr/herdr-client.log
+~/.config/herdr/herdr-server.log
+```
+
+ログは自動的にローテーションされます。問題を報告するときは、現在のログとローテーションされた関連ファイルを含めてください。

@@ -319,6 +319,9 @@ jobs:
           set -euo pipefail
           VERSION="${RELEASE_TAG#v}"
           git fetch origin "refs/tags/$RELEASE_TAG:refs/tags/$RELEASE_TAG"
+          # Why here and not a separate job: publishing only latest.json left docs/versions
+          # current at the upstream 0.9.5, so `versions.mjs check` failed after every release.
+          node scripts/docs/versions.mjs publish "$RELEASE_TAG"
           CURRENT_VERSION=$(python3 -c 'import json; print(json.load(open("distribution/latest.json")).get("version", ""))')
           if [ "$CURRENT_VERSION" = "$VERSION" ]; then
             echo "distribution/latest.json is already at v$VERSION"
@@ -344,7 +347,7 @@ jobs:
           BRANCH="release/latest-json-v$VERSION"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add distribution/latest.json
+          git add distribution/latest.json docs/versions README.md README.ja-JP.md
           git diff --cached --quiet && { echo "nothing to commit"; exit 0; }
           git switch -c "$BRANCH"
           # Why not let CI run: the PR is merged and its branch deleted within seconds,

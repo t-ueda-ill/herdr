@@ -104,17 +104,20 @@ Raw socket method names use dot notation:
 | Worktree | `worktree.list`, `worktree.create`, `worktree.open`, `worktree.remove` |
 | Container | `container.open`, `container.list`, `ssh.container.open`, `ssh.container.list` |
 | SSH hosts | `ssh.open`, `ssh.hosts` |
-| Files | `directory.list`, `directory.index`, `files.stat`, `files.git_status`, `file.diff`, `file.read_bytes`, `pane.open_editor`, `pane.open_file`, `pane.directory.list`, `pane.directory.index`, `pane.directory.open_editor`, `pane.directory.open_file`, `pane.file.read`, `pane.file.stat`, `pane.file.write`, `pane.upload.begin`, `pane.upload.write`, `pane.upload.finish`, `pane.upload.cancel`, `pane.download.begin`, `pane.download.read`, `pane.download.cancel`, `preview.start`, `preview.list`, `preview.stop` |
+| Files | `directory.list`, `directory.index`, `files.stat`, `files.git_status`, `file.diff`, `file.read`, `file.read_bytes`, `files.search`, `pane.open_editor`, `pane.open_file`, `pane.directory.list`, `pane.directory.index`, `pane.directory.open_editor`, `pane.directory.open_file`, `pane.file.read`, `pane.file.stat`, `pane.file.write`, `pane.upload.begin`, `pane.upload.write`, `pane.upload.finish`, `pane.upload.cancel`, `pane.download.begin`, `pane.download.read`, `pane.download.cancel`, `preview.start`, `preview.list`, `preview.stop` |
 | Tab | `tab.create`, `tab.create_inherit`, `tab.list`, `tab.get`, `tab.focus`, `tab.rename`, `tab.move`, `tab.close` |
-| Pane | `pane.split`, `pane.split_inherit`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.declare_agent`, `pane.close`, `pane.reconnect`, `pane.wait_for_output` |
+| Pane | `pane.split`, `pane.split_inherit`, `pane.swap`, `pane.move`, `pane.zoom`, `pane.layout`, `pane.process_info`, `pane.neighbor`, `pane.edges`, `pane.focus`, `pane.focus_direction`, `pane.resize`, `pane.list`, `pane.current`, `pane.get`, `pane.rename`, `pane.send_text`, `pane.send_keys`, `pane.send_input`, `pane.input.set`, `pane.read`, `pane.report_agent`, `pane.report_agent_session`, `pane.report_metadata`, `pane.clear_agent_authority`, `pane.release_agent`, `pane.declare_agent`, `pane.close`, `pane.reconnect`, `pane.wait_for_output` |
 | Popup | `popup.close` |
 | Layout | `layout.export`, `layout.apply`, `layout.set_split_ratio` |
 | Agent | `agent.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.start`, `agent.view.set`, `agent.view.clear`, `agent.usage`, `agent.report_usage` |
 | Assist | `assist.products`, `assist.list`, `assist.start`, `assist.refresh` |
 | Task | `task.submit`, `task.get`, `task.list`, `task.wait`, `task.cancel`, `task.result` |
 | Events | `events.subscribe`, `events.wait` |
-| Integrations | `integration.install`, `integration.uninstall` |
+| Recording | `recording.start`, `recording.stop` |
+| Integrations | `integration.list`, `integration.install`, `integration.uninstall` |
 | Plugins | `plugin.link`, `plugin.list`, `plugin.unlink`, `plugin.enable`, `plugin.disable`, `plugin.action.list`, `plugin.action.invoke`, `plugin.log.list`, `plugin.pane.open`, `plugin.pane.focus`, `plugin.pane.close` |
+
+The table is not exhaustive. `herdr api schema --json` lists every method the installed binary accepts.
 
 `agent.wait` is server-owned and event-driven. It pins the resolved pane occupant so a replacement cannot satisfy the wait. `agent.prompt` accepts an optional `wait` object with `until` and `timeout_ms`; this submits the prompt and starts the wait in one request, avoiding a race between separate calls. If the resolved agent is already `blocked`, `agent.prompt` returns `agent_blocked` without sending input or starting the wait. For an agent inside an SSH or container pane, `agent.prompt` and `agent.send_keys` return `agent_off_host_undeclared` until `pane.declare_agent` with `pane_id` and `agent` declares that agent; omitting `agent` withdraws the declaration, and a local pane returns `pane_not_off_host`.
 
@@ -257,7 +260,7 @@ is `type: "layout_split_ratio_set"` with the updated portable `layout`.
 
 Process-launching methods accept an `env` object. Herdr applies those key/value
 pairs to the newly launched process only. Herdr also injects `HERDR_SOCKET_PATH`,
-`HERDR_ENV=1`, `HERDR_WORKSPACE_ID`, `HERDR_TAB_ID`, and `HERDR_PANE_ID` into
+`HERDR_BIN_PATH`, `HERDR_ENV=1`, `HERDR_WORKSPACE_ID`, `HERDR_TAB_ID`, and `HERDR_PANE_ID` into
 managed pane processes. Herdr-managed variables are authoritative when they
 conflict with caller-provided env.
 
@@ -621,7 +624,7 @@ Errors:
 | `stale_pane_target` | the `pane.open_editor` or `pane.open_file` target is not the focused pane of the active workspace |
 | `pane_not_live` | the `pane.open_editor` or `pane.open_file` target has no running shell, for example after a failed restore |
 | `editor_failed` | the editor pane could not be started |
-| `platform_unsupported` | the server runs on Windows, which also leaves these methods out of what it advertises to TUI clients |
+| `platform_unsupported` | `pane.open_file`, a `pane.directory.*` or `pane.file.*` method, or a container or SSH target on a Windows server. Windows servers leave `pane.open_file` and the off-host methods out of what they advertise to TUI clients |
 
 ### Uploads
 
@@ -691,7 +694,7 @@ Shell-mode TUI clients send these requests as `endpoint.download.request.v1` end
 { "id": "p1", "method": "preview.start", "params": { "pane_id": "w1:p2", "root": "/srv/site", "entry": "/srv/site/docs/README.md" } }
 ```
 
-`start` takes an optional `pane_id`; without it, or for a pane whose shell runs on the server host, `root` is on the server's filesystem, and for a container or SSH pane it is read in that pane's environment. `root` is absolute; `entry` is an optional absolute path under it. It answers `preview_started` with `preview`: `preview_id`, `root`, `location` (absent for the server host), `port`, and `url`. The URL carries a session token in its path, so treat it as a secret. Starting the same root in the same place again answers with the running preview. `list` answers `preview_list` with `previews`; their `url` opens the root. `stop` takes `preview_id` and answers `preview_stopped`.
+`start` takes an optional `pane_id`; without it, or for a pane whose shell runs on the server host, `root` is on the server's filesystem, and for a container or SSH pane it is read in that pane's environment. `root` is absolute; `entry` is an optional absolute path under it. It answers `preview_started` with `preview`: `preview_id`, `root`, `location` (absent for the server host), `port`, and `url`. The URL carries a session token in its path, so treat it as a secret. Starting the same root in the same place again answers with the running preview. `list` answers `preview_list` with `previews`; their `url` opens the root. `stop` takes `preview_id` and answers `preview_stopped`. At most 5 previews run at once; starting another stops the oldest.
 
 | Code | Meaning |
 | --- | --- |
@@ -1030,6 +1033,8 @@ A successful response includes the same `id`:
 {"id":"req_1","result":{"type":"pong"}}
 ```
 
+`pong` also carries `version`, the server's Herdr version, `protocol`, its wire protocol number, and `capabilities` when the server advertises any.
+
 For request lines that reach JSON decoding, error responses also echo the request's
 `id`, including when the method or parameters are invalid. If the JSON is invalid
 or has no unambiguous top-level string `id`, the error response uses an empty `id`.
@@ -1341,7 +1346,7 @@ Errors look like this:
 {
   "id": "req_1",
   "error": {
-    "code": "not_found",
+    "code": "pane_not_found",
     "message": "pane not found"
   }
 }

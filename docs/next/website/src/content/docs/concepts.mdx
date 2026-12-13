@@ -9,6 +9,8 @@ Herdr is a terminal workspace manager. It keeps real terminal processes running 
 
 A workspace is the top-level project container. Use one workspace per repo, task, or investigation.
 
+The UI calls workspaces *spaces*: the sidebar heading reads `spaces`, and space menus act on the workspace you right-click.
+
 A workspace owns tabs and panes. Its sidebar state rolls up from the agents inside it, so you can see which project needs attention.
 
 ## Tab
@@ -68,7 +70,7 @@ Use workspaces first. Use named sessions when you need completely separate panes
 
 By default, Herdr runs as a background server plus one or more attached clients.
 
-The server owns panes and process state. The client is the terminal UI attached to that server.
+The server owns panes and process state. A client renders the session: the terminal UI (`herdr`), or the desktop client `herdr-gpui`, which releases ship for Windows. Several clients of either kind can attach at once.
 
 With one attached client, all tabs follow its size as before. With multiple clients, each can view its own workspace and tab. Different viewed tabs follow their respective clients; when clients view the same tab, the last one to focus, select, or interact with it controls that tab's pane sizes.
 
@@ -82,8 +84,8 @@ herdr server stop
 
 ## Modes
 
-Herdr has terminal mode, prefix mode, and navigate mode.
+Herdr has terminal mode, prefix mode, navigate mode, resize mode, and copy mode.
 
-Terminal mode sends keys to the focused pane. Prefix mode waits for one Herdr action after the prefix key. Navigate mode is the persistent workspace navigation surface.
+Terminal mode sends keys to the focused pane. Prefix mode waits for one Herdr action after the prefix key. Navigate mode is the persistent workspace navigation surface. Resize mode (`prefix+r`) moves split borders with `h/j/k/l`, and copy mode (`prefix+[`) selects and copies pane text from the keyboard.
 
 Press the prefix key, default `ctrl+b`, then an action key such as `c` for a new tab or `w` for workspace navigation. See [Keyboard](/docs/keyboard/) if the prefix idea is new to you.

@@ -1,0 +1,1171 @@
+---
+title: ソケット API
+description: スクリプト、ツール、コーディングエージェントから実行中の Herdr サーバーを制御します。
+---
+
+Herdr は、実行中のセッションを調査・制御する必要があるスクリプトやエージェント向けに、ローカルソケット API を公開しています。
+
+ほとんどの自動化は CLI ラッパーから始めるべきです。生のソケット API は、直接のリクエスト/レスポンス制御や長寿命のイベント購読が必要なときだけ使ってください。
+
+## インテグレーション層を選ぶ
+
+| 層 | 用途 |
+| --- | --- |
+| エージェントスキル | ペイン内からの Herdr の使い方をコーディングエージェントに教える。 |
+| CLI ラッパー | シェルスクリプト、シンプルなオーケストレーション、人間によるデバッグ。 |
+| 生のソケット API | カスタムツール、プロトコルクライアント、イベント購読者。 |
+
+これらの層は同じ制御面を共有します。
+
+## スキーマ
+
+インストール済み CLI は、その Herdr バイナリに同梱されたソケットプロトコルスキーマを表示できます:
+
+```bash
+herdr api schema
+herdr api schema --json
+herdr api schema --output herdr-api.schema.json
+```
+
+通常の `herdr api schema` は短い概要を表示します。`--json` はツール向けの完全な JSON Schema を表示し、`--output PATH` はそのドキュメントをファイルに書き込みます。スキーマには、生のリクエスト、成功レスポンス、エラーレスポンス、発行イベント、購読イベントが含まれます。
+
+## 制御できるもの
+
+ソケット API では次のことができます:
+
+- ワークスペースの作成、一覧、フォーカス、名前変更、クローズ
+- タブの作成、一覧、フォーカス、名前変更、クローズ
+- ペインの一覧、調査、分割、入れ替え、フォーカス、リサイズ、名前変更、読み取り、クローズ、入力送信
+- CLI ヘルパーを通じたエージェントの一覧、調査、読み取り、プロンプト、待機、名前変更、フォーカス、起動、アタッチ
+- フックやプラグインからのカスタムエージェント状態の報告
+- イベントの購読と、出力や状態変化の待機
+- 組み込みインテグレーションのインストールとアンインストール
+- サーバーの停止と設定のリロード
+
+## CLI の例
+
+ワークスペースを作成する:
+
+```bash
+herdr workspace create --cwd ~/project --label api
+```
+
+タブを作成する:
+
+```bash
+herdr tab create --label logs
+```
+
+ペインを分割してコマンドを実行する:
+
+```bash
+herdr pane split w1:p1 --direction right
+herdr pane run w1:p2 "npm test"
+```
+
+ペインを調査して並べ替える:
+
+```bash
+herdr pane layout --current
+herdr pane neighbor --direction right --current
+herdr pane resize --direction right --amount 0.1 --current
+herdr pane swap --direction right --current
+herdr pane zoom --on --current
+herdr pane split w1:p1 --direction right --ratio 0.333
+```
+
+エージェントを待つ:
+
+```bash
+herdr agent wait w1:p1 --until done
+```
+
+ペインの出力を読む:
+
+```bash
+herdr pane read w1:p2 --source recent --lines 50
+```
+
+## 生のメソッド
+
+生のソケットメソッド名はドット記法を使います:
+
+| 領域 | メソッド |
+| --- | --- |
+| サーバー | `ping`、`server.stop`、`server.reload_config`、`server.agent_manifests`、`server.reload_agent_manifests` |
+| 通知 | `notification.show` |
+| クライアント | `client.window_title.set`、`client.window_title.clear` |
+| セッション | `session.snapshot` |
+| ワークスペース | `workspace.create`、`workspace.list`、`workspace.get`、`workspace.focus`、`workspace.rename`、`workspace.move`、`workspace.move_block`、`workspace.report_metadata`、`workspace.close` |
+| Worktree | `worktree.list`、`worktree.create`、`worktree.open`、`worktree.remove` |
+| コンテナ | `container.open`, `container.list`, `ssh.container.open`, `ssh.container.list` |
+| SSH ホスト | `ssh.open`, `ssh.hosts` |
+| ファイル | `directory.list`、`directory.index`、`files.stat`、`files.git_status`、`file.diff`、`file.read_bytes`、`pane.open_editor`、`pane.open_file`、`pane.directory.list`、`pane.directory.index`、`pane.directory.open_editor`、`pane.directory.open_file`、`pane.file.read`、`pane.file.stat`、`pane.file.write`、`pane.upload.begin`、`pane.upload.write`、`pane.upload.finish`、`pane.upload.cancel`、`pane.download.begin`、`pane.download.read`、`pane.download.cancel`、`preview.start`、`preview.list`、`preview.stop` |
+| タブ | `tab.create`、`tab.create_inherit`、`tab.list`、`tab.get`、`tab.focus`、`tab.rename`、`tab.move`、`tab.close` |
+| ペイン | `pane.split`、`pane.split_inherit`、`pane.swap`、`pane.move`、`pane.zoom`、`pane.layout`、`pane.process_info`、`pane.neighbor`、`pane.edges`、`pane.focus_direction`、`pane.resize`、`pane.list`、`pane.current`、`pane.get`、`pane.rename`、`pane.send_text`、`pane.send_keys`、`pane.send_input`、`pane.read`、`pane.report_agent`、`pane.report_agent_session`、`pane.report_metadata`、`pane.clear_agent_authority`、`pane.release_agent`、`pane.declare_agent`、`pane.close`、`pane.reconnect`、`pane.wait_for_output` |
+| ポップアップ | `popup.close` |
+| レイアウト | `layout.export`、`layout.apply`、`layout.set_split_ratio` |
+| エージェント | `agent.list`、`agent.get`、`agent.read`、`agent.explain`、`agent.send_keys`、`agent.prompt`、`agent.wait`、`agent.rename`、`agent.focus`、`agent.start`、`agent.usage`、`agent.report_usage` |
+| アシスト | `assist.products`、`assist.list`、`assist.start`、`assist.refresh` |
+| タスク | `task.submit`、`task.get`、`task.list`、`task.wait`、`task.cancel`、`task.result` |
+| イベント | `events.subscribe`、`events.wait` |
+| インテグレーション | `integration.install`、`integration.uninstall` |
+| プラグイン | `plugin.link`、`plugin.list`、`plugin.unlink`、`plugin.enable`、`plugin.disable`、`plugin.action.list`、`plugin.action.invoke`、`plugin.log.list`、`plugin.pane.open`、`plugin.pane.focus`、`plugin.pane.close` |
+
+`agent.wait` はサーバー所有でイベント駆動です。解決したペイン占有者に固定されるため、置換されたエージェントが待機を満たすことはありません。`agent.prompt` は `until` と `timeout_ms` を持つ省略可能な `wait` オブジェクトを受け付けます。これにより、プロンプト送信と待機開始を 1 つのリクエストで行い、別々の呼び出し間の競合を避けられます。解決したエージェントがすでに `blocked` の場合、`agent.prompt` は入力を送信せず、待機も開始せずに `agent_blocked` を返します。SSH ペインやコンテナペインの中のエージェントには、`pane_id` と `agent` を渡した `pane.declare_agent` でそのエージェントを宣言するまで、`agent.prompt` と `agent.send_keys` が `agent_off_host_undeclared` を返します。`agent` を省くと宣言を取り消します。ローカルのペインには `pane_not_off_host` を返します。
+
+`workspace.move_block` は、順序付きの `workspace_ids` を `before_workspace_id` の前へアトミックに移動します。アンカーを省略するとブロックを末尾へ移動します。id は一意である必要があり、アンカーをブロックに含めることはできません。レスポンスにはサーバーが確定した順序付きワークスペース一覧が含まれます。
+
+`session.snapshot` は、独自のローカルランタイムキャッシュを持つクライアント向けに、一度限りのブートストラップスナップショットを返します。レスポンスには、バージョン/プロトコルメタデータ、フォーカス中のワークスペース/タブ/ペイン id、ワークスペース、タブ、ペイン、タブレイアウト、エージェントの各レコードが含まれます。これは購読ではありません。キャッシュの初期化と復旧では、先に購読を開始し、後述のイベント購読セクションの手順でサーバーから現在の状態を読み取り、キャッシュを照合・更新します。イベントはキャッシュの無効化を知らせるものであり、スナップショットに無条件で再適用できるものではありません。再接続後やキャッシュが古い可能性がある場合は、`session.snapshot` を再度呼び出します。ワークスペースレコードには、関連付けられた worktree の出自情報も含まれます。リポジトリ全体の worktree 検出には引き続き `worktree.list` を使います。
+
+CLI の `herdr api snapshot` は、クライアントやエージェントが簡単にブートストラップできるよう、現在の `session.snapshot` レスポンスを JSON で出力します。
+
+ペイン制御メソッドは `w1:p1` のような公開ペイン id を使います。スキーマ上 `pane_id` が省略可能なメソッドは、省略時にサーバーのアクティブなフォーカス中ペインを使います。`pane.move` は常に送信元の `pane_id` を要求します。
+
+`pane.send_keys` と `pane.send_input.keys` は Herdr のキーコンボ文字列を受け付けます: 通常の印字可能キー、`enter` や `esc` のような特殊キー、`ctrl+h`、`control+j`、`alt+x`、`shift+tab` のような修飾キーコード、`f1` のようなファンクションキー、`minus` や `plus` のような名前付き記号です。`prefix+` のバインド文字列は受け付けません。
+
+macOS では、`pane.send_input`（`pane run` が使用）と `agent.start` は、コマンドを入力キューに受け入れる前に、ターミナルの現在のカノニカルモードの入力上限を確認します。Enter を含むエンコード済みの行が上限を超える場合、入力全体を拒否します。シェルプロンプトが表示されてから再試行してください。複数の短い行と raw モードの入力は引き続き使用できます。成功応答はキューへの受け入れを示し、コマンドの実行完了を意味しません。この確認は今回の送信だけを対象とし、以前の未完了行を検査したり、キューで待機中にターミナルモードが変わらないことを保証したりするものではありません。
+
+```json
+{"id":"req_current","method":"pane.current","params":{"caller_pane_id":"w1:p1"}}
+{"id":"req_layout","method":"pane.layout","params":{"pane_id":"w1:p1"}}
+{"id":"req_neighbor","method":"pane.neighbor","params":{"pane_id":"w1:p1","direction":"right"}}
+{"id":"req_edges","method":"pane.edges","params":{"pane_id":"w1:p1"}}
+{"id":"req_focus","method":"pane.focus_direction","params":{"direction":"right"}}
+{"id":"req_resize","method":"pane.resize","params":{"pane_id":"w1:p1","direction":"right","amount":0.1}}
+{"id":"req_zoom","method":"pane.zoom","params":{"pane_id":"w1:p1","mode":"toggle"}}
+{"id":"req_split","method":"pane.split","params":{"direction":"right","ratio":0.333,"env":{"HERDR_ROLE":"tests"}}}
+{"id":"req_process","method":"pane.process_info","params":{"pane_id":"w1:p1"}}
+```
+
+`pane.current` は単一の `PaneInfo` を返します。`caller_pane_id` があるときはそのペインを返します。省略時はアクティブなフォーカス中ペインを返します。
+
+ターミナルのスクロール情報を取得できる場合、`PaneInfo` には `scroll` が含まれます:
+
+```json
+{
+  "offset_from_bottom": 12,
+  "max_offset_from_bottom": 240,
+  "viewport_rows": 30
+}
+```
+
+クライアントは `offset_from_bottom == 0` を最下部にいる状態として扱えます。
+
+### ペイングラフィックス
+
+アプリケーションとプラグインは、ペインのターミナル出力を通じて標準の Kitty グラフィックスプロトコルを送信してください。Herdr が対応する外側ターミナルで画像の配置、クリッピング、表示状態を管理します。
+
+外部ソケットのペイン画像オーバーレイ API は削除されました。`pane.graphics.info`、`pane.graphics.set`、`pane.graphics.clear`、`pane.graphics.stream` は利用できず、代替のソケット画像 API もありません。旧サーバーとの内部通信プロトコルの互換性は、これらの公開メソッドを復活させるものではありません。
+
+`pane.layout` は、`workspace_id`、`tab_id`、`zoomed`、外側の `area`、`focused_pane_id`、ペインの矩形、分割の矩形/比率を含むタブレイアウトのスナップショットを返します。`pane.neighbor` と `pane.edges` は同じレイアウトスナップショットを含むので、クライアントは非公開のレイアウト状態なしに次の判断を下せます。
+
+`pane.process_info` は、ペインのシェル pid、利用可能な場合はフォアグラウンドプロセスグループ id、そしてプラットフォームが公開している場合は pid、名前、argv/cmdline、cwd を含むフォアグラウンドプロセスを返します。
+
+`layout.export` は移植可能なタブレイアウトツリーを返します。アクティブなタブをエクスポートするには `tab_id` と `pane_id` の両方を省略し、特定のタブなら `tab_id` を、そのペインを含むタブなら `pane_id` を渡します。
+
+```json
+{"id":"req_export","method":"layout.export","params":{"tab_id":"w1:t1"}}
+```
+
+レスポンスには `workspace_id`、`tab_id`、`zoomed`、`focused_pane_id`、`root` が含まれます。`root` は `pane` ノードと `split` ノードの BSP ツリーです。ペインノードは `pane_id`、`label`、`cwd`、argv の `command` を含められます。分割ノードは `direction` (`right` または `down`)、`ratio`、`first`、`second` を使います。
+
+`layout.apply` は宣言的なツリーから新しいタブを作成します。`tab_id` が与えられた場合、Herdr は先に置き換え用のタブを作成してから古いタブを閉じます。これは構造、ラベル、cwd、env、任意の argv コマンドを復元しますが、ライブの PTY、スクロールバック、実行中プロセスは保存しません。
+
+```json
+{
+  "id": "req_apply",
+  "method": "layout.apply",
+  "params": {
+    "workspace_id": "wabc",
+    "tab_label": "dev",
+    "focus": true,
+    "root": {
+      "type": "split",
+      "direction": "right",
+      "ratio": 0.65,
+      "first": {
+        "type": "pane",
+        "label": "editor",
+        "cwd": "/repo"
+      },
+      "second": {
+        "type": "pane",
+        "label": "tests",
+        "cwd": "/repo",
+        "command": ["sh", "-c", "just test"],
+        "env": { "HERDR_ROLE": "tests" }
+      }
+    }
+  }
+}
+```
+
+`layout.set_split_ratio` は、タブレイアウト内の既存の分割比率を更新します。レスポンスは、更新済みの移植可能な `layout` を含む `type: "layout_split_ratio_set"` です。
+
+```json
+{"id":"req_ratio","method":"layout.set_split_ratio","params":{"tab_id":"w1:t1","path":[],"ratio":0.6}}
+```
+
+プロセスを起動するメソッドは `env` オブジェクトを受け付けます。Herdr はそのキー/値ペアを新しく起動されるプロセスにのみ適用します。Herdr は管理下のペインプロセスに `HERDR_SOCKET_PATH`、`HERDR_ENV=1`、`HERDR_WORKSPACE_ID`、`HERDR_TAB_ID`、`HERDR_PANE_ID` も注入します。呼び出し側が与えた環境変数と衝突した場合、Herdr 管理の変数が権威を持ちます。
+
+`pane.swap` は方向指定と明示指定の両方の形式をサポートします:
+
+```json
+{"id":"req_swap_dir","method":"pane.swap","params":{"pane_id":"w1:p1","direction":"right"}}
+{"id":"req_swap_explicit","method":"pane.swap","params":{"source_pane_id":"w1:p1","target_pane_id":"w1:p2"}}
+```
+
+入れ替えは同じタブ内に限られます。分割の形、分割比率、ペイン id、実行中のプロセスを保存します。レスポンスは `type: "pane_swap"` で、`changed`、任意の `reason`、`source_pane_id`、任意の `target_pane_id`、`focused_pane_id`、`layout` を含みます。reason の値は `no_neighbor`、`same_pane`、`not_found`、`cross_tab` です。タブがズームされている場合、入れ替えはズームを維持したまま隠れた全タブレイアウトを変更します。
+
+`pane.move` は、実行中のペインを別のタブ、新しいタブ、または新しいワークスペースに移動します:
+
+```json
+{"id":"req_move_tab","method":"pane.move","params":{"pane_id":"w1:p2","destination":{"type":"tab","tab_id":"w1:t2","target_pane_id":"w1:p3","split":"right","ratio":0.5},"focus":true}}
+{"id":"req_move_new_tab","method":"pane.move","params":{"pane_id":"w1:p2","destination":{"type":"new_tab","workspace_id":"w1","label":"logs"},"focus":true}}
+{"id":"req_move_new_workspace","method":"pane.move","params":{"pane_id":"w1:p2","destination":{"type":"new_workspace","label":"logs","tab_label":"main"},"focus":true}}
+```
+
+既存タブへの移動には `split: "right" | "down"` が必要です。`target_pane_id` は任意で、デフォルトは移動先タブのフォーカス中ペインです。同じタブ内のレイアウト変更は引き続き `pane.swap` です。元のタブへの移動は `reason: "same_tab"` 付きで `changed: false` を返します。ズームされた移動元/移動先タブを含む移動は `reason: "zoomed_tab"` 付きで `changed: false` を返します。
+
+レスポンスは `type: "pane_move"` で、`changed`、任意の `reason`、`previous_pane_id`、`previous_workspace_id`、`previous_tab_id`、移動された `pane`、任意の `source_layout`、`target_layout`、任意の作成されたワークスペース/タブのレコード、任意の閉じられたワークスペース/タブの id、`focused_pane_id` を含みます。ワークスペースをまたぐ移動では、内部のペインとターミナルは生きたまま、移動先ワークスペースで新しい公開ペイン id が割り当てられます。購読者は `pane.moved` を購読できます。Herdr は移動されたターミナルプロセスについて偽のペインの close/create イベントを発行しません。
+
+`pane.zoom` は、対象ペインのタブのズームをトグル、有効化、無効化します:
+
+```json
+{"id":"req_zoom_toggle","method":"pane.zoom","params":{"pane_id":"w1:p1"}}
+{"id":"req_zoom_on","method":"pane.zoom","params":{"pane_id":"w1:p1","mode":"on"}}
+{"id":"req_zoom_off","method":"pane.zoom","params":{"pane_id":"w1:p1","mode":"off"}}
+```
+
+`pane_id` を省略すると、サーバーのアクティブなフォーカス中ペインが対象になります。レスポンスは `type: "pane_zoom"` で、`changed`、`zoom_changed`、`focus_changed`、任意の `reason`、`pane_id`、`focused_pane_id`、`zoomed`、`layout` を含みます。`changed` は、ズーム状態またはフォーカスのどちらかが変わったときに true です。reason の値は `single_pane`、`already_zoomed`、`already_unzoomed` です。
+
+`notification.show` の CLI ラッパーは次のとおりです:
+
+```bash
+herdr notification show "build failed" --body "api workspace" --position top-left --sound request
+```
+
+設定済みのトースト配信を通じてユーザー通知を表示します:
+
+```json
+{"id":"req_notify","method":"notification.show","params":{"title":"build failed","body":"api workspace","position":"top-left","sound":"request"}}
+```
+
+`title` は必須で、制御文字と連続する空白を除去した後に可視のテキストが残っていなければなりません。`body` は任意です。Herdr は改行、タブ、キャリッジリターン、連続する空白をスペースにまとめてから、通知テキストを `title` は 80 文字、`body` は 240 文字に切り詰めます。サニタイズ後の `title` が空の場合は `invalid_params` を返します。`position` は任意で、`ui.toast.delivery = "herdr"` のときのみ適用されます。デスクトップの位置は Herdr のフレーム全体を基準とし、省略時は `ui.toast.herdr.position` を使います。terminal、system、off の配信では `position` は無視されます。`sound` は任意で `none`、`done`、`request` のいずれかを指定でき、デフォルトは `none` で、通知が表示されたときにのみ再生されます。
+
+レスポンスは何かが表示されたかどうかを報告します:
+
+```json
+{"id":"req_notify","result":{"type":"notification_show","shown":true,"reason":"shown"}}
+```
+
+reason の候補は `shown`、`disabled`、`rate_limited`、`no_foreground_client`、`busy` です。`disabled` は `ui.toast.delivery = "off"` を意味します。`busy` は既存のアプリ内トーストが置き換えられなかったことを意味します。terminal と system の配信は、現在フォアグラウンドでアタッチしている Herdr クライアントを通じたベストエフォートです。
+
+フォアグラウンドクライアントの外側ターミナルウィンドウタイトルを設定またはクリアします:
+
+```json
+{"id":"req_title","method":"client.window_title.set","params":{"title":"herdr api"}}
+{"id":"req_title_clear","method":"client.window_title.clear","params":{}}
+```
+
+`client.window_title.clear` はタイトルを `ui.window_title` に戻します。レスポンスは `type: "client_window_title"` で、`changed` と、`set`、`cleared`、`no_foreground_client` のいずれかの reason を含みます。
+
+Worktree メソッドは Git チェックアウトを Herdr ワークスペースとして管理します。`worktree.create` はチェックアウトを作成し、新しい `workspace`、`tab`、`root_pane`、`worktree` のレコードを返します。要求されたブランチがローカルに既存ならそれをチェックアウトし、なければ要求されたベースまたは `HEAD` からブランチを作成します。`worktree.open` は既存のチェックアウトを開くか、すでに開いているワークスペースを返します。`worktree.remove` はリンクされた子ワークスペースに対して `git worktree remove` を実行し、ブランチは決して削除しません。
+
+元のワークスペースから worktree を作成する:
+
+```json
+{"id":"req_1","method":"worktree.create","params":{"workspace_id":"w1","branch":"worktree/api","focus":false}}
+```
+
+既存のチェックアウトを開く:
+
+```json
+{"id":"req_2","method":"worktree.open","params":{"workspace_id":"w1","branch":"worktree/api","focus":true}}
+```
+
+リンクされたチェックアウトを削除する:
+
+```json
+{"id":"req_3","method":"worktree.remove","params":{"workspace_id":"2","force":false}}
+```
+
+`worktree.list`、`worktree.create`、`worktree.open` では `workspace_id` と `cwd` は最大どちらか一方だけを使い、両方省略するとアクティブなワークスペースを使います。`worktree.open` では `path` と `branch` のちょうど一方を使います。生のソケットの `cwd` と `path` の値は絶対パスでなければなりません。CLI は相対の `--cwd` と `--path` の値をリクエスト送信前に展開します。ワークスペースが Herdr の worktree グループに属している場合、ワークスペースのレスポンスには任意の `worktree` 出自情報が含まれます。既存のワークスペースが worktree の出自情報を獲得または変更したとき、worktree コマンドは `workspace.updated` を発行することがあります。
+
+worktree コマンドはライフサイクルイベントも発行します。`worktree.create` は `workspace.created`、`tab.created`、`pane.created`、`worktree.created` を発行します。`worktree.open` は `worktree.opened` を発行し、新しい Herdr ワークスペースを開いた場合はワークスペース/タブ/ペインの作成イベントも発行します。`worktree.remove` は `worktree.removed` を発行し、リンクされたワークスペースがまだ開いている場合は `workspace.closed` も発行します。
+
+リンクされた worktree ワークスペースが開いている親ワークスペースを `workspace.close` で閉じるには、params に `"close_group": true` が必要です。明示的なグループクローズ指定がない場合は `workspace_group_close_required` を返します。明示的なグループクローズは、閉じた各ワークスペースについて `workspace.closed` イベントを 1 件ずつ発行します。
+
+## コンテナ
+
+`container.open` は、実行中の Docker コンテナ内でシェルを開きます。`target` には通常の作成・分割パラメーターを `workspace`、`tab`、`split` のいずれかの下にネストして渡します。結果はネストしたメソッドと同じです。`container` は Compose の `project/service`、またはコンテナ名か ID です。 コンテナ内のディレクトリは `herdr.workdir` ラベルかイメージの `WorkingDir` で、`cwd` の bind mount 変換は行いません。
+
+`ssh.container.open` は同じパラメーターに必須の `host` を加えたものです。`host` はコンテナを持つ Docker の `~/.ssh/config` の `Host` エイリアスです。この場合、`docker` CLI は ssh ペインと同じ共有接続を通して ssh 経由で実行されるため、鍵認証か共有済みの接続が必要です（そうでなければ先にそのホストへの ssh ペインを開いてください）。別メソッドにしてあるのは、未対応のサーバーが `host` を無視してローカルのコンテナを開くことがないよう、リクエストを拒否させるためです。
+
+```json
+{
+  "id": "req_1",
+  "method": "container.open",
+  "params": {
+    "container": "myapp/web",
+    "target": { "tab": { "workspace_id": "w1", "focus": false } }
+  }
+}
+```
+
+`container.list` は実行中のコンテナを返します。`workspace_id` は省略可能で、指定するとそのワークスペースに一致するコンテナだけを返します。`ssh.container.list` は必須の `host` を取り、その ssh ホストの Docker を一覧します。この場合のコンテナには `ssh_host` が付き、`workspace_id` は付かないため、`workspace_id` と併用すると空の一覧を返します。
+
+```json
+{ "id": "req_2", "method": "container.list", "params": { "workspace_id": "w1" } }
+```
+
+```json
+{
+  "id": "req_2",
+  "result": {
+    "type": "container_list",
+    "containers": [
+      {
+        "reference": "myapp/web",
+        "id": "3f2a9c...",
+        "name": "myapp-web-1",
+        "project": "myapp",
+        "service": "web",
+        "working_dir": "/home/me/myapp",
+        "workspace_id": "w1",
+        "is_default": true
+      }
+    ]
+  }
+}
+```
+
+`project`、`service`、`working_dir`、`workspace_id`、`ssh_host` は不明な場合は省略されます。エラーコードは次のとおりです。
+
+| コード | 意味 |
+| --- | --- |
+| `invalid_container` | `container` が空、または形式が不正 |
+| `container_not_found` | 該当コンテナがない（停止中のものを含む） |
+| `container_unavailable` | Docker がない、失敗した、または 5 秒（ssh 経由は 20 秒）を超えた、あるいは ssh ホストに先にログインが必要 |
+| `invalid_ssh_host` | `ssh.container.open` / `ssh.container.list` の `host` が有効な `Host` エイリアスではない |
+| `platform_unsupported` | サーバーが Windows 上で動作している |
+
+作成・分割パラメーターは変更されず、コンテナ参照は `container.open` と `ssh.container.open` でのみ渡されます。
+
+## SSH ホスト
+
+`ssh.open` は、SSH 経由でリモートホストのシェルを開きます。`host` は `~/.ssh/config` の `Host` エイリアスで、`user@alias` の形でも書けます。`target` には通常の作成・分割パラメーターを `workspace`、`tab`、`split` のうちちょうど一つの下にネストして渡します。結果はネストしたメソッドと同じです（`workspace_created`、`tab_created`、`pane_info`）。
+
+```json
+{
+  "id": "req_1",
+  "method": "ssh.open",
+  "params": {
+    "host": "prod",
+    "target": { "workspace": { "label": "prod", "focus": true } }
+  }
+}
+```
+
+`ssh.hosts` は空のパラメーターを受け取り、`~/.ssh/config` のリテラルな `Host` エイリアスを返します。
+
+```json
+{ "id": "req_2", "method": "ssh.hosts", "params": {} }
+```
+
+```json
+{
+  "id": "req_2",
+  "result": {
+    "type": "ssh_hosts",
+    "hosts": [
+      { "alias": "prod", "hostname": "prod.example.com", "user": "deploy" },
+      { "alias": "lab" }
+    ]
+  }
+}
+```
+
+エイリアス自身の `Host` ブロックで設定されていない場合、`hostname` と `user` は省略されます。ペイン情報には、`user@` を除いたエイリアスを持つ `ssh_host` が含まれます。エラー:
+
+| コード | 意味 |
+| --- | --- |
+| `invalid_ssh_host` | `host` が空、`-` で始まる、または `A-Z a-z 0-9 . _ @ -` 以外の文字を含む |
+| `ssh_host_not_found` | `~/.ssh/config` に該当するリテラルな `Host` エイリアスがない |
+| `ssh_unavailable` | `ssh` クライアントが `PATH` にない、または `~/.ssh/config` を読み取れない |
+| `platform_unsupported` | サーバーが Windows 上で動作している |
+| `protected_host` | エイリアスが `[offhost] protected_host_prefix` で始まる |
+
+作成・分割パラメーターは変更されず、SSH ホストは `ssh.open` でのみ渡されます。
+
+このソケットへの要求のうち、保護されたホストのペインを読む・操作するもの、またはそのペインを含むタブやスペースに対するものは `protected_host` を返します。一覧と `*.get` ではペインの情報を返します。[保護する SSH ホスト](/ja/docs/configuration#保護する-ssh-ホスト)を参照してください。
+
+## ペインの実行場所で開く
+
+`tab.create` と `pane.split` は常にサーバーのホスト上でシェルを起動します。`tab.create_inherit` と `pane.split_inherit` は、既存のペインのシェルがいま動いている場所で起動します。同じコンテナ、同じ ssh ログイン、同じリモート Docker ホストのいずれかです。ペインが off-host として扱われるのは、コンテナまたは ssh のシェルが実行中の間だけです。復元後にまだ接続中のペインから作ったタブや分割はホストのものになります。
+
+`tab.create_inherit` は `tab.create` のパラメーターに加えて、省略可能な `source_pane_id` を取ります。省略すると、対象ワークスペース（`workspace_id`、なければアクティブなワークスペース）のフォーカス中のペインが元になります。`pane.split_inherit` は `pane.split` のパラメーターを取り、分割するペインが元になります。結果は通常のメソッドと同じ形です。
+
+```json
+{
+  "id": "req_1",
+  "method": "tab.create_inherit",
+  "params": { "workspace_id": "w1", "source_pane_id": "w1:p2", "label": "logs" }
+}
+```
+
+元がホストで動いている場合、どちらのメソッドも通常のメソッドとまったく同じ動作です。それ以外では、新しいシェルは元の保存済みの起動情報を使い、Docker や ssh へ問い合わせ直しません。起動ディレクトリは、元のシェルが最後に報告したディレクトリ（OSC 7）です。報告がないとき、またはそのディレクトリがなくなっているときは、元の最初のディレクトリで、コンテナなら起動時の作業ディレクトリ、ssh ならログインディレクトリです。明示した `cwd` は `container.open` と同じくホスト側のパスです。このホスト上のコンテナでは、Herdr がコンテナを調べ直し、そのパスをバインドマウントで対応づけて作業ディレクトリを決めます。そのため調べ直しが `container_not_found` や `container_unavailable` エラーで失敗することがあります。ssh が元の場合、明示した `cwd` はローカルの `ssh` プロセスのディレクトリを決めるだけで、リモートのシェルは動かず、報告されたディレクトリが引き続き使われます。リモート Docker が元の場合も、明示した `cwd` ではリモートのシェルは動かず、報告されたディレクトリは使われません。リモートの起動に失敗した場合は、ホストシェルに戻らず、通常の `tab_create_failed` または `pane_split_failed` エラーを返します。
+
+クライアントは先にエンドポイントが公開するメソッドを確認します。この 2 つのメソッドを持たないサーバーでは、TUI は `tab.create` と `pane.split` にフォールバックし、ホストシェルを開きます。
+
+## ペインの記録
+
+セッションを `herdr --log <dir>` で起動したときは、各ペインのペイン情報に `recording` が入ります。書き込み中の gzip 圧縮 asciicast ファイルの `path` と、ペインに送った内容も記録するときに true になる `input` です。ディスクが追いつかず出力を捨てると `dropped_bytes` が、そのペインの記録が止まったか始まらなかったときは `error` が加わります。新しいファイルやエラーを知らせるイベントはありません。ペインを読み直して確認します。
+
+## ペインの再接続
+
+サーバーの再起動後、復元したコンテナペインと ssh ペインは自動で接続し直します。こうしたペインの `ssh` / `docker` プロセスが 0 以外の終了コードまたはシグナルで終了すると、ペインは閉じずに残り、ペイン情報に `disconnected` が付きます。終了コードがあれば `exit_code` に入ります。`pane.reconnect` は `pane_id` を受け取って接続し直し、`ok` を返します。切断されていないペインには `pane_not_disconnected` を返します。コンテナペインは先にコンテナを調べ直すので、作り直された compose サービスも名前で見つかります。
+
+```json
+{ "id": "req_1", "method": "pane.reconnect", "params": { "pane_id": "w1:p2" } }
+```
+
+## ファイル
+
+`directory.list`、`directory.index`、`pane.open_editor` は TUI のファイルビューアを支えるメソッドです。サーバー側のファイルシステムを読むため、リモートのクライアントにも同じファイルが見えます。3 つとも `workspace_id` と `pane_id` は省略できます。`pane_id` を指定するとそれが優先され、指定しないときは `workspace_id` のワークスペース、またはフォーカス中のワークスペースのフォーカス中のペインが対象になります。ルートは、そのペインから `tab.create` で新しいタブを開くときと同じホスト側のディレクトリです。ssh やコンテナのペインではホスト上の起動ディレクトリになります。生きているペインがないときは、ワークスペースの新しいターミナル用のディレクトリがルートになります。生の `path` は絶対パスでなければなりません。
+
+`directory.list` は 1 つのディレクトリ（`path`、省略時はルート）を一覧します。ディレクトリとディレクトリへのリンクが先で、その後は大文字と小文字を区別しない名前順です。`.git` は返しません。ドットファイルと無視されるエントリもフラグ付きで返し、何を表示するかはクライアントが決めます。2,000 件の上限にはこれらも数えます。
+
+```json
+{ "id": "req_1", "method": "directory.list", "params": { "path": "/home/me/app" } }
+```
+
+```json
+{
+  "id": "req_1",
+  "result": {
+    "type": "directory_list",
+    "root": "/home/me/app",
+    "path": "/home/me/app",
+    "canonical": "/home/me/app",
+    "entries": [
+      { "name": "docs", "kind": "symlink", "target_kind": "dir", "hidden": false, "ignored": false },
+      { "name": "src", "kind": "dir", "hidden": false, "ignored": false },
+      { "name": ".env", "kind": "file", "size": 120, "hidden": true, "ignored": true }
+    ],
+    "truncated": false,
+    "pane_id": "w1:p1"
+  }
+}
+```
+
+`kind` は `file`、`dir`、`symlink`、`other` のいずれかです。`target_kind` はシンボリックリンクの解決先の種類で、リンク切れでは省略されます。`size`（通常のファイルのみ）と `mtime`（Unix エポックからのミリ秒）は省略されることがあります。`canonical` は一覧したディレクトリのシンボリックリンクを解決したパスで、クライアントは祖先と比べてリンクのループを止めます。`ignored` は `git check-ignore` を 1 回呼んで求め、Git の作業ツリーの外では省略されます。`truncated` は、返した件数より多くのエントリがあったときに true になり、そのとき `omitted` が省いた件数を示します。UTF-8 として正しくない名前は JSON の文字列にできないため返さず、その件数を `unlistable` に入れます。`pane_id` は、`root` を作業ディレクトリとする生きているペインです。そのようなペインがなく `root` がフォールバックのディレクトリのときは省略されます。
+
+`directory.index` は、`path`（省略時はルート）を含む Git リポジトリのファイルを一覧します。追跡中・未追跡で無視されないファイルを、`repo_root` からの相対パスで並べ替えて最大 50,000 件返します。ネストしたリポジトリとサブモジュール、UTF-8 として正しくないパスは含めません。リポジトリの外では `repo_root` を省略し、`entries` は空になります。
+
+```json
+{ "id": "req_2", "method": "directory.index", "params": {} }
+```
+
+```json
+{
+  "id": "req_2",
+  "result": {
+    "type": "directory_index",
+    "repo_root": "/home/me/app",
+    "entries": [".env", "README.md", "src/main.rs"],
+    "truncated": false
+  }
+}
+```
+
+1 つのリクエスト内の Git の呼び出しは、合わせて 5 秒のデッドラインを共有します。Git がない、リポジトリを拒否した、または時間切れになった場合も、リクエストは `git_error` 付きで成功し、Git を使わない結果に戻ります。つまり `ignored` が省略されるか、索引が空になり、時間切れなら `truncated` も設定されます。`trust_repository` を `true` にすると、worktree のメソッドと同じく、見つかったリポジトリに `safe.directory` を渡します。
+
+`pane.open_editor` は必須の絶対パス `path` でファイルを受け取り、ペインのシェル環境の `${EDITOR:-vi}` を対象ペインの上のズームしたオーバーレイペインで起動します。結果はエディタペインの `pane_info` です。エディタが終了するとオーバーレイが閉じ、元のフォーカスとズームに戻ります。存在しないファイルは、エディタが保存したときにだけ作られます。
+
+`pane.open_file` は同じ対象の決め方でファイルを開き、省略可能なパラメーターを 2 つ受け取ります。`line`（1 以上）を指定すると、受け付けることが分かっているプログラム（`vi`、`vim`、`nvim`、`nano`、`emacs`、`less`、`more` など。BusyBox のアプレットは除く）には `+line` を渡してその行から開きます。それ以外のプログラムではファイルの先頭から開きます。`mode` は `editor`（既定）か `pager` です。`pager` は `$PAGER`、なければ `less`、なければ `more`、なければ `cat` を実行します。`less` 以外のページャは終了後に `[press Enter]` で入力を待ち、GNU の `less` には `-+F` を付けます。`pager` では、存在しないファイルに `not_found` を、先頭 8000 バイトに NUL バイトを含むファイルに `binary_file` を返します。どちらのモードでも、ディレクトリには `invalid_params` を返します。結果はオーバーレイペインの `pane_info` です。Windows のサーバーはこのメソッドを提示しません。提示されていないとき、クライアントは `pane.open_editor` にフォールバックし、行指定なしでエディタを開きます。
+
+```json
+{ "id": "req_3", "method": "pane.open_file", "params": { "path": "/home/me/app/src/main.rs", "line": 42, "mode": "pager" } }
+```
+
+`files.git_status` は、Git の作業ツリーの中にある絶対パス `root` を受け取り、作業ツリーの `top` と、`root` 以下で変更のあるパスの一覧 `entries` を持つ `files_git_status` を返します。各要素は絶対パス `path` と、`git status --porcelain` の 2 文字の `code`（先がインデックス、後が作業ツリー。`" M"` は作業ツリーでの変更、`"A "` は追加、`"??"` は未追跡）を持ちます。名前を変えたパスは新しい名前で出します。作業ツリーの外では `file_error` を返します。
+
+`file.diff` は、ファイルの絶対パス `path` を受け取り、`HEAD` との unified diff を `diff` に入れた `file_diff` を返します。Git が追跡していないファイルは、全体を追加として出します。1 MiB を超える diff は切り詰め、`truncated` を true にします。
+
+`file.read_bytes` は、絶対パス `path` を受け取り、ファイルの `size` と、base64 でエンコードしたバイト列 `data` を持つ `file_bytes` を返します。`file.read` がテキストでないとして拒むファイル向けです。8 MiB を超えるファイルには `too_large` を返します。
+
+この 3 つはサーバー自身のファイルシステムを読み、ファイルビューアと同じ条件で提示されます。
+
+`files.stat` は必須の絶対パス `path` を受け取り、一覧には含まれない情報をそのパス 1 件について返します。結果の type は `file_stat` で、`stat` オブジェクトを持ちます。
+
+```json
+{
+  "id": "req_4",
+  "result": {
+    "type": "file_stat",
+    "stat": { "path": "/home/me/app/src", "kind": "dir", "mtime": 1767225600000, "mode": 493, "owner": "me", "children": 12 }
+  }
+}
+```
+
+`kind` は `directory.list` と同じ値で、パスそのものの種類です。シンボリックリンクは `symlink` になり、リンクに書かれた先を `link_target` に入れます。`size` は通常のファイルにだけ付き、`mtime` は Unix エポックからのミリ秒、`mode` は `st_mode & 0o7777`（setuid、setgid、スティッキービットを含む）です。`owner` はアカウント名で、該当するアカウントがなければ数値の uid です。`children` はディレクトリ（またはリンクの先のディレクトリ）の直下のエントリ数で、`.git` は数えません。10,000 件で数えるのをやめ、そのときは `children_limited` を `true` にします（それ以外では省略します）。`path` 以外のフィールドはすべて省略されることがあり、Windows のサーバーは `mode` と `owner` を返しません。相対パスや読み取れない `path` には `file_error` を返します。
+
+`files.search` の各マッチには、省略可能な `context`（`{ "before": [...], "after": [...] }`）が付くことがあります。ヒットした行の前後それぞれ最大 2 行を、検索した時点の内容で 1 行 200 文字までに切って入れます。付くのは最初の 1,000 件のマッチだけで、古いサーバーは送りません。
+
+`pane.directory.list`、`pane.directory.index`、`pane.file.read`、`pane.file.stat`、`pane.directory.open_editor`、`pane.directory.open_file` は、ペインのシェルが SSH 越しやコンテナ内（SSH 先のコンテナを含む）で動いているときに、そのシェルから見えるファイルシステムに対して同じ操作を行います。上のメソッドは「このホストのファイルシステム」を意味し、形状も固定されているため、別のメソッドとして用意しています。`pane_id` は必須で、生きている off-host のペインを指さなければなりません。ホストのペインには `invalid_params` を返します。`path` はペインの環境内の POSIX 絶対パスで、`..` は含められません。サーバーはそこで固定の POSIX `sh` スクリプト（BusyBox で足ります）を、対話なしの接続（`BatchMode`）で実行します。`ssh_unavailable` はプロンプトなしでホストに接続できないこと、`container_unavailable` と `container_not_found` は docker がコンテナを扱えないこと、`offhost_shell_unavailable` はその環境に `sh` がないことを表します。
+
+どの結果にも `location`（`{ "kind": "ssh" | "container", "ssh_host"?, "container"? }`）が付きます。`ssh_host` はエイリアス、`container` は正規名です。`pane.directory.list` は `directory_list` から `pane_id` を除いた形の `pane_directory_list` を返します。`root` は、`path` を指定したときもペインの作業ディレクトリです（シェルが OSC 7 で報告した cwd、なければコンテナの作業ディレクトリ、なければ SSH のログインディレクトリ、なければ `/`）。`size` と `mtime` は引き続き省略し、`.git` は返さず、git がリポジトリを拒否したときの `git_error` は `untrusted repository` です。`pane.directory.index` は `pane_directory_index` を返し、`repo_root` 以下の追跡中・未追跡のファイルを並べます。`repo_root` は常にあり、git がなければ検索したディレクトリです（最大 50,000 件、無視されるファイルも含みます）。`pane.file.read` は `file.read` と同じ `document` を持つ `pane_file_document` を返します。`revision` は `cksum` のダイジェストで、ファイルのものと同じ `revision` を渡すと内容なしの `unchanged` を返します。`poll: true` はバックグラウンドの更新を表し、通常の期限（ローカルのコンテナは 5 秒、SSH 経由は 20 秒）の代わりに 5 秒の期限になります。`pane.directory.open_editor` は、`pane.open_editor` と同様に、ペインと同じシェルとログインモードでエディタをズームしたオーバーレイとして起動し、エディタペインの `pane_info` を返します。対象はアクティブなワークスペースのフォーカス中のペインでなければなりません。
+
+`pane.file.write` は、`pane_id`、`path`、置き換える本文を `pane.file.read` で読んだときの `revision`、新しい `text` を受け取ります。ファイルをその場で書き換えるので、権限と所有者は変わりません。結果は `location`、`path`、書き込み後の `revision` を持つ `pane_file_written` です。ファイルの revision が `revision` と一致しないときは何も書かずに `conflict` を返すので、その間に入った編集を上書きしません。ファイルは作成しません。`path` が存在しなければ `not_found`、ディレクトリなら `file_error`、シェルが書き込めなければ `permission_denied` を返します。
+
+`pane.file.stat` は、`location` と、`files.stat` と同じ `stat` を持つ `pane_file_stat` を返します。値は `ls -ldn` で読み取り、`children` は並べ替えない `ls` の出力を上限で打ち切って数えます。`owner` は常に数値の uid で、`mtime` はその環境に `stat` コマンドがあるときだけ付きます。読み取れないディレクトリでは `children` を省略します。`path` が存在しなければ `not_found`、検索権限のないフォルダの中にあれば `permission_denied` を返します。そのようなパスでも `pane.directory.open_file` はプログラムを起動し、エラーはプログラム自身が表示します。`pane.directory.open_file` は off-host のペイン向けの `pane.open_file` です。`pane_id`、`path` と、省略可能な `line`、`mode` を受け取り、ログイン環境の `EDITOR` と `PAGER` を使い、`pane_info` を返します。この 2 つは Unix のサーバーだけが提示します。`pane.directory.open_file` が提示されていないとき、クライアントは `pane.directory.open_editor` にフォールバックします。
+
+エラー:
+
+| コード | 意味 |
+| --- | --- |
+| `invalid_params` | `path` が相対パス、`pane.open_editor` または `pane.open_file` にディレクトリが渡された、または `pane_id` が `workspace_id` に属さない |
+| `not_found` | `directory.list` または `directory.index` の `path` が存在しない、または `mode: "pager"` で開くファイルが存在しない |
+| `binary_file` | `mode: "pager"` で開くファイルの先頭 8000 バイトに NUL バイトがある |
+| `not_a_directory` | `directory.list` にファイルが渡された |
+| `permission_denied` | ディレクトリを読み取れない |
+| `directory_read_failed` | その他のファイルシステムのエラー |
+| `directory_busy` | すでに 8 件のディレクトリ読み取りが実行中。少し待って再試行する |
+| `file_error` | `files.stat` に相対パスが渡された、または `path` を読み取れなかった |
+| `workspace_not_found`、`pane_not_found` | 対象が存在しない、または `pane.open_editor` または `pane.open_file` でフォーカス中のペインがない |
+| `stale_pane_target` | `pane.open_editor` または `pane.open_file` の対象が、アクティブなワークスペースのフォーカス中のペインではない |
+| `pane_not_live` | `pane.open_editor` または `pane.open_file` の対象ペインで動いているシェルがない（復元に失敗した場合など） |
+| `editor_failed` | エディタのペインを起動できなかった |
+| `platform_unsupported` | サーバーが Windows 上で動作している。この場合、これらのメソッドは TUI クライアントにも提示されない |
+
+### アップロード
+
+`pane.upload.begin`、`pane.upload.write`、`pane.upload.finish`、`pane.upload.cancel` は、クライアントが持つファイルを、ペインのシェルから見える環境（サーバーのホスト、コンテナ、SSH ホスト）へコピーします。`herdr pane upload` と TUI のドロップが使います。finish がまとめて公開するまで送り先には何も現れず、失敗、中止、放置されたアップロードは何も残しません。
+
+```json
+{ "id": "u1", "method": "pane.upload.begin", "params": { "pane_id": "w1:p2", "names": ["notes.txt", "assets"], "entries": 3, "bytes": 2048 } }
+```
+
+`begin` は `pane_id`（ワークスペースのペイン）か `terminal_id`（ポップアップかダイレクトアタッチ中のターミナル）を取ります。どちらも無いときはサーバー自身のファイルシステムが対象で、`destination` が必須です。`destination` はその環境の絶対ディレクトリで、省略するとペインの作業ディレクトリ（OSC 7、次にコンテナの作業ディレクトリ）、なければリモートのホームディレクトリへ送ります。`names` は 1〜1,024 個の一番上の名前（それぞれ 255 バイト以下、`/` と制御文字を含まず、`.herdr-upload-` で始まらない）で、`entries` と `bytes` で合計を宣言します。応答は `pane_upload_started` で、`upload_id`、`location`（ここでは `kind` が `host` にもなる）、解決済みの `destination`、`names` のうち送り先に既にある `conflicts`、`chunk_bytes`（524,288）、`window`（2）を返します。
+
+`write` は `upload_id`、names のどれかで始まる `/` 区切りの `path`、デコード後 `chunk_bytes` 以下の base64 の `data`、その `offset`、ファイルの最後の chunk であることを示す `last` を持ちます。ある path の最初の chunk には `entry` も付けます。`kind`（`file`、`directory`、`symlink`）、`mode`（`0o777` までの権限ビット）、省略可能な `mtime`（UNIX 秒）、ファイルの `size`、リンクの `link_target` です。親は子より先に送り、ファイルの chunk は順に送ります。write の応答は `received_entries` と `received_bytes` を持つ `pane_upload_progress` です。順序が保たれる 1 本のストリームで、応答待ちの write は `window` 個までです。要求ごとにソケットを開き直すクライアント（CLI など）は 1 つずつ送ります。
+
+`finish` は `upload_id` と `collision` を取ります。`fail` は名前があれば何も公開せず、別の finish を送れるようにアップロードを残します。`rename` は `name (1).ext` として公開し、`replace` は既存の項目をディレクトリごと置き換えます。応答は `pane_upload_finished` で、`location`、`destination`、`names` と同じ順の公開後の絶対パス `paths`、更新時刻を付けられなかったなどの `warnings` を返します。`cancel` は `upload_id` を取り、`ok` を返します。ペインやポップアップが閉じたとき、クライアントが切断したとき、サーバーのハンドオフが始まったとき、最初の write まで 10 分、write の間で 2 分何も届かないときにも、アップロードは終わります。サーバーが同時に受けるのは 4 件（クライアントごとに 2 件）で、1 件あたり 16 GiB、100,000 項目までです。
+
+| コード | 意味 |
+| --- | --- |
+| `invalid_params` | パス、名前、chunk、offset、entry ヘッダが不正、または write の順序が違う |
+| `upload_too_large` | 宣言値か受信量がサーバーの上限か宣言値を超えた |
+| `upload_busy` | アップロードが多すぎる、または `window` を超える write が来た |
+| `upload_not_found`、`upload_cancelled` | アップロードが終わった、期限が切れた、または別のクライアントのもの |
+| `upload_conflict` | `collision` が `fail` で名前が既にある。メッセージに名前が入る |
+| `upload_failed` | 書き込み、公開、巻き戻しに失敗した。メッセージに詳細が入る |
+| `stale_pane_target` | アップロード中にペインの環境が変わった、またはペインが終わった |
+| `not_found`、`not_a_directory`、`permission_denied` | 送り先のディレクトリが無い、ディレクトリでない、または書き込めない |
+| `container_unavailable`、`container_not_found`、`offhost_shell_unavailable` | `pane.directory.*` と同じ |
+| `ssh_unavailable` | SSH ペインの接続が共有されていない（ControlMaster）、またはホストに届かない |
+| `platform_unsupported` | Windows のサーバーでコンテナか SSH を送り先にした |
+
+シェルモードの TUI クライアントは、これらの要求を endpoint control の `endpoint.upload.request.v1` で送ります。使うのは、サーバーが 4 つのメソッドと `pane_upload_control` capability をすべて advertise しているときだけです。ダイレクトアタッチは `endpoint.upload.probe.v1` で確かめます。どちらも無ければ、ドロップは従来どおりローカルのパスを貼り付けます。
+
+### ダウンロード
+
+`pane.download.begin`、`pane.download.read`、`pane.download.cancel` は、ペインのシェルから見える環境（サーバーのホスト、コンテナ、SSH ホスト）のファイルとフォルダを、クライアントへストリームで送ります。`herdr pane download` と、ファイルワークベンチの `download…` が使います。サーバーはバイト列を自分のディスクに残さず、クライアントが `read` で求めた分だけ、1 回の read につき 1 つの応答で読み出します。ツリーの組み立てと公開はクライアントが、ストリームの終わりに行います。
+
+```json
+{ "id": "d1", "method": "pane.download.begin", "params": { "pane_id": "w1:p2", "paths": ["/etc/hosts", "/var/log/app"], "max_bytes": 131072 } }
+```
+
+`begin` は省略可能な `pane_id`（ワークスペースのペイン）を取り、無いときはサーバー自身のファイルシステムが対象です。`paths` はその環境の絶対パスを 1〜1,024 個、それぞれ 4,096 バイト以下、合計 256 KiB 以下で、`..` や制御文字を含めません。最後の要素が一番上の名前になり、重複せず有効な名前（255 バイト以下で `.herdr-upload-` で始まらない）でなければなりません。一番上のシンボリックリンクは辿ってリンク先の中身を保存し、フォルダの中のリンクはリンクのままです。`max_bytes` は 1 つの応答に載せるデコード後のデータの上限です（既定と上限は 524,288、0 は拒否）。応答は `pane_download_started` で、`download_id`、`location`、`names`、返す前に行う walk の見積もり `entries` と `bytes`、`chunk_bytes`、`window`（2）を返します。
+
+`read` は `download_id` と、0 から 1 ずつ増える `seq` を取ります。read のたびにストリームの次の部分を返すので、ストリームには順序があり、応答待ちの read は `window` 個までです（要求ごとにソケットを開き直すクライアント（CLI など）は 1 つずつ送ります）。応答は `pane_download_chunk` で、`seq`、`records`、`sent_entries`、`sent_bytes`、`done`、`warnings` を持ちます。record の形は `pane.upload.write` と同じで、names のどれかで始まる `/` 区切りの `path`、その path の最初の record だけに付く `entry`、`offset`、base64 の `data`、`last` です。ディレクトリとリンクは 1 つの record です。親は子より先に来ます。取り出し元が遅いときは `records` が空になることがあります（最長 25 秒後のハートビート）。最後の応答は `done: true` で record を持たず、飛ばした項目などの致命的でない問題を `warnings` に入れます（合計 32 KiB まで、制御文字はエスケープ済み）。`seq` が違う read は `invalid_params` で断り、セッションは続きます。`done` やセッションを終えるエラーの後は、すでに出ていた read に `download_not_found` か `download_cancelled` が返るので、クライアントは捨てます。
+
+`cancel` は `download_id` を取り、`ok` を返します。ペインが閉じたとき、ペインの環境が変わったとき、クライアントが切断したとき、サーバーのハンドオフが始まったとき、最初の read まで、または read の間で 120 秒何も読まれないとき、取り出し元が 120 秒何も送ってこないときにも、ダウンロードは終わります。サーバーが同時に受けるのは 4 件（クライアントごとに 2 件）で、1 件あたり 16 GiB、100,000 項目までです。
+
+| コード | 意味 |
+| --- | --- |
+| `invalid_params` | パスか名前が不正、個数か長さが上限を超えた、`max_bytes` が 0、一番上が FIFO・ソケット・デバイス、または `seq` が違う |
+| `not_found`、`permission_denied` | begin の時点でパスが無い、または読めない |
+| `download_too_large` | walk かストリームが 16 GiB か 100,000 項目を超えた |
+| `download_busy` | ダウンロードが多すぎる、または `window` を超える read が来た |
+| `download_not_found`、`download_cancelled` | ダウンロードが終わった、期限が切れた、または別のクライアントのもの |
+| `download_source_changed` | ストリーム中にファイルが変わった、消えた、または読めなかった |
+| `download_failed` | 取り出し元が送らなくなった、出力が壊れていた、または応答がフレームに収まらなかった。メッセージに詳細が入る |
+| `stale_pane_target` | ダウンロード中にペインの環境が変わった、またはペインが終わった |
+| `container_unavailable`、`container_not_found`、`offhost_shell_unavailable` | `pane.directory.*` と同じ |
+| `ssh_unavailable` | SSH ペインの接続が共有されていない（ControlMaster）、またはホストに届かない |
+| `platform_unsupported` | Windows のサーバーでコンテナか SSH を取り出し元にした |
+
+シェルモードの TUI クライアントは、これらの要求を endpoint control の `endpoint.download.request.v1` で送り、応答は `endpoint.download.response.v1` で受けます。使うのは、サーバーが 3 つのメソッドと `pane_download_control` capability をすべて advertise しているときだけです。無ければ、`download…` は `this server cannot send files; update Herdr there` と表示します。
+
+### プレビュー
+
+`preview.start`、`preview.list`、`preview.stop` は、サーバーのループバックでフォルダをブラウザに配信し、変更時に再読込させます。`herdr preview` と、ファイルワークベンチの `preview in browser` が使います。
+
+```json
+{ "id": "p1", "method": "preview.start", "params": { "pane_id": "w1:p2", "root": "/srv/site", "entry": "/srv/site/docs/README.md" } }
+```
+
+`start` は省略可能な `pane_id` を取ります。無いとき、またはシェルがサーバーのホストで動くペインのときは `root` はサーバーのファイルシステムにあり、コンテナか SSH のペインではそのペインの環境で読みます。`root` は絶対パスで、`entry` はその下の絶対パスです（省略可）。応答は `preview_started` で、`preview` に `preview_id`、`root`、`location`（サーバーのホストでは無し）、`port`、`url` を持ちます。URL のパスにはセッションのトークンが入っているので、秘密として扱ってください。同じ場所の同じ root をもう一度始めると、動いているプレビューを返します。`list` は `preview_list` で `previews` を返し、その `url` はルートを開きます。`stop` は `preview_id` を取り、`preview_stopped` を返します。
+
+| コード | 意味 |
+| --- | --- |
+| `invalid_params` | `root` が絶対パスでない、`..` を含む、サーバーのホストでフォルダでない、または `entry` が `root` の下にない |
+| `not_found` | サーバーのホストに `root` が無い |
+| `pane_not_found`、`pane_not_live` | ペインが無い、またはシェルが動いていない |
+| `preview_not_found` | その id のプレビューが動いていない |
+| `preview_failed` | サーバーがループバックで待ち受けられなかった |
+| `platform_unsupported` | Windows サーバーでのコンテナまたは SSH のペイン |
+
+コンテナや SSH で読み出しに失敗したときは、API のエラーではなく、ブラウザのページとして表示します。
+
+### アシスト
+
+`assist.products`、`assist.list`、`assist.start`、`assist.refresh` は、サーバーの機械にあるコーディングエージェントの CLI をペインの隣に開き、ペインの内容について助言させます。`herdr assist` が使います。
+
+```json
+{ "id": "a1", "method": "assist.start", "params": { "pane_id": "w1:p2", "product": "codex", "placement": "auto" } }
+```
+
+`products` は `assist_products` で `products` を返します。各要素は `product`（`claude`、`codex`、`copilot`）と、サーバーの `PATH` で見つかった `path` です。`start` は `pane_id`、省略できる `product`（既定は最初に見つかったもの）、`placement`（`auto`、`right`、`below`。既定は `auto`）、`focus`（既定は `true`）を取ります。応答は `assist_started` で、`assist` と `created` を返します。ペインに既にアシストがあれば、それに移って `created` は `false` です。`assist` は `pane_id`（アシストのペイン）、`target_pane_id`（読んでいるペインを閉じると無くなる）、`product`、アシストが読むファイルの `context_path` を持ちます。`refresh` はアシストか、アシストが読むペインを取り、ファイルを書き直して、`agent.prompt` と同じ経路でアシストに 1 行送り、`assist_refreshed` を返します。`agent.prompt` が断る場合は同じく断ります。`list` は `assist_list` で `assists` を返します。`task.submit` はアシストを `assist_not_task_target` で断ります。
+
+| コード | 意味 |
+| --- | --- |
+| `pane_not_found` | ペインが見つからない |
+| `pane_is_assist` | `start` にアシスト自身のペインを指定した |
+| `assist_product_not_found` | CLI がサーバーの `PATH` に無い。メッセージに見つかったものを並べる |
+| `assist_context_failed` | サーバーが文脈ファイルを書けなかった |
+| `assist_start_failed` | CLI を起動できなかった |
+| `assist_not_found` | ペインにアシストが無いか、アシストが閉じた |
+| `assist_target_closed` | アシストが読むペインが閉じた |
+
+### エージェントの使用量
+
+`agent.usage` と `agent.report_usage` は、サイドバーに出す 5 時間と 1 週間の使用量を扱います。`herdr agent usage` と `herdr agent report-usage` が使います。
+
+```json
+{ "id": "u1", "method": "agent.report_usage", "params": { "pane_id": "w1:p2", "agent": "claude", "windows": [{ "window_minutes": 300, "used_percent": 42, "resets_at": 1796301952 }] } }
+```
+
+`usage` は引数を取らず、`agent_usage` と `accounts` で答えます。`accounts` は `claude` か `codex` が動いているアカウントごとに、`agent`、`account_label`、`account_id`（Herdr がアカウントを読むまでは無い）、`locations`（`agent list --location` が取る id）、`windows` を持ちます。`report_usage` は `pane_id`、`agent`（`claude` か `codex`）、`windows` を取り、そのペインが動く場所のアカウントの使用量として記録し、`ok` で答えます。Herdr が持つ枠よりリセットが早い枠は無視します。知らない `agent` は `invalid_agent` で断ります。もう無いペインはこのホストとして扱います。ソケットに届くのはこのホストのプロセスだけで、Claude Code のバックグラウンドセッションは起動したペインの id を持ち続けるためです。
+
+## プロンプトタスク
+
+`agent.prompt` が知らせるのは、テキストがペインに届いたことだけです。エージェントが受け取ったかどうかはわかりません。`task.submit` は同じ `target` と `text` を受け取ってタスクを返し、Herdr はエージェントのターンが終わるまでそれを追跡します。
+
+```json
+{ "id": "1", "method": "task.submit", "params": { "target": "reviewer", "text": "fix the failing test" } }
+```
+
+結果は `task_info` で、`task` オブジェクトを含みます。フィールドは `task_id`（`t_<n>`。番号はサーバーを再起動しても続く）、`state`、`target`、`terminal_id`、`pane_id`、`location`、`text`、`evidence`、`created_at_ms`、`submitted_at_ms`、`finished_at_ms`、`reason`、`key`、`result_path`、`requester_terminal_id`、`parent_task_id` です。`agent.prompt` が断る場合は `task.submit` も同じエラーコードで断り、何も記録しません。
+
+接続が切れたときやタイムアウトしたときに安全に再送するには、`key`（1〜256 バイト）を渡します。同じ `key`・`target`・`text` でもう一度 `task.submit` すると、最初のタスクを返し、何も送りません。エージェントが入力待ちになっていても、ペインが閉じていても同じです。同じ `key` で `target` か `text` が違うと `task_key_conflict` で断ります。Herdr はタスクを残している間だけキーを覚えます。
+
+```json
+{ "id": "2", "method": "task.submit", "params": { "target": "reviewer", "text": "fix the failing test", "key": "run42/fix" } }
+```
+
+`"result_file": true` を付けると、Herdr はプロンプトの末尾に 1 行を足し、結果だけを `result_path` に書くようエージェントに頼みます。`result_path` はタスクの実行場所にあるファイルです（タスクごとに新しく作る `herdr-task-<乱数>` フォルダ。ローカルのペインならシステムの一時フォルダ、ssh やコンテナなら `/tmp` の中）。ローカルのフォルダは Herdr が自分のユーザーだけが読める権限で作り、作れないときは `task_result_folder_unsafe` でタスクを断ります。リモートのフォルダはエージェントが作ります。終わったタスクを一覧から外すとき、Herdr はローカルの結果ファイルを消します。リモートのファイルは、リモート側が一時フォルダを掃除するまで残ります。`text` は送ったテキストのままです。タスクが終わると、Herdr は結果ファイルの先頭 64 KiB をタスクの一覧に写します。そのため、一時フォルダが掃除されても、リモートのホストが無くなっても、サーバーを再起動しても結果を読めます。タスクが終わったら、`task.result` が `task_id`・`source`・`path`・`text`・`truncated` を持つ `task_result` を返します。`truncated` は、写しが先頭 64 KiB だけのときに `true` で付きます。写しか結果ファイルを読めたら `source` は `file` です。ファイルを頼んでいないときやエージェントが書かなかったときは、タスクが終わった時点のエージェントのペインの末尾 40 行を返し、`source` は `screen` になります。結果ファイルを頼んだのに読めなかったときは、その理由を `file_error` に入れます。タスクが動いている間は `task_not_finished`、ファイルが無く、先にペインが閉じたなどで画面も保存されていないときは `task_result_unavailable` で断ります。
+
+```json
+{ "id": "3", "method": "task.result", "params": { "task_id": "t_4" } }
+```
+
+`requested_by` は依頼したペインです。CLI は `HERDR_PANE_ID` から埋めます。Herdr はそのペインのターミナルを `requester_terminal_id` に記録し、そのペインがその時点でタスクを実行していれば、そのタスクを `parent_task_id` に記録します。Herdr が知らないペインなら何も記録しません。ターゲットが依頼したペイン自身のとき、または実行中またはキュー待ちのタスクを通じてすでにそのペインを待っているときは、どちらのタスクも始まらないので `task_cycle` で断ります。
+
+| `state` | 意味 |
+| --- | --- |
+| `queued` | エージェントが `idle` でも `done` でもないか、先のタスクがある。まだ何も送っていない |
+| `submitted` | ペインに書き込んだ。エージェントの反応を待っている |
+| `running` | 送信後にエージェントが `working` になった |
+| `needs_input` | 送信後にエージェントが `blocked` になった |
+| `completed` | 受け取ったあとでエージェントが `idle` か `done` になった |
+| `stalled` | 5 秒以内に `working` も `blocked` もなかった。次のタスクに進める |
+| `lost` | 書き込みに失敗した、ペインが閉じた、またはエージェントが終了した |
+| `cancelled` | 送る前にキューから取り除いた |
+
+1 つのエージェントのターミナルで同時に動くタスクは 1 つです。後のタスクは順番に待ち、エージェントが `idle` か `done` になると送られます。送信後の状態変化だけを数えるので、前のターンの終わりでタスクが完了することはありません。`evidence` は、その変化を公式インテグレーションのライフサイクルフックが報告したときは `hook`、画面検出が報告したときは `screen` です。`completed` はターンが終わったことだけを示し、作業の正しさは判断しません。`stalled` になったタスクは、遅れて反応があっても戻りません。
+
+`task.wait` は `task_id` と、省略可能な `until`（状態のリスト）と `timeout_ms` を受け取ります。タスクが終わるか `until` の状態になると `task_info` を返し、先に時間が切れると `timeout` を返します。タスク自体は続きます。`task.get` は `task_id` を受け取ります。`task.list` は古い順にタスクを返します。`location` を渡すと、その場所 ID のタスクだけを返します。`ssh:<alias>` はそのホスト経由のコンテナも含みます。`task.cancel` は `task_id` を受け取り、`queued` のタスクにだけ効きます。ほかの状態では `task_already_sent` を返します。不明な ID には `task_not_found` を返します。Herdr は終わったタスクを直近 200 件残し、タスクの一覧を `session.json` と同じフォルダの `tasks.json` に保存します。このファイルは自分のユーザーだけが読めます。そのため、終わったタスクと結果はサーバーを再起動しても残ります。サーバーが止まったときに終わっていなかったタスクは、理由 `the server stopped before the task finished` を持つ `lost` になり、Herdr は送り直しません。更新でペインを止めずにサーバーを入れ替えたときは、エージェントが動き続けるので、新しいサーバーは終わっていないタスクをそのまま引き継ぎます。残っているタスクの `key` で再送すると、そのタスクを返します。
+
+`task.updated` を購読すると、変化のたびに `task` オブジェクトを受け取れます。
+
+## エージェントビューのクエリ
+
+`agent.view.set` は、組み込みの Agents ビューに一つの一時的な宣言型プロジェクションを
+設定します。エージェントの情報や現在の UI コンテキストが変わるたびに再評価されます。
+展開・折りたたみサイドバー、モバイルの Agents リスト、マウスターゲット、番号付き
+フォーカス、前後のエージェントへの移動順を制御します。`agent.list`、通知、検出、
+グローバルな要対応件数は変更しません。
+
+現在表示中の Space にいるエージェント、または別の場所で対応が必要なエージェントを
+表示し、要対応度と直近の状態遷移で並べ替える例です:
+
+```json
+{
+  "id": "view_set",
+  "method": "agent.view.set",
+  "params": {
+    "source": "plugin:example.agent-views",
+    "label": "focus",
+    "filter": {
+      "op": "any",
+      "filters": [
+        {
+          "op": "eq",
+          "field": "workspace_id",
+          "value": {"context": "current_workspace_id"}
+        },
+        {
+          "op": "in",
+          "field": "status",
+          "values": ["blocked", "done"]
+        }
+      ]
+    },
+    "sort": [
+      {"field": "attention", "order": "desc"},
+      {"field": "state_change_seq", "order": "desc"}
+    ]
+  }
+}
+```
+
+フィルターノードの `op` には `all`、`any`、`not`、`eq`、`in`、`exists` を使います。
+組み込みフィールドは `status`、`workspace_id`、`tab_id`、`pane_id`、`agent`、
+`seen`、`state_change_seq` です。プラグインが報告したペインメタデータを絞り込むには、
+フィールドとして `{"token":"name"}` を使います。値には文字列、真偽値、符号なし整数、
+またはコンテキストオブジェクトを指定できます。コンテキスト値は
+`current_workspace_id` と `current_tab_id` で、対応する ID フィールドとの比較にだけ
+使えます。保存済みマシンに接続するクライアントでは、選択中サーバーのビューを統合エージェント一覧に適用します。現在のワークスペースとタブのコンテキストには選択中のマシンも含まれるため、別マシンの同じ ID は一致しません。一方、`status` が `blocked` かどうかなど独立したフィルター条件は、接続中のすべてのマシンに一致できます。有効な status は `idle`、`working`、`blocked`、`done`、`unknown` です。
+`done` は idle かつ未確認の状態を表します。
+
+ソートフィールドは `workspace_order`、`tab_order`、`pane_order`、`attention`、
+`status`、`agent`、`seen`、`state_change_seq`、または `{"token":"name"}` です。
+ソートは安定しており、指定順に評価され、`asc` または `desc` を受け付けます。値がない
+項目は値がある項目の後に残ります。`sort` を省略すると既存の
+`ui.agent_panel_sort` ポリシーが有効です。カスタムソートは設定を書き換えず、一時的に
+そのポリシーを置き換えます。
+
+`source` は所有者を識別します。プラグインは `plugin:<HERDR_PLUGIN_ID>` を使います。
+所有元のプラグインが存在しないか無効な場合、Herdr は設定を拒否します。他の呼び出し元は
+独自の非 `plugin:` source を使えます。設定に成功すると以前のビューはアトミックに
+置き換えられます。ビューは clear または置換されるか、所有プラグインが disable、unlink、
+uninstall されるか、サーバーが終了するまで有効です。永続的な動作が必要なプラグインは、
+クエリを `HERDR_PLUGIN_STATE_DIR` に保存し、`[[startup]]` フックから再適用してください。
+
+無条件で clear するか、指定した source がまだ所有している場合だけ clear できます:
+
+```json
+{"id":"view_clear","method":"agent.view.clear","params":{}}
+{"id":"view_clear_owned","method":"agent.view.clear","params":{"source":"plugin:example.agent-views"}}
+```
+
+source が一致しない場合、アクティブなビューは変わりません。set と clear のレスポンスは
+`type: "agent_view"` で、`active`、`source`、任意の `label` を報告します。
+
+## プラグイン API
+
+プラグイン API は、実行可能なワークフローツールのための初期のホスト面です。プラグインは `herdr-plugin.toml` マニフェストを持つパッケージです。マニフェストは、共有可能なアクション、イベントフック、ターミナルペインのエントリーポイント、リンクハンドラーを宣言します。アクションとペインはマニフェスト専用です。ランタイムでのアクション登録とランタイムでの argv ペイン作成は v1 の範囲外です。
+
+インストールおよびリンクされたプラグインは再起動をまたいで永続化されます。Herdr は `plugin.link`、`plugin.unlink`、`plugin.enable`、`plugin.disable` の際に、`session.json` の隣に `plugins.json` レジストリファイルを書き込みます。`herdr plugin install` CLI も、Herdr が動作していないときに同じレジストリを書き込み、起動時に自動的に読み込まれます。起動時、Herdr は各マニフェストを元のパスから再読み込みします。ファイルが欠落しているかパースできない場合、エントリは `warnings` フィールド付きで保持され、`plugin.list` がそれを表面化します。
+
+イベントフックの `on` の値は、リンク時に既知の Herdr イベント名と照合されます。認識されない名前はエラーではなく、リンクは成功しますが、返されるプラグイン情報に警告が含まれます (例: `"unknown event 'worktree.craeted'"`)。`plugin.link` と `plugin.list` のレスポンスの `warnings` フィールドを確認してください。
+
+ローカルのプラグインマニフェストをリンクする:
+
+```json
+{"id":"req_plugin_link","method":"plugin.link","params":{"path":"/path/to/plugin","enabled":true}}
+```
+
+`plugin.link` は任意の `source` メタデータも受け付けます。CLI は GitHub からインストールするときにこれを使い、`plugin.list` が出自、要求された ref、解決されたコミット、管理チェックアウトのパスを表示できるようにします:
+
+```json
+{"id":"req_plugin_link","method":"plugin.link","params":{"path":"/managed/plugin/herdr-plugin.toml","enabled":true,"source":{"kind":"github","owner":"ogulcancelik","repo":"herdr-plugin-examples","subdir":"worktree-bootstrap","requested_ref":"main","resolved_commit":"abc123","managed_path":"/data/plugins/github/<managed-checkout>","installed_unix_ms":1780000000000}}}
+```
+
+パスは `herdr-plugin.toml` を含むプラグインディレクトリでも、マニフェストへの直接パスでも構いません。マニフェストの形式は次のとおりです:
+
+```toml
+id = "example.worktree-bootstrap"
+name = "Worktree Bootstrap"
+version = "0.1.0"
+min_herdr_version = "0.7.0"
+description = "Prepare new worktrees"
+platforms = ["linux", "macos", "windows"]
+
+[[build]]
+command = ["bun", "install"]
+
+[[actions]]
+id = "bootstrap"
+title = "Bootstrap worktree"
+contexts = ["workspace"]
+command = ["bun", "run", "bootstrap.ts"]
+
+[[events]]
+on = "worktree.created"
+command = ["bun", "run", "bootstrap.ts"]
+
+[[panes]]
+id = "board"
+title = "Worktree board"
+placement = "overlay"
+command = ["bun", "run", "board.ts"]
+
+[[link_handlers]]
+id = "github-issue"
+title = "Open GitHub issue"
+pattern = "^https://github\\.com/[^/]+/[^/]+/(issues|pull)/[0-9]+$"
+action = "bootstrap"
+```
+
+`min_herdr_version` は必須です。このフィールドが欠落している、無効、または実行中の Herdr バイナリより新しい場合、サーバーはプラグインのリンクを拒否します。
+
+プラグインが対応する OS 識別子 (`linux`、`macos`、`windows`) をトップレベルの `platforms` で宣言してください。ローカル開発では `platforms` の省略が許されます — `plugin.link` は成功しますが、レスポンスに警告が含まれます。個々のビルドコマンド、アクション、イベントフック、ペイン、リンクハンドラーは独自の `platforms` を宣言してプラグインレベルのリストを上書きできます。省略時はプラグインから継承します。実効的な platforms が現在の OS を含まないアクションの呼び出しやペインのオープンは `platform_unsupported` エラーを返します。
+
+リンク済みプラグインの一覧、有効化、無効化、リンク解除:
+
+```json
+{"id":"req_plugin_list","method":"plugin.list","params":{}}
+{"id":"req_plugin_disable","method":"plugin.disable","params":{"plugin_id":"example.worktree-bootstrap"}}
+{"id":"req_plugin_enable","method":"plugin.enable","params":{"plugin_id":"example.worktree-bootstrap"}}
+{"id":"req_plugin_unlink","method":"plugin.unlink","params":{"plugin_id":"example.worktree-bootstrap"}}
+```
+
+アクションはリンクされたマニフェストから解決されます。`plugin.action.list` はインストール済みプラグイン全体のすべてのアクションを返します。絞り込むには `plugin_id` を渡してください。
+
+```json
+{"id":"req_plugin_actions","method":"plugin.action.list","params":{}}
+{"id":"req_plugin_actions_filtered","method":"plugin.action.list","params":{"plugin_id":"example.worktree-bootstrap"}}
+```
+
+`plugin.action.list` は、プラグインレベルの継承を適用した後の各アクションの実効的な `platforms` を返します。
+
+修飾 id または素のアクション id でアクションを呼び出す:
+
+```json
+{"id":"req_plugin_invoke","method":"plugin.action.invoke","params":{"action_id":"example.worktree-bootstrap.bootstrap","context":{"invocation_source":"keybinding"}}}
+```
+
+`plugin.action.invoke` はマニフェストのアクションを解決し、マニフェストのコマンドを起動し、Herdr が構築した呼び出しコンテキストと、開始されたコマンドのログレコードを返します。欠けているコンテキストフィールドは、アクティブなワークスペース、タブ、フォーカス中のペイン、worktree の出自情報、リクエスト id から補完されます。無効化されたプラグインのアクションの呼び出しは `plugin_disabled` エラーを返します。
+
+Herdr は `HERDR_SOCKET_PATH`、`HERDR_BIN_PATH`、`HERDR_ENV=1`、`HERDR_PLUGIN_ID`、`HERDR_PLUGIN_ROOT`、`HERDR_PLUGIN_CONFIG_DIR`、`HERDR_PLUGIN_STATE_DIR`、`HERDR_PLUGIN_CONTEXT_JSON`、そして利用可能な `HERDR_WORKSPACE_ID`、`HERDR_TAB_ID`、`HERDR_PANE_ID` の値を注入します。アクションコマンドは加えて `HERDR_PLUGIN_ACTION_ID` を受け取ります。イベントフックは `HERDR_PLUGIN_EVENT` と `HERDR_PLUGIN_EVENT_JSON` を、ペインコマンドは `HERDR_PLUGIN_ENTRYPOINT_ID` を受け取ります。
+
+直近のアクションおよびイベントコマンドのログを一覧する:
+
+```json
+{"id":"req_plugin_logs","method":"plugin.log.list","params":{"plugin_id":"example.worktree-bootstrap","limit":20}}
+```
+
+イベントフックは、Herdr が `worktree.created` のような一致するイベント名を発行したときに、有効なインストール済みプラグインに対して実行されます。
+
+v1 には Herdr が管理するプラグインストレージ API はありません。`HERDR_PLUGIN_CONFIG_DIR` と `HERDR_PLUGIN_STATE_DIR` はパスの発見だけを提供します。ファイル、スキーマ、マイグレーション、クリーンアップはプラグインが所有します。
+
+管理されたターミナル UI を開く:
+
+```json
+{"id":"req_plugin_pane","method":"plugin.pane.open","params":{"plugin_id":"example.board","entrypoint":"board","placement":"zoomed","target_pane_id":"w1:p1","env":{"HERDR_ROLE":"board"},"focus":true}}
+```
+
+`plugin.pane.open` は、インストール済みで有効かつプラットフォーム互換のプラグインを要求し、要求されたマニフェストの `[[panes]]` エントリーポイントを argv ベースのターミナルペインとして起動します。マニフェストのペイン `placement` のデフォルトは `overlay` です。リクエストの `placement` は `overlay`、`popup`、`split`、`tab`、`zoomed` でマニフェストを上書きできます。overlay と popup はアクティブなタイルペインを起動コンテキストとして使います。ポップアップターミナルはセッションモーダルで、タブレイアウトを変更しません。任意の `width` と `height` は、外側のサイズをターミナルセル数または `"80%"` のような割合で指定します。省略した寸法はデフォルトでターミナルの半分になり、小さすぎる値は最小サイズに制限されます。ポップアップはペイン id を持たず、`pane.*` とエージェント API の対象外で、ペインのライフサイクルイベントを発行せず、プラグインのフォーカスコンテキストを背後のタイルペインに維持し、そのプロセスへ `HERDR_PANE_ID` を渡しません。起動は `ok` を返し、`popup.close` はアクティブなポップアップを閉じ、ポップアップがない場合は `popup_not_open` を返します。split と zoomed は既存のペインを対象とし、tab はワークスペースを対象にできます。split、tab、zoomed、overlay は通常の Herdr ペインとして振る舞い、`plugin.pane.focus` と `plugin.pane.close` は引き続きそれらのペインに作用します。
+
+## ソケットトランスポート
+
+Herdr はローカルソケット上の改行区切り JSON を使います。Unix では Unix ドメインソケットです。Windows では名前付きパイプです。
+
+1 行につき 1 リクエストを送ります:
+
+```json
+{"id":"req_1","method":"ping","params":{}}
+```
+
+成功レスポンスは同じ `id` を含みます:
+
+```json
+{"id":"req_1","result":{"type":"pong"}}
+```
+
+JSON のデコードまで到達したリクエスト行では、メソッドやパラメーターが無効な場合も含め、エラーレスポンスにもリクエストの `id` がそのまま含まれます。JSON が無効、またはトップレベルの文字列 `id` を一意に特定できない場合、エラーレスポンスは空の `id` を使います。無効な UTF-8 などのトランスポートエラーでは、レスポンスを返さずに接続を閉じる場合があります。
+
+イベント購読は、最初のレスポンスの後も接続を開いたままにします。
+
+## ソケットパス
+
+デフォルトのソケットは Herdr の設定ディレクトリの下にあります。
+
+名前付きセッションは別のソケットを持ちます:
+
+```text
+~/.config/herdr/herdr.sock
+~/.config/herdr/sessions/<name>/herdr.sock
+```
+
+解決順:
+
+1. 明示的な CLI の `--session <name>`
+2. `HERDR_SOCKET_PATH`
+3. `HERDR_SESSION=<name>`
+4. デフォルトセッションのソケット
+
+`HERDR_SOCKET_PATH` は低レベルな上書きにのみ使ってください。
+
+プラグインでは、移植性のある Windows の挙動が必要なときは `HERDR_BIN_PATH` と CLI ラッパーの呼び出しを推奨します。生のソケットクライアントは、プラットフォームネイティブのローカルソケット形式を使う責任を負います。
+
+## エージェント状態の報告
+
+インテグレーションは `pane.report_agent` でエージェント状態を報告します。
+
+```json
+{
+  "id": "req_1",
+  "method": "pane.report_agent",
+  "params": {
+    "pane_id": "w1:p1",
+    "source": "custom:docs",
+    "agent": "docs-bot",
+    "state": "working",
+    "message": "building docs"
+  }
+}
+```
+
+`state` は意味的です。wait、通知、ロールアップに影響します。表示専用の値はメタデータで別に報告します。
+
+セッションのみの公式インテグレーションは、`pane.report_agent_session` でネイティブセッション参照を報告します。状態を報告するインテグレーションは、`pane.report_agent` にネイティブセッション参照を含めることもできます。状態に依存しないセッション報告は、wait、通知、ロールアップに影響しません。
+
+```json
+{
+  "id": "req_2",
+  "method": "pane.report_agent_session",
+  "params": {
+    "pane_id": "w1:p1",
+    "source": "herdr:codex",
+    "agent": "codex",
+    "agent_session_id": "..."
+  }
+}
+```
+
+どちらのメソッドも、Herdr サーバーの再起動後に報告元の現在のセッションを再開するコマンドを、省略可能な `resume_argv` 配列で受け付けます。配列は最大 64 要素、合計 8 KiB までです。最初の要素はパスではなく単純なコマンド名でなければならず、どの要素にもアポストロフィや制御文字を含めることはできません。無効な値は `invalid_resume_argv` で失敗し、その報告は適用されません。カスタムエージェントは、コマンドを付ける前に `pane.report_agent` でペインを保持している必要があり、そうでない場合は `resume_not_accepted` で失敗します。Herdr は同じ `source` と `agent` がペインを保持している間だけコマンドを保持し、そのエージェントに対する Herdr 組み込みの resume コマンドより優先します。古い Herdr はこのフィールドを無視します。
+
+```json
+{
+  "id": "req_3",
+  "method": "pane.report_agent_session",
+  "params": {
+    "pane_id": "w1:p1",
+    "source": "custom:my-agent",
+    "agent": "my-agent",
+    "agent_session_id": "...",
+    "resume_argv": ["my-agent", "--resume", "..."]
+  }
+}
+```
+
+Herdr に保存されたネイティブセッション参照があるとき、`pane.get`、`pane.list`、`agent.get`、`agent.list` は読み取り専用の `agent_session` オブジェクトを公開します:
+
+```json
+{
+  "agent_session": {
+    "source": "herdr:codex",
+    "agent": "codex",
+    "kind": "id",
+    "value": "..."
+  }
+}
+```
+
+ネイティブセッション参照が保存されていない場合、このフィールドは省略されます。
+
+`pane.get`、`pane.list`、`agent.get`、`agent.list` は、ペインの PTY を現在制御しているプロセスの cwd を解決できるときに `foreground_cwd` も公開します。既存の `cwd` フィールドは、ラベル、follow-cwd 挙動、復元されたセッション状態に使われるペイン/ワークスペースの cwd のままです。
+
+`PaneInfo` と `AgentInfo` は、任意の `terminal_title` と `terminal_title_stripped` フィールドを公開します。`terminal_title` は、安全性のための正規化を行った最新の OSC 0/2 タイトルです。`terminal_title_stripped` は、先頭にある認識済みのアクティビティまたはスピナーのグリフ 1 つと、それに続く空白を除去します。これらはサーバーが所有する値で、コールドリスタートをまたいで保持されず、メタデータの `title` や意味的なエージェント状態から独立しています。
+
+ユーザーフックが Herdr インテグレーションからライフサイクル状態を奪わずに表示をカスタマイズしたいときは `pane.report_metadata` を使ってください。
+
+```json
+{
+  "id": "req_2",
+  "method": "pane.report_metadata",
+  "params": {
+    "pane_id": "w1:p1",
+    "source": "user:claude-title",
+    "agent": "claude",
+    "title": "Refactor auth middleware",
+    "display_agent": "Claude: auth",
+    "state_labels": {
+      "working": "refactoring auth",
+      "idle": "ready",
+      "done": "review ready"
+    },
+    "tokens": {
+      "summary": "refactor auth",
+      "model": "opus"
+    },
+    "ttl_ms": 3600000
+  }
+}
+```
+
+メタデータ報告は表示専用です。有効なメタデータは、ペインのタイトル、表示されるエージェント名、可視の状態ラベル、任意の名前付きトークンを上書きできます。`working`、`blocked`、`idle`、wait、通知、ロールアップは引き続き意味的な状態から得られます。エージェントネイティブのセッション復元は、保存された公式セッション参照から得られます。`agent` は表示フィールドを権威あるエージェントラベルに対して保護する任意のガードで、`applies_to_source` も表示フィールドをアクティブなライフサイクル権威ソースに対して保護します。これらのガードはトークンパッチには適用されません。トークンのクリアと TTL の更新は報告側が管理します。表示名を変えるには `display_agent` を使います。`state_labels` のキーは `idle`、`working`、`blocked`、`done`、`unknown` のいずれかでなければなりません。
+
+トークンマップはリソースごとのパッチです。文字列はキーを設定し、JSON の `null` はクリアし、省略したキーは変わりません。最後に受理された更新が優先されます。任意の TTL は、その報告で更新した各トークンキーに個別に適用されます。ペイントークンは pane と agent の get/list 応答で公開され、エージェントサイドバー行では `$name` として描画できます。1 回の報告で指定できるトークンキーは最大 16 個、ペインまたはワークスペースが保持できるキーは最大 32 個です。トークン名は 1〜32 文字の ASCII 英数字、アンダースコア、ハイフンに限られます。
+
+ワークスペーストークンも同じ規約を使います:
+
+```json
+{"id":"req_3","method":"workspace.report_metadata","params":{"workspace_id":"w1","source":"user:jj","tokens":{"jj_status":"2 changes","old":null},"ttl_ms":5000}}
+```
+
+workspace の get/list 応答は結果の `tokens` マップを公開し、スペースサイドバー行では `$jj_status` のような値を描画できます。変更と TTL の失効は、最新のワークスペーススナップショットを含む `workspace.metadata_updated` を発行します。このメタデータイベントは API 購読者に届きますが、プラグインイベントフックは実行しません。
+
+表示テキストは保存前に正規化されます。Herdr は前後の空白を取り除き、制御文字を除去し、`title`、`display_agent`、各状態ラベル、トークン値を 80 文字に制限します。正規化後に空になったトークン値は、そのキーをクリアします。
+
+`source` と `applies_to_source` はソース識別子です。80 文字以下で、ASCII の英字、数字、コロン、ドット、アンダースコア、ハイフンのみを含められます。
+
+短寿命のメタデータには `ttl_ms` を使ってください。`1` から `86400000` ミリ秒の間でなければなりません。置き換え・クリア・ペインまたはワークスペースのクローズまで残るべきメタデータでは省略します。表示フィールドは従来どおりソース単位で失効し、呼び出しで更新した各トークンには個別の期限が設定されます。トークンメタデータはサーバー再起動後に復元されません。
+
+フックが順不同で更新を送る可能性がある場合は `seq` を使ってください。同じ `source` について、最後に受理されたシーケンス以下のシーケンス番号を持つ報告は、API には受理されますがペイン状態には無視されます。ペインまたはワークスペースが存続する間、シーケンス付きトークン報告を送れる異なるソースは最大 32 個です。クリアや失効でもそのソース枠は解放されません。
+
+## イベント購読
+
+長寿命のストリームが必要なときはイベントを購読します:
+
+```json
+{
+  "id": "sub_1",
+  "method": "events.subscribe",
+  "params": {
+    "subscriptions": [
+      { "type": "pane.agent_status_changed", "pane_id": "w1:p1", "agent_status": "blocked" }
+    ]
+  }
+}
+```
+
+最初のレスポンスは購読の確認応答です。以降の行はプッシュされるイベントです。
+すべての項目が有効でなければなりません。参照先ペインが 1 つでも存在しない場合、Herdr はリクエスト全体をエラーで拒否し、接続を閉じます。他の項目が購読されたと仮定せず、ペイン一覧を更新して再試行してください。
+ライフサイクルイベントの購読はリクエストが受理された時点から始まり、それ以前に保持されていたイベントは再生しません。
+
+ライフサイクルとエージェント状態のイベントは、各購読内の順序を保った上限付きのバッチで送信されます。イベント履歴は永続ログではありません。購読の初期化中も含め、購読者が保持範囲より遅れた場合、サーバーは元のリクエスト `id` と `error.code: "events_lost"` を含むエラーレスポンスを送り、その購読接続を閉じます。欠落したイベントを通知せずに配信を続けることはありません。他のクライアント接続には影響しません。履歴はイベント種別間で共有されるため、失われたイベントが購読条件に一致しなかった可能性があっても、保持範囲を超えたことを通知します。
+
+`events_lost` を受け取ったら、キャッシュを古い状態として扱います。新しい購読を開始して `subscription_started` を待ち、読み取りを続けながら別の接続で `session.snapshot` を取得してください。サーバーの現在の状態でキャッシュを照合し、スナップショットでキャッシュ全体を置き換えます。イベントはキャッシュの無効化通知として扱い、再取得の契機にします。取得は直列に行い、取得中にイベントが届いた場合は完了後に再取得してください。
+
+スナップショットとイベントに共通のシーケンス境界はありません。順序が保証されるのは各購読項目内のみで、項目間やスナップショットとの前後関係は保証されません。バッファしたイベントの内容をスナップショットへ無条件に再適用しないでください。復旧できるのは現在の状態であり、失われたイベント履歴ではありません。再び `events_lost` を受け取った場合は、再購読して状態を照合し直します。読み取りが遅いクライアントでは、読み取り速度を上げるかイベントの負荷を減らす必要があります。
+
+ワークスペースのイベント購読には `workspace.created`、`workspace.updated`、`workspace.metadata_updated`、`workspace.renamed`、`workspace.moved`、`workspace.reordered`、`workspace.closed`、`workspace.focused` があります。`workspace.metadata_updated` はプラグインイベントフックを実行せずにトークン変更と TTL 失効を報告します。その他のワークスペースイベントは Herdr の UI/ランタイムのライフサイクルを記述します。ワークスペースが worktree グループに属している場合、`workspace.created` は任意の `workspace.worktree` 出自情報を含みます。`workspace.moved` は、移動した `workspace_id`、要求された `insert_index`、更新済みの順序付き `workspaces` リストを含みます。`workspace.reordered` は、アトミックに移動した `workspace_ids`、省略可能な `before_workspace_id`、サーバーが確定した順序付き `workspaces` リストを含みます。削除前に Herdr がまだ識別できる場合、`workspace.closed` は最終的な `workspace` スナップショットを含みます。
+タブのイベント購読には `tab.created`、`tab.closed`、`tab.focused`、`tab.renamed`、`tab.moved` があります。`tab.moved` は、移動した `tab_id`、`workspace_id`、要求された `insert_index`、そのワークスペースの更新済みの順序付き `tabs` リストを含みます。
+ペインのイベント購読には `pane.created`、`pane.updated`、`pane.closed`、`pane.focused`、`pane.moved`、`pane.exited`、`pane.agent_detected`、`pane.output_matched`、`pane.agent_status_changed`、`pane.scroll_changed` があります。`pane.focused` は、このサーバーに接続した任意のクライアントでの手動ペイン選択も報告します。他のクライアントの表示は移動させず、ペイロードにクライアントの識別情報は含みません。選択済みのペインを再度選んでも発行しません。ターミナルタイトルの変更は `pane.updated` を発行することがありますが、生のタイトルでスピナーだけが変化し、`terminal_title_stripped` が変わらない場合は発行しません。`pane.scroll_changed` は 1 つの `pane_id` を対象とし、Herdr がスクロールスナップショットの変化を検出するたびに `pane_id`、`workspace_id`、現在の `scroll` 情報を発行します。
+レイアウトのイベント購読には `layout.updated` があります。このイベントは 1 つのタブについて更新済みの `PaneLayoutSnapshot` を運びます。`session.snapshot` でキャッシュを管理するクライアントは、このイベントを契機にサーバーから対象のレイアウトを再取得してください。遅れて届いたペイロードは、最新のスナップショットより古い可能性があります。
+
+worktree のイベント購読には `worktree.created`、`worktree.opened`、`worktree.removed` があります。worktree イベントは Git チェックアウトのライフサイクルを記述します。`worktree.created` は開かれた `workspace` と作成された `worktree` を含みます。`worktree.opened` は対象の `workspace`、開かれた `worktree`、`already_open` を含みます。`worktree.removed` は `workspace_id`、削除された `worktree`、`forced` を含みます。
+
+ライフサイクルイベントには `events.subscribe` を使ってください。ワンショットの wait がサポートされる場合、専用の wait ヘルパーが別途ドキュメント化されます。
+
+## ペインの読み取り
+
+プロトコルクライアントを書いているのでなければ、CLI 経由で `pane.read` を使ってください。
+
+```bash
+herdr pane read w1:p1 --source visible --lines 80
+herdr pane read w1:p1 --source recent --lines 120
+herdr pane read w1:p1 --source recent-unwrapped --lines 120
+herdr pane read w1:p1 --source detection
+```
+
+`recent-unwrapped` はソフト折り返しを無視するのでログに便利です。
+`detection` は、エージェントのスクリーン検出が使う下部バッファのスナップショットを返します。
+
+## 状態の待機
+
+エージェントとスクリプトの協調には wait を使います。
+
+```bash
+herdr agent wait w1:p1 --until done
+herdr agent wait w1:p1 --until blocked
+```
+
+エージェントの wait は、任意のコマンドの完了ではなく意味的な状態を観測します。
+
+## レスポンスの形式
+
+成功レスポンスは次のようになります:
+
+```json
+{
+  "id": "req_1",
+  "result": {
+    "type": "pane_info",
+    "pane": {
+      "pane_id": "w1:p1",
+      "terminal_id": "term_abc123",
+      "workspace_id": "w1",
+      "tab_id": "w1:t1",
+      "focused": true,
+      "agent_status": "working",
+      "revision": 42
+    }
+  }
+}
+```
+
+`server.agent_manifests` は、ルールをリロードせずに、アクティブなエージェント検出マニフェストのソースとリモート更新の診断情報を返します:
+
+```json
+{
+  "id": "req_1",
+  "result": {
+    "type": "agent_manifest_status",
+    "last_check_unix": 1781043522,
+    "last_result": "checked",
+    "manifests": [
+      {
+        "agent": "cursor",
+        "source": "/home/me/.config/herdr/agent-detection/cursor.toml",
+        "source_kind": "local override",
+        "active_version": "2026.06.10.1",
+        "cached_remote_version": "2026.06.10.1",
+        "local_override_shadowing_remote": true,
+        "remote_update_result": "current"
+      }
+    ]
+  }
+}
+```
+
+`last_check_unix`、`last_result`、`active_version`、`cached_remote_version`、`remote_update_result`、`remote_update_error`、`remote_last_checked_unix`、`warning` のようなフィールドは、利用できないときは省略されます。`server.reload_agent_manifests` は、メモリ内のルールキャッシュをリロードした後、同じ `manifests` の項目形式を持つ `agent_manifest_reload` を返します。
+
+`agent.explain` は、サーバーのアクティブなマニフェストキャッシュを使って、対象ペインの検出スナップショットを実行中のサーバーで評価します:
+
+```json
+{
+  "id": "req_2",
+  "method": "agent.explain",
+  "params": { "target": "w1:p1" }
+}
+```
+
+レスポンスには `herdr agent explain --json` が出力するのと同じ explain オブジェクトが含まれます: 最終状態、マニフェストのソースとバージョン、マッチしたルール、評価されたルールの証拠、スキップ状態の理由、idle フォールバックの理由、そして完全なライフサイクルフック権威によってスクリーンルールが権威でなくなったときの `screen_detection_skip_reason` です。
+
+クライアントには `agent.explain` をサポートする実行中のサーバーが必要です。Herdr のアップグレード後は、このメソッドに頼る前にサーバーを再起動するかライブハンドオフしてください。
+
+エラーは次のようになります:
+
+```json
+{
+  "id": "req_1",
+  "error": {
+    "code": "not_found",
+    "message": "pane not found"
+  }
+}
+```
+
+## プロトコルの安定性
+
+クライアント描画の Herdr UI は、ローカルサーバーと SSH サーバーに安定したエンドポイント世代を使います。クライアントとサーバーのビルドが一致する必要はありません。接続時にコアのスナップショット、画面、入力、blob コーデックを合意し、サーバーが対応 API メソッドと任意の能力を通知します。保存済み SSH マシンには、選択中のマシンだけがペイン画面を送信するための `surface_interest` と、通信のない接続の障害を検知する `health_check` が必要です。未対応のサーバーは明示的に更新するまで Attention になります。詳しくは[マシンへの接続](/ja/docs/connecting-machines/)を参照してください。メソッドがない場合は、そのサーバー上の該当アクションだけを無効にしてクライアント側通知を表示します。拒否やタイムアウトも接続を終了せず通知します。エンドポイント世代 1 より前のサーバーだけは最後の 1 回の更新が必要です。
+
+番号付きバイナリプロトコルは、直接ターミナル接続やライブハンドオフなど、同一インストール内の内部操作に残ります。異なるビルド間でそれらを使う前に `ping` または `herdr status` を確認してください。JSON API クライアントは未知のフィールドを無視し、未対応メソッドを通常のエラーとして扱う必要があります。
