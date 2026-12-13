@@ -1211,13 +1211,58 @@ fn bash_with_nounset_and_no_prompt_shows_no_error() {
 }
 
 #[test]
-fn bash_with_a_readonly_prompt_shows_no_error() {
+fn bash_with_a_readonly_prompt_and_errexit_still_runs_commands() {
     if !bash_sends_marks() {
         return;
     }
-    let out = run_marked_shell("bash", ".bashrc", "readonly PS1='$ '\n", "echo one\nexit");
+    let out = run_marked_shell(
+        "bash",
+        ".bashrc",
+        "set -e\nreadonly PS1='$ '\n",
+        "echo one\nexit",
+    );
 
     assert!(!out.contains("readonly variable"), "{out:?}");
+    assert_eq!(
+        command_output_at(&out, "one").as_deref(),
+        Some("one"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn zsh_with_a_readonly_prompt_shows_no_error() {
+    if !installed("zsh") {
+        return;
+    }
+    let out = run_marked_shell("zsh", ".zshrc", "readonly PS1='$ '\n", "echo one\nexit");
+
+    assert!(!out.contains("read-only variable"), "{out:?}");
+    assert_eq!(
+        command_output_at(&out, "one").as_deref(),
+        Some("one"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn bash_shows_a_prompt_that_ends_in_a_backslash_unchanged() {
+    if !bash_sends_marks() {
+        return;
+    }
+    let out = run_marked_shell("bash", ".bashrc", "PS1='path\\'\n", "echo one\nexit");
+
+    assert!(out.contains("path\\\x1b]133;B"), "{out:?}");
+}
+
+#[test]
+fn zsh_shows_a_prompt_that_ends_in_a_percent_sign_unchanged() {
+    if !installed("zsh") {
+        return;
+    }
+    let out = run_marked_shell("zsh", ".zshrc", "PS1='100%'\n", "echo one\nexit");
+
+    assert!(out.contains("100%\x1b]133;B"), "{out:?}");
 }
 
 #[test]

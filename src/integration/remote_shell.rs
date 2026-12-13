@@ -340,7 +340,12 @@ end
 /// one `B`, also when another integration, such as Ghostty's, added it.
 /// Why zsh skips it without `PROMPT_PERCENT`: `%{ %}` would then print as
 /// text, and nothing else keeps the escape out of the prompt width.
-/// Why the assignment is silenced: a readonly `PS1` refuses it at every prompt.
+/// Why a readonly `PS1` is left alone: the refused assignment prints an error
+/// at every prompt, and under `set -e` it ends the shell, `|| :` or not. The
+/// check is in `eval` because dash cannot parse `${PS1@a}` or `${(t)PS1}`.
+/// Why a bare trailing `\` in bash and `%` in zsh is doubled: it would join
+/// the mark's opening into an escape of its own, show a `[` or `{` and count
+/// the mark toward the prompt width.
 pub(crate) fn injected_prompt_marks_posix() -> String {
     r#"# herdr shell integration: marks prompts and command output (OSC 133) for the herdr in front of this shell.
 if [ -z "${TMUX:-}" ] && [ -z "${__herdr_marks:-}" ]; then
@@ -348,9 +353,21 @@ if [ -z "${TMUX:-}" ] && [ -z "${__herdr_marks:-}" ]; then
   __herdr_prompt_mark() {
     { printf '\033]133;A\007' >/dev/tty; } 2>/dev/null || :
     if [ -n "${BASH_VERSION:-}" ]; then
-      case ${PS1-} in *'133;B'*) ;; *) { PS1="${PS1-}"'\[\e]133;B\a\]'; } 2>/dev/null ;; esac
+      [ -z "${PS1+set}" ] || eval 'case ${PS1@a} in *r*) return 0 ;; esac'
+      case ${PS1-} in
+        *'133;B'*) ;;
+        *)
+          case ${PS1-} in *[!\\]\\ | \\) PS1=$PS1\\ ;; esac
+          PS1="${PS1-}"'\[\e]133;B\a\]' ;;
+      esac
     elif [ -n "${ZSH_VERSION:-}" ] && [[ -o promptpercent ]]; then
-      case ${PS1-} in *'133;B'*) ;; *) { PS1="${PS1-}"$'%{\e]133;B\a%}'; } 2>/dev/null ;; esac
+      [ -z "${PS1+set}" ] || eval '[[ ${(t)PS1} != *readonly* ]]' || return 0
+      case ${PS1-} in
+        *'133;B'*) ;;
+        *)
+          [[ ${PS1-} == *[^%]% || ${PS1-} == % ]] && PS1=$PS1%
+          PS1="${PS1-}"$'%{\e]133;B\a%}' ;;
+      esac
     fi
     return 0
   }
