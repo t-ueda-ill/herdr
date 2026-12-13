@@ -439,25 +439,18 @@ impl Layout {
                 NodeKind::Split { children, .. } if children.is_empty() => {
                     errors.push(format!("{at}: a row or column needs children"));
                 }
-                // Why refused: the draggable panels take pixel sizes only and
-                // draw their own boundaries.
+                // Why refused: the draggable panels take pixel sizes only.
                 NodeKind::Split {
                     children,
-                    gap,
                     resizable: true,
                     ..
-                } => {
-                    if *gap > 0. {
-                        errors.push(format!("{at}: a resizable row or column has no gap"));
-                    }
-                    if children
-                        .iter()
-                        .any(|child| matches!(child.size, Some(Size::Weight(_))))
-                    {
-                        errors.push(format!(
-                            "{at}: children of a resizable row or column take px sizes, not weight"
-                        ));
-                    }
+                } if children
+                    .iter()
+                    .any(|child| matches!(child.size, Some(Size::Weight(_)))) =>
+                {
+                    errors.push(format!(
+                        "{at}: children of a resizable row or column take px sizes, not weight"
+                    ));
                 }
                 _ => {}
             }

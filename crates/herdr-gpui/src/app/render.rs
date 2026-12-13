@@ -1091,7 +1091,10 @@ impl Render for HerdrApp {
             .flex_col()
             .bg(rgb(color::bg()))
             .text_color(rgb(color::text()))
-            .child(self.render_layout(main, cx))
+            .child({
+                self.layouts.scale = window.scale_factor();
+                self.render_layout(main, cx)
+            })
             .children(self.render_toasts(cx))
             .children(self.render_overlay(cx))
             .children(self.render_picker(cx))

@@ -474,18 +474,21 @@ children = [
     }
 
     #[test]
-    fn a_stack_needs_an_id_and_a_resizable_split_takes_no_gap_or_weight() {
+    fn a_stack_needs_an_id_and_a_resizable_split_takes_no_weight() {
         let err = layout(
             "[root]\ntype = \"stack\"\nchildren = [{ id = \"a\", view = \"builtin:main\" }]\n",
         )
         .expect_err("stack without id");
         assert!(err.contains("a stack needs an id"), "{err}");
         let err = layout(
-            "[root]\ntype = \"row\"\nresizable = true\ngap = 4\nchildren = [{ view = \"builtin:main\", size = { weight = 2 } }]\n",
+            "[root]\ntype = \"row\"\nresizable = true\nchildren = [{ view = \"builtin:main\", size = { weight = 2 } }]\n",
         )
-        .expect_err("gap and weight");
-        assert!(err.contains("has no gap"), "{err}");
+        .expect_err("weight");
         assert!(err.contains("not weight"), "{err}");
+        layout(
+            "[root]\ntype = \"row\"\nresizable = true\ngap = 8\nchildren = [{ view = \"p.one\", size = { px = 300 } }, { view = \"builtin:main\" }]\n",
+        )
+        .expect("a resizable split keeps its gap");
     }
 
     #[test]

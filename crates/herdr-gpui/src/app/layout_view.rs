@@ -25,6 +25,8 @@ pub(super) struct LayoutState {
     pub layer_pick: HashMap<String, (String, Layer)>,
     /// The problem last told, so a broken file is told once per change.
     told: Option<String>,
+    /// Device pixels per layout pixel, taken from the window each frame.
+    pub scale: f32,
 }
 
 impl LayoutState {
@@ -38,6 +40,7 @@ impl LayoutState {
             stack_active: HashMap::new(),
             layer_pick: HashMap::new(),
             told: None,
+            scale: 1.,
         }
     }
 
@@ -110,9 +113,9 @@ impl HerdrApp {
             .overflow_hidden();
         el = match fill {
             Fill::Whole => el.size_full(),
-            Fill::In(axis, flex) => sized(el, axis, flex, node),
+            Fill::In(axis, flex) => sized(el, axis, flex, node, self.layouts.scale),
         };
-        el = paint(el, &node.look);
+        el = paint(el, &node.look, self.layouts.scale);
         let el = match &node.kind {
             NodeKind::Slot(view) => el.child(self.render_view(view, main, cx)),
             NodeKind::Stack { children, tabs, .. } => {
@@ -167,7 +170,7 @@ impl HerdrApp {
                         ));
                         path.pop();
                     }
-                    el.gap(px(*gap)).children(drawn)
+                    el.gap(px(snap(*gap, self.layouts.scale))).children(drawn)
                 }
             }
         };
@@ -219,6 +222,12 @@ impl HerdrApp {
             shown.join(",")
         );
         let saved = self.settings.layout_sizes.get(&name);
+        let scale = self.layouts.scale;
+        let (before, after) = match &node.kind {
+            NodeKind::Split { gap, .. } => gap_halves(*gap, scale),
+            _ => (0., 0.),
+        };
+        let last = children.iter().rposition(|child| !child.hidden);
         let mut group = match axis {
             Axis::Row => h_resizable(SharedString::from(group_id)),
             Axis::Column => v_resizable(SharedString::from(group_id)),
@@ -232,6 +241,21 @@ impl HerdrApp {
             let drawn = self.render_node(child, path, rail, Fill::Whole, main, cx);
             path.pop();
             let mut panel = resizable_panel().child(drawn);
+            // Why padding and not a flex gap: the group lays its panels edge
+            // to edge with the drag handle on the shared edge, so each side
+            // of a boundary keeps half the gap and the handle sits mid-gap.
+            if Some(index) != children.iter().position(|child| !child.hidden) && before > 0. {
+                panel = match axis {
+                    Axis::Row => panel.pl(px(before)),
+                    Axis::Column => panel.pt(px(before)),
+                };
+            }
+            if Some(index) != last && after > 0. {
+                panel = match axis {
+                    Axis::Row => panel.pr(px(after)),
+                    Axis::Column => panel.pb(px(after)),
+                };
+            }
             let remembered = child
                 .id
                 .as_ref()
@@ -239,13 +263,15 @@ impl HerdrApp {
                 .copied();
             match (remembered, child.size) {
                 (Some(size), _) | (None, Some(crate::layouts::model::Size::Px(size))) => {
-                    panel = panel.size(px(size));
+                    panel = panel.size(px(snap(size, scale)));
                 }
                 _ => {}
             }
             if child.min.is_some() || child.max.is_some() {
-                panel = panel
-                    .size_range(px(child.min.unwrap_or(0.))..px(child.max.unwrap_or(f32::MAX)));
+                panel = panel.size_range(
+                    px(snap(child.min.unwrap_or(0.), scale))
+                        ..px(child.max.map_or(f32::MAX, |max| snap(max, scale))),
+                );
             }
             ids.push(child.id.clone());
             group = group.child(panel);
@@ -503,7 +529,33 @@ fn remember_sizes(
     });
 }
 
-fn sized(el: gpui::Div, axis: Axis, flex: Flex, node: &Node) -> gpui::Div {
+/// Rounds a length to whole device pixels. Why: a terminal that starts
+/// between device pixels draws a seam where each box-drawing glyph meets
+/// the next, and every fixed length before it in the layout moves it.
+fn snap(length: f32, scale: f32) -> f32 {
+    if scale <= 0. {
+        return length;
+    }
+    (length * scale).round() / scale
+}
+
+/// The parts of a gap on each side of a boundary, both on whole device
+/// pixels and adding up to the snapped gap.
+fn gap_halves(gap: f32, scale: f32) -> (f32, f32) {
+    let whole = snap(gap, scale);
+    let before = if scale > 0. {
+        ((whole * scale) / 2.).floor() / scale
+    } else {
+        whole / 2.
+    };
+    (before, whole - before)
+}
+
+fn sized(el: gpui::Div, axis: Axis, flex: Flex, node: &Node, scale: f32) -> gpui::Div {
+    let flex = match flex {
+        Flex::Fixed(size) => Flex::Fixed(snap(size, scale)),
+        other => other,
+    };
     let el = match (axis, flex) {
         (Axis::Row, Flex::Fixed(size)) => el.flex_none().w(px(size)).h_full(),
         (Axis::Column, Flex::Fixed(size)) => el.flex_none().h(px(size)).w_full(),
@@ -522,22 +574,22 @@ fn sized(el: gpui::Div, axis: Axis, flex: Flex, node: &Node) -> gpui::Div {
     };
     let el = match (axis, node.min) {
         (_, None) => el,
-        (Axis::Row, Some(min)) => el.min_w(px(min)),
-        (Axis::Column, Some(min)) => el.min_h(px(min)),
+        (Axis::Row, Some(min)) => el.min_w(px(snap(min, scale))),
+        (Axis::Column, Some(min)) => el.min_h(px(snap(min, scale))),
     };
     match (axis, node.max) {
         (_, None) => el,
-        (Axis::Row, Some(max)) => el.max_w(px(max)),
-        (Axis::Column, Some(max)) => el.max_h(px(max)),
+        (Axis::Row, Some(max)) => el.max_w(px(snap(max, scale))),
+        (Axis::Column, Some(max)) => el.max_h(px(snap(max, scale))),
     }
 }
 
-fn paint(mut el: gpui::Div, look: &Look) -> gpui::Div {
+fn paint(mut el: gpui::Div, look: &Look, scale: f32) -> gpui::Div {
     if let Some(background) = look.background {
         el = el.bg(rgb(color::paint(background)));
     }
     if let Some(border) = look.border {
-        let width: gpui::AbsoluteLength = px(border.width).into();
+        let width: gpui::AbsoluteLength = px(snap(border.width, scale)).into();
         let style = el.style();
         if border.edges.top {
             style.border_widths.top = Some(width);
@@ -563,10 +615,10 @@ fn paint(mut el: gpui::Div, look: &Look) -> gpui::Div {
     }
     let (vertical, horizontal) = look.padding;
     if vertical > 0. {
-        el = el.py(px(vertical));
+        el = el.py(px(snap(vertical, scale)));
     }
     if horizontal > 0. {
-        el = el.px(px(horizontal));
+        el = el.px(px(snap(horizontal, scale)));
     }
     el
 }
@@ -574,6 +626,25 @@ fn paint(mut el: gpui::Div, look: &Look) -> gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lengths_land_on_whole_device_pixels() {
+        assert_eq!(snap(317., 1.25), 316.8);
+        assert_eq!(snap(280., 1.25), 280.);
+        assert_eq!(snap(0.5, 1.), 1.);
+        assert_eq!(snap(8., 0.), 8.);
+    }
+
+    #[test]
+    fn a_gap_splits_on_whole_device_pixels_around_each_boundary() {
+        // Why the halves differ: 9 px at 100% cannot split evenly, and the
+        // two halves must still add up to the whole gap.
+        assert_eq!(gap_halves(9., 1.), (4., 5.));
+        assert_eq!(gap_halves(8., 1.25), (4., 4.));
+        let (before, after) = gap_halves(5., 1.5);
+        assert_eq!(before + after, snap(5., 1.5));
+        assert_eq!(snap(before, 1.5), before);
+    }
 
     const WIDE: &str = "title = \"Wide\"\n[root]\nview = \"builtin:main\"\n";
 
