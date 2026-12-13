@@ -229,8 +229,13 @@ impl HerdrApp {
     }
 
     fn select_plugin_item(&mut self, view: String, item_id: String) {
+        let revision = self.plugins.views.get(&view).map(|held| held.revision);
         self.request(
-            Method::PluginViewSelect(PluginViewSelectParams { view, item_id }),
+            Method::PluginViewSelect(PluginViewSelectParams {
+                view,
+                item_id,
+                revision,
+            }),
             Pending::Ignore,
         );
     }

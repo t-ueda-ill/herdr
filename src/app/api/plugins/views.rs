@@ -46,6 +46,9 @@ pub(crate) struct PluginViewRuntime {
     due: bool,
     /// The definition the content came from.
     definition: Option<PluginManifestView>,
+    /// The run in flight belongs to an older definition: its answer is
+    /// dropped, and the next run waits for it so it still counts.
+    running_is_stale: bool,
 }
 
 impl PluginViewRuntime {
@@ -58,7 +61,7 @@ impl PluginViewRuntime {
         if self.definition.is_some() {
             self.content = None;
             self.error = None;
-            self.running = None;
+            self.running_is_stale = self.running.is_some();
             self.next_run_at = None;
             self.revision += 1;
             self.due = true;
@@ -252,6 +255,19 @@ impl App {
                 }
                 _ => None,
             });
+        let current = self
+            .plugin_views
+            .get(&params.view)
+            .map_or(0, |runtime| runtime.revision);
+        // Why refused: an item id can name another row after a refresh,
+        // and the action must get the row the user saw.
+        if params.revision.is_some_and(|seen| seen != current) {
+            return encode_error(
+                id,
+                "plugin_view_changed",
+                format!("view {} changed; choose again", params.view),
+            );
+        }
         let Some(item) = item else {
             return encode_error(
                 id,
@@ -404,6 +420,17 @@ impl App {
 
     pub(crate) fn next_plugin_view_deadline(&self) -> Option<Instant> {
         let now = Instant::now();
+        // Why none while every place is taken: a due view could not start,
+        // and its past deadline would wake the loop at once, over and over.
+        // A finishing run's event wakes it instead.
+        let running = self
+            .plugin_views
+            .values()
+            .filter(|runtime| runtime.running.is_some())
+            .count();
+        if running >= VIEW_RUNS_IN_FLIGHT {
+            return None;
+        }
         self.plugin_views
             .values()
             .filter(|runtime| runtime.running.is_none() && runtime.watched(now))
@@ -442,6 +469,14 @@ impl App {
             return;
         };
         runtime.due = false;
+        // Why checked again: the manifest can change between reads.
+        let found = found.and_then(|(plugin, view)| {
+            ensure_platform_supported(
+                effective_platforms(&view.platforms, &plugin.platforms),
+                &format!("view '{key}'"),
+            )
+            .map(|()| (plugin, view))
+        });
         let (plugin, view) = match found {
             Ok(found) => found,
             Err((_, message)) => {
@@ -495,6 +530,11 @@ impl App {
             return;
         };
         if runtime.running != Some(generation) {
+            return;
+        }
+        if runtime.running_is_stale {
+            runtime.running = None;
+            runtime.running_is_stale = false;
             return;
         }
         let parsed = result.and_then(|stdout| parse_plugin_view_output(&stdout));
@@ -735,8 +775,11 @@ mod tests {
         runtime.follow(&definition("new"));
         assert_eq!(runtime.content, None);
         assert_eq!(runtime.revision, 2);
-        assert_eq!(runtime.running, None, "the old run's answer is dropped");
-        assert!(runtime.should_run(now));
+        assert!(
+            !runtime.should_run(now),
+            "the old run still holds its place"
+        );
+        assert!(runtime.running_is_stale);
     }
 
     #[cfg(unix)]

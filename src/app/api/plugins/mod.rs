@@ -2984,11 +2984,22 @@ file = "side.toml"
         };
         assert_eq!(view.content, None, "the client has this revision");
 
+        let stale = app.handle_api_request(Request {
+            id: "stale".into(),
+            method: Method::PluginViewSelect(crate::api::schema::PluginViewSelectParams {
+                view: "example.prs.list".into(),
+                item_id: "158".into(),
+                revision: Some(0),
+            }),
+        });
+        assert!(stale.contains("plugin_view_changed"), "{stale}");
+
         let select = app.handle_api_request(Request {
             id: "select".into(),
             method: Method::PluginViewSelect(crate::api::schema::PluginViewSelectParams {
                 view: "example.prs.list".into(),
                 item_id: "158".into(),
+                revision: Some(1),
             }),
         });
         assert!(

@@ -20,6 +20,9 @@ pub(super) struct LayoutState {
     pub shown_name: String,
     /// The child each stack shows, by stack id, once one was picked.
     pub stack_active: HashMap<String, String>,
+    /// A child other than the spaces and files picked in a stack holding
+    /// both, and the layer it was picked in; it shows until the layer moves.
+    pub layer_pick: HashMap<String, (String, Layer)>,
     /// The problem last told, so a broken file is told once per change.
     told: Option<String>,
 }
@@ -33,6 +36,7 @@ impl LayoutState {
             chosen: chosen.unwrap_or_else(|| DEFAULT_NAME.to_string()),
             shown_name: DEFAULT_NAME.to_string(),
             stack_active: HashMap::new(),
+            layer_pick: HashMap::new(),
             told: None,
         }
     }
@@ -198,11 +202,21 @@ impl HerdrApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name = self.layouts.shown_name.clone();
+        // Why the shown children are part of the key: GPUI keeps a group's
+        // sizes by position, so after an edit hides or moves a child a
+        // panel would take its old neighbour's size.
+        let shown: Vec<String> = children
+            .iter()
+            .enumerate()
+            .filter(|(_, child)| !child.hidden)
+            .map(|(index, child)| child.id.clone().unwrap_or_else(|| index.to_string()))
+            .collect();
         let group_id = format!(
-            "layout:{name}:{}",
+            "layout:{name}:{}:{}",
             node.id
                 .clone()
-                .unwrap_or_else(|| crate::layouts::model::describe(path))
+                .unwrap_or_else(|| crate::layouts::model::describe(path)),
+            shown.join(",")
         );
         let saved = self.settings.layout_sizes.get(&name);
         let mut group = match axis {
@@ -301,10 +315,11 @@ impl HerdrApp {
     /// keys already move between them.
     pub(super) fn stack_choice(&self, node: &Node) -> Option<String> {
         if let Some((spaces, files)) = layer_children(node) {
-            return Some(match self.model.layer {
-                Layer::Spaces => spaces,
-                Layer::Files => files,
-            });
+            let picked = node
+                .id
+                .as_ref()
+                .and_then(|id| self.layouts.layer_pick.get(id));
+            return Some(layer_stack_child(picked, self.model.layer, spaces, files));
         }
         node.id
             .as_ref()
@@ -315,10 +330,16 @@ impl HerdrApp {
     fn show_stack_child(&mut self, stack_id: &str, child_id: &str) {
         if let Some(stack) = self.layouts.shown.find(stack_id) {
             if let Some((spaces, files)) = layer_children(stack) {
+                self.layouts.layer_pick.remove(stack_id);
                 if child_id == spaces {
                     self.model.layer = Layer::Spaces;
                 } else if child_id == files {
                     self.model.layer = Layer::Files;
+                } else {
+                    self.layouts.layer_pick.insert(
+                        stack_id.to_string(),
+                        (child_id.to_string(), self.model.layer),
+                    );
                 }
             }
         }
@@ -411,6 +432,23 @@ impl HerdrApp {
         }
         color::set_overrides(&self.layouts.shown.colors);
         cx.notify();
+    }
+}
+
+/// The child a stack holding the spaces and the files shows: one picked in
+/// the current layer, else the layer's own.
+fn layer_stack_child(
+    picked: Option<&(String, Layer)>,
+    layer: Layer,
+    spaces: String,
+    files: String,
+) -> String {
+    match picked {
+        Some((child, at)) if *at == layer => child.clone(),
+        _ => match layer {
+            Layer::Spaces => spaces,
+            Layer::Files => files,
+        },
     }
 }
 
@@ -592,5 +630,15 @@ mod tests {
             layer_children(stack),
             Some(("spaces".to_string(), "files".to_string()))
         );
+    }
+
+    #[test]
+    fn a_third_tab_in_the_layer_stack_shows_until_the_layer_moves() {
+        let pick = ("prs".to_string(), Layer::Spaces);
+        let child =
+            |picked, layer| layer_stack_child(picked, layer, "spaces".into(), "files".into());
+        assert_eq!(child(Some(&pick), Layer::Spaces), "prs");
+        assert_eq!(child(Some(&pick), Layer::Files), "files");
+        assert_eq!(child(None, Layer::Spaces), "spaces");
     }
 }

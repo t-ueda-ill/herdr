@@ -202,11 +202,18 @@ impl LayoutStore {
             title: title(name, &entry.layout),
             from_plugin: false,
         }));
-        choices.extend(self.plugins.iter().map(|(name, entry)| Choice {
-            name: name.clone(),
-            title: entry.title.clone(),
-            from_plugin: true,
-        }));
+        // Why a plugin's layout named like a file is left out: the file is
+        // what that name opens.
+        choices.extend(
+            self.plugins
+                .iter()
+                .filter(|(name, _)| !self.files.contains_key(*name))
+                .map(|(name, entry)| Choice {
+                    name: name.clone(),
+                    title: entry.title.clone(),
+                    from_plugin: true,
+                }),
+        );
         choices
     }
 
@@ -279,6 +286,16 @@ mod tests {
         store.apply_listing(vec![(DEFAULT_NAME.into(), at(1))], |_| Ok(GOOD.into()));
         assert!(store.get(DEFAULT_NAME).is_none());
         assert_eq!(store.choices().len(), 1);
+    }
+
+    #[test]
+    fn a_plugin_layout_named_like_a_file_is_not_offered() {
+        let mut store = LayoutStore::default();
+        store.apply_listing(vec![("p.side".into(), at(1))], |_| Ok(GOOD.into()));
+        store.set_plugin_layouts(vec![("p.side".into(), "Side".into(), GOOD.into())]);
+        let names: Vec<_> = store.choices().into_iter().map(|c| c.name).collect();
+        assert_eq!(names, vec!["default".to_string(), "p.side".to_string()]);
+        assert_eq!(store.next_after("p.side"), "default");
     }
 
     #[test]

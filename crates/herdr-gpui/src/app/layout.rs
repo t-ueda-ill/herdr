@@ -23,6 +23,7 @@ impl HerdrApp {
         cx: &mut Context<Self>,
     ) {
         self.model.layer = Layer::Files;
+        self.layouts.layer_pick.clear();
         self.search_input
             .update(cx, |input, cx| input.focus(window, cx));
         cx.notify();

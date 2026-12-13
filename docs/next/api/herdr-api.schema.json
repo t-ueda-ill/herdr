@@ -5309,6 +5309,15 @@
             "item_id": {
               "type": "string"
             },
+            "revision": {
+              "description": "The revision the user chose from; a newer one refuses the choice.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
             "view": {
               "type": "string"
             }

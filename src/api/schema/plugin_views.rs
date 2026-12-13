@@ -107,6 +107,9 @@ pub struct PluginViewSnapshot {
 pub struct PluginViewSelectParams {
     pub view: String,
     pub item_id: String,
+    /// The revision the user chose from; a newer one refuses the choice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
 }
 
 /// `layout` is `<plugin.id>.<layout.id>`.

@@ -51,6 +51,7 @@ impl HerdrApp {
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.model.layer = Layer::Spaces;
+                        this.layouts.layer_pick.clear();
                         cx.notify();
                     })),
             )
@@ -58,6 +59,7 @@ impl HerdrApp {
                 segment("layer-files", "Files", layer == Layer::Files).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.model.layer = Layer::Files;
+                        this.layouts.layer_pick.clear();
                         cx.notify();
                     },
                 )),
