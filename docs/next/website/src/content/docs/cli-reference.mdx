@@ -18,7 +18,7 @@ herdr --default-config        # print default config
 herdr update                  # download and install from the configured channel
 herdr completion zsh          # generate a zsh completion script
 herdr channel show            # print stable or preview
-herdr channel set preview     # opt into preview builds
+herdr channel set preview     # rejected: this fork publishes stable releases only
 herdr channel set stable      # return a direct install to stable
 herdr --version               # print version
 ```
@@ -39,6 +39,7 @@ Status commands:
 herdr status
 herdr status server
 herdr status client
+herdr status [server|client] --json
 ```
 
 API schema commands:
@@ -47,11 +48,21 @@ API schema commands:
 herdr api schema
 herdr api schema --json
 herdr api schema --output herdr-api.schema.json
+herdr api snapshot
 ```
 
 `herdr api schema` prints a short summary of the socket protocol schema bundled
 with the installed binary. Use `--json` for the full JSON Schema document, or
-`--output PATH` to write that document to a file.
+`--output PATH` to write that document to a file. `herdr api snapshot` prints the live session snapshot as JSON.
+
+Config commands:
+
+```bash
+herdr config check
+herdr config reset-keys
+```
+
+`config check` validates `config.toml` and prints diagnostics. `config reset-keys` backs up `config.toml` and removes custom keybindings so the built-in defaults apply. `herdr --skill` prints the bundled agent skill file, like `herdr skill print`.
 
 ## Saved SSH machines
 
@@ -84,7 +95,7 @@ herdr --machine "Build machine" worktree create --cwd /srv/project --branch revi
 
 The selector must match an enabled saved profile ID or a unique, case-sensitive label, not an arbitrary SSH hostname. The saved remote session is used; combining `--machine` with `--session` or `--remote` is an error. Without the prefix, commands retain their existing local session/socket behavior.
 
-Supported commands are `workspace`, `worktree`, `tab`, `pane`, `notification`, `agent` (except `attach` and local `explain --file`), `api snapshot`, `status server`, and API-backed plugin commands (`link`, `unlink`, `enable`, `disable`, `list`, `action`, `log`, `pane`). Server commands support `stop`, `reload-config`, `agent-manifests`, and `reload-agent-manifests`. Local installation/configuration commands, plugin installation, session management, and interactive terminal attachment are not forwarded.
+Supported commands are `workspace`, `worktree`, `tab`, `pane`, `notification`, `agent` (except `attach` and local `explain --file`), `api snapshot`, `status server`, `container list`, `directory list` and `directory index`, `ssh hosts`, and API-backed plugin commands (`link`, `unlink`, `enable`, `disable`, `list`, `action`, `log`/`logs`, `pane`). Server commands support `stop`, `reload-config`, `agent-manifests`, and `reload-agent-manifests`. Local installation/configuration commands, plugin installation, session management, and interactive terminal attachment are not forwarded.
 
 Requests and responses travel through the JSON API over non-interactive SSH; API payloads are not interpolated into the SSH shell command. No open TUI is required, and the bridge never installs, starts, or restarts a server. Update the local CLI and remote Herdr installation to support machine forwarding, and keep the running remote server's API protocol compatible. Authentication, unavailable machines, and incompatible versions fail without falling back to Local. Requests are not automatically retried after connection failure.
 
@@ -432,14 +443,14 @@ herdr ssh hosts [--json]
 
 `--ssh HOST` opens the new shell on a remote host over SSH instead of on the local machine. `HOST` is a `Host` alias from your `~/.ssh/config`, optionally written as `user@alias`. Combined with `--container`, it only names the host whose Docker holds the container, see [Containers](#containers). The pane runs `ssh -C -S <herdr control path> -o ControlMaster=auto -o ControlPersist=600 -t HOST`, so your own SSH config applies unchanged: Herdr passes `-F` only for a session started with `--ssh <file>`, and the pane keeps that file across restarts. Password, passphrase, and host-key prompts appear in the pane. `HERDR_*` environment variables are not forwarded to the remote shell; `ssh` itself sends `TERM`. The remote host does not need Herdr installed, unlike [saved SSH machines](#saved-ssh-machines) and `herdr --remote`, which run a Herdr server remotely.
 
-`ssh hosts` lists the literal `Host` aliases of `~/.ssh/config` in file order, as a table with `alias`, `hostname`, and `user` columns (`-` when unknown), or the raw response with `--json`. Patterns containing `*` or `?` and negated `!` patterns are skipped. `Include` is followed; relative paths resolve against `~/.ssh/` and globs are allowed. An empty config prints `No ssh hosts in ~/.ssh/config.`. Errors are printed as the JSON error on stderr.
+`ssh hosts` lists the literal `Host` aliases of `~/.ssh/config`, or of the session's `--ssh <file>` when one is set, in file order, as a table with `alias`, `hostname`, and `user` columns (`-` when unknown), or the raw response with `--json`. Patterns containing `*` or `?` and negated `!` patterns are skipped. `Include` is followed; relative paths resolve against `~/.ssh/` and globs are allowed. An empty config prints `No ssh hosts in ~/.ssh/config.`. Errors are printed as the JSON error on stderr.
 
 ```bash
 herdr ssh hosts
 herdr tab create --ssh deploy@prod --label prod
 ```
 
-Only aliases present in `~/.ssh/config` can be opened; an unknown name is rejected before any pane is created. Pane info from `pane get` and `pane list` carries `ssh_host`, the alias without any `user@` prefix. After a server restart, a restored SSH pane logs in again and opens in the directory its shell last reported. Windows hosts return `platform_unsupported`.
+Only aliases present in that config can be opened; an unknown name is rejected before any pane is created. Pane info from `pane get` and `pane list` carries `ssh_host`, the alias without any `user@` prefix. After a server restart, a restored SSH pane logs in again and opens in the directory its shell last reported. Windows hosts return `platform_unsupported`.
 
 In the TUI, choose `open ssh host` from the global menu or `ssh host…` under the spaces sidebar's `new`, or bind `keys.open_ssh_workspace` (unset by default), to pick an alias from the same list. `/` filters, Enter opens the host in a new focused workspace named after the alias, and Esc closes the picker. The spaces sidebar shows it as `[s] alias:pwd`, with the same OSC 7 rule and the same treatment of renamed workspaces. A server too old to list SSH hosts shows an `Action unavailable` notice instead.
 
@@ -495,8 +506,8 @@ herdr agent focus <target>
 herdr agent wait <target> [--until STATUS]... [--timeout MS]
 herdr agent attach <target> [--takeover]
 herdr agent start <name> --kind KIND --pane ID [--timeout MS] [-- <agent-args...>]
-herdr agent explain <target> [--json|--verbose]
-herdr agent explain --file PATH --agent LABEL [--json|--verbose]
+herdr agent explain <target> [--json] [--format text|json] [-v|--verbose]
+herdr agent explain --file PATH --agent LABEL [--json] [--format text|json] [-v|--verbose]
 herdr agent usage
 herdr agent report-usage --from claude-statusline [--pane ID]
 ```
@@ -600,6 +611,7 @@ herdr integration install kimi
 herdr integration install opencode
 herdr integration install kilo
 herdr integration install hermes
+herdr integration install antigravity-cli
 herdr integration install qodercli
 herdr integration install qwen
 herdr integration install letta
@@ -617,6 +629,7 @@ herdr integration uninstall kimi
 herdr integration uninstall opencode
 herdr integration uninstall kilo
 herdr integration uninstall hermes
+herdr integration uninstall antigravity-cli
 herdr integration uninstall qodercli
 herdr integration uninstall qwen
 herdr integration uninstall letta
@@ -637,7 +650,7 @@ herdr skill status
 herdr skill print
 ```
 
-Targets are `claude`, `agents`, `opencode`, `cursor`, `copilot`, and `gemini`. `agents` writes `~/.agents/skills`, which Codex, Pi, and other agents following the shared Agent Skills layout read. Without targets, `skill install` writes the release-matched skill for every agent whose config directory exists, and `skill uninstall` removes only copies Herdr wrote. Herdr records which copies it installed and leaves the rest in place: a symlinked skill, such as one from `npx skills add`, a copy Herdr did not install, and a copy changed after Herdr installed it. `skill install --force` replaces any of them; `skill uninstall` with a named target removes only the symlink. See [Agent skill file](./agent-skill/).
+Targets are `claude`, `agents`, `opencode`, `cursor`, `copilot`, and `gemini`. `agents` writes `~/.agents/skills`, which Codex, Pi, and other agents following the shared Agent Skills layout read. Without targets, `skill install` writes the release-matched skill for every agent whose config directory exists, and `skill uninstall` removes only copies Herdr wrote. Herdr records which copies it installed and leaves the rest in place: a symlinked skill, such as one from `npx skills add`, a copy Herdr did not install, and a copy changed after Herdr installed it. `skill install --force` replaces any of them; `skill uninstall` with a named target removes only the symlink. See [Agent skill file](/docs/agent-skill/).
 
 ## Plugins
 

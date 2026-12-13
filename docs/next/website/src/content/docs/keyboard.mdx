@@ -40,6 +40,9 @@ Panes:
 | Swap panes | `prefix+shift+h/j/k/l` |
 | Resize mode | `prefix+r` |
 | Copy mode | `prefix+[` |
+| Rename pane | `prefix+shift+p` |
+| Cycle panes | `prefix+tab` / `prefix+shift+tab` |
+| Edit scrollback in `$EDITOR` | `prefix+e` |
 
 Tabs:
 
@@ -59,6 +62,10 @@ Workspaces and session:
 | Close workspace | `prefix+shift+d` |
 | Goto picker | `prefix+g` |
 | Toggle sidebar | `prefix+b` |
+| New worktree | `prefix+shift+g` |
+| Jump to the notifying pane | `prefix+o` |
+| Settings | `prefix+s` |
+| Reload config | `prefix+shift+r` |
 
 The full keymap and the binding syntax live in the [keybinding reference](/docs/configuration/#keybindings).
 
@@ -94,7 +101,7 @@ Typing and paste insert at the cursor. Movement and deletion respect Unicode gra
 
 ## Copy mode
 
-Press `prefix+[` to enter copy mode for the focused pane. Use `h/j/k/l`, tmux-style `w/b/e` and big-word `W/B/E`, `{`/`}`, `[`/`]` (see [Copying by command](#copying-by-command)), `PageUp`/`PageDown`, `ctrl+b`/`ctrl+f`, and `ctrl+u`/`ctrl+d` to move. Press `/` or `?` for forward or backward literal search, then `n` or `N` to repeat in the same or opposite direction. Search is case-insensitive unless the query contains an uppercase letter. Use `v` or Space to start a selection, `y` or Enter to copy it, and `q` or Esc to leave without copying. Esc clears an active selection or search before exiting. Copy mode does not pause the pane process: output remains live, follows at the bottom, and stays pinned when you navigate into history. The configured prefix keeps its normal meaning in copy mode; with the default prefix, `ctrl+b` enters prefix mode instead of paging up, so use a different prefix if you want `ctrl+b` for copy-mode page-up. Mouse drag-select copies without entering copy mode at all.
+Press `prefix+[` to enter copy mode for the focused pane. Use `h/j/k/l`, tmux-style `w/b/e` and big-word `W/B/E`, `{`/`}`, `[`/`]` (see [Copying by command](#copying-by-command)), `g`/`G` for the top and bottom of history, `0`/`^`/`$` for line start, first non-blank, and line end, `PageUp`/`PageDown`, `ctrl+b`/`ctrl+f`, and `ctrl+u`/`ctrl+d` to move. Press `/` or `?` for forward or backward literal search, then `n` or `N` to repeat in the same or opposite direction. Search is case-insensitive unless the query contains an uppercase letter. Use `v` or Space to start a selection, `y` or Enter to copy it, and `q` or Esc to leave without copying. Esc clears an active selection or search before exiting. Copy mode does not pause the pane process: output remains live, follows at the bottom, and stays pinned when you navigate into history. The configured prefix keeps its normal meaning in copy mode; with the default prefix, `ctrl+b` enters prefix mode instead of paging up, so use a different prefix if you want `ctrl+b` for copy-mode page-up. Mouse drag-select copies without entering copy mode at all.
 
 Mouse drag selections and selections started with `v`, Space, or `V` remain active during output and redraws, including when part of the selected range is outside the viewport. Copy reads the current text in that range, not a frozen snapshot. Resizing the pane or switching between its normal and alternate screens still clears the selection. Search results and double-click word selections retain their content-change checks.
 
@@ -226,7 +233,7 @@ Choose `memo` from the global menu, or bind `keys.memo` (unset by default), to o
 
 ## Recording a running space or pane
 
-A session started without [`--log`](/docs/cli-reference) can record some of its panes while it runs. Right-click a space in the sidebar and choose `Start recording...`, enter a folder, and press `Enter` or `↵ record`. `Tab` or a click on `record typed input` also records what is typed, pasted, or sent to the panes. Every pane of the space records, and so do panes opened in it later. Each pane starts a file in the same place and format as `--log`, `<folder>/<session>/<space>-<local start time>-pane-<n>.cast.gz`. The file begins with a `herdr: recording started` marker and the screen as it was, so it does not start blank. Bind `keys.record_pane` (unset by default) to start the focused pane at once in the last folder; the first time, it asks for the folder. The folder is a path on the machine of the server, and the dialog names that machine when the server is remote. A folder starting with `~` is that machine's home; other folders must be absolute. Recording panes show a red `●` on their space's row and before their border title. `Stop recording...` in the same menu, or the shortcut on a recording pane, asks once and then stops; the files stay. A session started with `--log` already records every pane, so the menu does not offer recording. The session remembers what records, and a server restart starts new files.
+A session started without [`--log`](/docs/cli-reference) can record some of its panes while it runs. Right-click a space in the sidebar and choose `Start recording...`, enter a folder, and press `Enter` or `↵ record`. `Tab` or a click on `record typed input` also records what is typed, pasted, or sent to the panes. Every pane of the space records, and so do panes opened in it later. Each pane starts a file in the same place and format as `--log`, `<folder>/<session>/<space>-<local start time>-pane-<n>.cast.gz`. The file begins with a `herdr: recording started` marker and the screen as it was, so it does not start blank. Bind `keys.record_pane` (unset by default) to start the focused pane at once in the last folder; the first time, it asks for the folder. The folder is a path on the machine of the server, and the dialog names that machine when the server is remote. A folder starting with `~` is that machine's home; other folders must be absolute. Recording panes show a red `●` on their space's row and before their border title. While anything records, the sidebar heading shows `● rec`; it turns into a yellow `● rec failed` when a pane's recording stops or never starts. `Stop recording...` in the same menu, or the shortcut on a recording pane, asks once and then stops; the files stay. A session started with `--log` already records every pane, so the menu does not offer recording. The session remembers what records, and a server restart starts new files.
 
 ## Change anything
 

@@ -44,7 +44,7 @@
           "key": "theme.name",
           "type": "string",
           "default": "\"catppuccin\"",
-          "description": "Built-in theme name."
+          "description": "Built-in theme name: catppuccin, catppuccin-latte, terminal, tokyo-night, tokyo-night-day, dracula, nord, gruvbox, gruvbox-light, one-dark, one-light, solarized, solarized-light, kanagawa, kanagawa-lotus, rose-pine, rose-pine-dawn, vesper."
         },
         {
           "key": "theme.auto_switch",
@@ -1224,7 +1224,7 @@
           "key": "ui.sidebar.agents.rows_by_agent",
           "type": "table of token rows",
           "default": "{}",
-          "description": "Complete Agent-row overrides keyed by strict canonical agent id. Agents without an override use ui.sidebar.agents.rows."
+          "description": "Complete Agent-row overrides keyed by strict canonical agent id. Agents without an override use ui.sidebar.agents.nested_rows under their space and ui.sidebar.agents.rows in the panel."
         },
         {
           "key": "ui.sidebar.spaces.row_gap",
@@ -1666,7 +1666,7 @@
           "key": "preview.open_command",
           "type": "list of strings",
           "default": "[]",
-          "description": "Program and arguments that open a preview in a browser, run without a shell. An argument `{url}` is replaced by the address; without one, the address is added last. Empty tries `$BROWSER`, then the platform opener (`wslview`, `explorer.exe`, then `xdg-open` under WSL). Previews only; the TUI reads it when it starts."
+          "description": "Program and arguments that open a preview in a browser, run without a shell. An argument `{url}` is replaced by the address; without one, the address is added last. Empty opens the default browser on Windows; on macOS and Linux it tries `$BROWSER`, then the platform opener (`wslview`, `explorer.exe`, then `xdg-open` under WSL). Previews only; the TUI reads it when it starts."
         }
       ]
     },
@@ -1788,7 +1788,7 @@
           "key": "experimental.cjk_ime_agents",
           "type": "list of strings",
           "default": "[]",
-          "description": "Restrict `reveal_hidden_cursor_for_cjk_ime` to focused panes whose detected agent matches one of these names (case-insensitive). Empty list means apply to any focused pane. Unknown agent names are ignored; if the list contains no valid names, the reveal does not apply. Accepted names: pi, claude, codex, gemini, cursor, devin, cline, opencode, copilot, kimi, kiro, droid, amp, grok, hermes, kilo, qodercli, qoder, qwen, qwen-code, letta, letta-code, maki."
+          "description": "Restrict `reveal_hidden_cursor_for_cjk_ime` to focused panes whose detected agent matches one of these names (case-insensitive). Empty list means apply to any focused pane. Unknown agent names are ignored; if the list contains no valid names, the reveal does not apply. Accepted names are the agent names Herdr detects: pi, claude, codex, gemini, cursor, devin, agy, cline, omp, mastracode, opencode, copilot, kimi, kiro, droid, amp, grok, hermes, kilo, qodercli, qwen, letta, maki, muse, and their aliases such as claude-code."
         },
         {
           "key": "experimental.cjk_ime_cursor_shape",

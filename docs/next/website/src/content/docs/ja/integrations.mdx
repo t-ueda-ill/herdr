@@ -117,7 +117,7 @@ Claude 統合 v10 は、文書化された `SessionStart` の source 値 `startu
 
 Herdr はデフォルトで `~/.claude` を使い、`CLAUDE_CONFIG_DIR` が設定されていればそちらを使います。Claude の設定ディレクトリはあらかじめ存在している必要があります。インストールは `hooks/herdr-agent-state.sh` を書き込み、`settings.json` に Herdr のフックエントリを追加します。アンインストールは一致するフックエントリを削除し、フックスクリプトを削除します。
 
-`settings.json` に `statusLine` がなければ、インストールはフックスクリプトを Claude の `statusLine` にも設定します。何も出力しないので Claude のステータスラインは表示されず、Claude の[使用量](/docs/ja/configuration#エージェントの使用量)を Herdr に報告します。設定済みの `statusLine` は置き換えません。アンインストールが削除するのは Herdr の `statusLine` だけです。
+`settings.json` に `statusLine` がなければ、インストールはフックスクリプトを Claude の `statusLine` にも設定します。何も出力しないので Claude のステータスラインは表示されず、Claude の[使用量](/ja/docs/configuration#エージェントの使用量)を Herdr に報告します。設定済みの `statusLine` は置き換えません。アンインストールが削除するのは Herdr の `statusLine` だけです。
 
 ## Codex
 
@@ -195,7 +195,7 @@ OpenCode プラグインをインストールします:
 herdr integration install opencode
 ```
 
-この連携は OpenCode V1 `1.18.29` 以降と OpenCode V2（beta `19242` で検証済み）に対応します。OpenCode の設定ディレクトリはあらかじめ存在している必要があります。Herdr はサーバー側のエントリポイントを `~/.config/opencode/plugins/herdr-agent-state.js` に、共通 TUI プラグインを同じ設定ディレクトリの `herdr-tui-session.js` に、V2 TUI エントリポイントを `herdr-opencode/tui.js` にインストールします。
+この連携は OpenCode V1 `1.18.29` 以降と OpenCode V2（beta `19242` で検証済み）に対応します。OpenCode の設定ディレクトリはあらかじめ存在している必要があります。設定ディレクトリは、`OPENCODE_CONFIG_DIR` があればそれ、なければ `$XDG_CONFIG_HOME/opencode`（既定は `~/.config/opencode`）です。Herdr はサーバー側のエントリポイントを `plugins/herdr-agent-state.js` に、共通 TUI プラグインを同じ設定ディレクトリの `herdr-tui-session.js` に、V2 TUI エントリポイントを `herdr-opencode/tui.js` にインストールします。
 
 インストール時、V1 TUI プラグインを `tui.jsonc` に、V2 TUI プラグインを `cli.json` に登録し、他の設定やプラグインは保持します。`tui.json` に既存の V1 登録がある場合もインストール済みとみなし、`tui.jsonc` を作成せずに再利用します。アンインストールでは、両方の TUI 設定ファイルから Herdr の登録を削除し、ファイルと他の設定は保持します。OpenCode に移行すべき V1 TUI 設定（`tui.json` または `kv.json`）が残っている場合、Herdr は初回起動時の移行を妨げないよう登録を見送ります。その場合は一度 `opencode2` を起動してから連携を再インストールしてください。それ以外の場合は Herdr が `cli.json` を作成してプラグインを登録します。インストール後は OpenCode TUI を再起動してください。アンインストールは管理対象のプラグインファイルと設定項目を削除します。
 
@@ -215,7 +215,7 @@ Kilo Code CLI プラグインをインストールします:
 herdr integration install kilo
 ```
 
-Herdr はプラグインを `~/.config/kilo/plugin/herdr-agent-state.js` に書き込みます。Kilo の設定ディレクトリはあらかじめ存在している必要があります。アンインストールはそのプラグインファイルだけを削除します。
+Herdr はプラグインを `$XDG_CONFIG_HOME/kilo/plugin/herdr-agent-state.js`（既定は `~/.config/kilo/plugin/herdr-agent-state.js`）に書き込みます。Kilo の設定ディレクトリはあらかじめ存在している必要があります。アンインストールはそのプラグインファイルだけを削除します。
 
 このプラグインは、Kilo が Herdr のペイン内で動いている間、ライフサイクル状態とセッション識別を報告します。Kilo がセッション情報を含むイベントを発行した後、Herdr は報告されたセッション id を使って `kilo --session <id>` でペインを resume できます。プラグインがインストールされていないときは、スクリーンマニフェスト検出が引き続き利用できます。
 

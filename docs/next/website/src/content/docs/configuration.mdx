@@ -12,7 +12,7 @@ The [Config reference](/docs/config-reference/) lists every setting and keybindi
 Herdr reads config from:
 
 ```text
-Linux and macOS: ~/.config/herdr/config.toml
+Linux and macOS: $XDG_CONFIG_HOME/herdr/config.toml, or ~/.config/herdr/config.toml when XDG_CONFIG_HOME is unset
 Windows:          %APPDATA%\herdr\config.toml
 ```
 
@@ -176,7 +176,7 @@ open_command = []
 
 `directory_listing` lists the files and folders of a folder that has no `index.html`, with links that keep the preview token; set it to `false` to answer such a folder with the page that waits for its `index.html`. A config reload applies it to running previews too.
 
-`open_command` is the program and arguments that open a preview in a browser, such as `["wslview"]` or `["firefox", "--new-tab", "{url}"]`. It runs without a shell; an argument `{url}` is replaced by the preview address, and the address is added last when no argument names it. It applies to previews only; links clicked in a pane keep the platform's opener. The TUI reads it when it starts, `herdr preview start --open` on every run. When it is empty, Herdr tries `$BROWSER` and then the platform's opener: `open` on macOS, the default browser on Windows, and `xdg-open` on Linux, with `wslview` and `explorer.exe` before `xdg-open` under WSL. An opener that exits with a failure is skipped for the next one; one still running after three seconds counts as opened.
+`open_command` is the program and arguments that open a preview in a browser, such as `["wslview"]` or `["firefox", "--new-tab", "{url}"]`. It runs without a shell; an argument `{url}` is replaced by the preview address, and the address is added last when no argument names it. It applies to previews only; links clicked in a pane keep the platform's opener. The TUI reads it when it starts, `herdr preview start --open` on every run. When it is empty, Herdr opens the default browser on Windows. On macOS and Linux it tries `$BROWSER` and then the platform's opener: `open` on macOS and `xdg-open` on Linux, with `wslview` and `explorer.exe` before `xdg-open` under WSL. An opener that exits with a failure is skipped for the next one; one still running after three seconds counts as opened.
 
 ## Keybindings
 
@@ -312,7 +312,7 @@ Choose a built-in theme:
 name = "catppuccin"
 ```
 
-Search `theme.name` in the [Config reference](/docs/config-reference/) for every built-in theme. Use `terminal` when you want Herdr UI colors to follow your host terminal's ANSI palette.
+The built-in themes are `catppuccin`, `catppuccin-latte`, `terminal`, `tokyo-night`, `tokyo-night-day`, `dracula`, `nord`, `gruvbox`, `gruvbox-light`, `one-dark`, `one-light`, `solarized`, `solarized-light`, `kanagawa`, `kanagawa-lotus`, `rose-pine`, `rose-pine-dawn`, `vesper`. Use `terminal` when you want Herdr UI colors to follow your host terminal's ANSI palette.
 
 On Unix, Herdr also re-reads the host terminal's colors when redrawing after a resize or `SIGWINCH`. If your theme switcher changes terminal colors through OSC without a light/dark notification, send `kill -WINCH <client-pid>` after applying the new palette. Target the attached Herdr client, not the server; existing panes stay running. Direct `herdr terminal attach` sessions leave palette queries to the attached application.
 
@@ -562,7 +562,7 @@ claude = [
 ]
 ```
 
-An override replaces `rows`; it does not extend it. Override keys are case-sensitive canonical agent IDs such as `claude`, `codex`, and `pi`. Detection aliases such as `claude-code` are not accepted. Agents without an override, including custom reported agents, use `rows`.
+An override replaces `rows`; it does not extend it. Override keys are case-sensitive canonical agent IDs such as `claude`, `codex`, and `pi`. Detection aliases such as `claude-code` are not accepted. Agents without an override, including custom reported agents, use `nested_rows` when listed under their space and `rows` in the panel.
 
 Custom `$name` tokens are dynamic values, not literal text. Add the token to a layout, then report its value from a script or plugin:
 
@@ -782,12 +782,14 @@ On Windows, support is currently limited to the Korean IME. With an IME for any 
 
 Logs are useful when diagnosing startup warnings, integration state, or socket API behavior.
 
-Common log files:
+Common log files, in the config directory (`~/.config/herdr/`, `$XDG_CONFIG_HOME/herdr/`, or `%APPDATA%\herdr\` on Windows):
 
 ```text
-~/.config/herdr/herdr.log
-~/.config/herdr/herdr-client.log
-~/.config/herdr/herdr-server.log
+herdr.log
+herdr-client.log
+herdr-server.log
 ```
+
+A named session (`herdr --session <name>`) writes its logs to `sessions/<name>/` under the config directory.
 
 Logs rotate automatically. Include the current log and rotated siblings when reporting issues.
