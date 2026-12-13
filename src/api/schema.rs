@@ -16,6 +16,7 @@ pub mod pane_directory;
 pub mod pane_download;
 pub mod pane_upload;
 pub mod panes;
+pub mod plugin_views;
 pub mod plugins;
 pub mod preview;
 pub mod recording;
@@ -43,6 +44,7 @@ pub use pane_directory::*;
 pub use pane_download::*;
 pub use pane_upload::*;
 pub use panes::*;
+pub use plugin_views::*;
 pub use plugins::*;
 pub use preview::*;
 pub use recording::*;
@@ -222,6 +224,10 @@ operations::define_operations! {
     PreviewStart(PreviewStartParams) => "preview.start", false, true;
     PreviewList(EmptyParams) => "preview.list", false, true;
     PreviewStop(PreviewStopParams) => "preview.stop", false, true;
+    PluginViewRead(PluginViewReadParams) => "plugin.view.read", false, true;
+    PluginViewSelect(PluginViewSelectParams) => "plugin.view.select", true, true;
+    PluginLayoutList(EmptyParams) => "plugin.layout.list", false, true;
+    PluginLayoutRead(PluginLayoutReadParams) => "plugin.layout.read", false, true;
     AssistProducts(EmptyParams) => "assist.products", false, true;
     AssistList(EmptyParams) => "assist.list", false, true;
     AssistStart(AssistStartParams) => "assist.start", true, true;
@@ -268,6 +274,11 @@ impl Method {
                 | Self::PreviewStart(_)
                 | Self::PreviewList(_)
                 | Self::PreviewStop(_)
+                // Why: a view or layout read is a fact about the plugins,
+                // not about the terminal surface.
+                | Self::PluginViewRead(_)
+                | Self::PluginLayoutList(_)
+                | Self::PluginLayoutRead(_)
                 | Self::AssistProducts(_)
                 | Self::AssistList(_)
                 // Why: the Go to preview reads servers whose surface is

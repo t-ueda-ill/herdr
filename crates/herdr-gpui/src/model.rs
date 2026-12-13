@@ -942,6 +942,12 @@ pub enum PaletteCommand {
     OpenMemo,
     /// Puts the whole memo on the clipboard.
     CopyMemo,
+    /// Draws the layout after the shown one.
+    NextLayout,
+    /// Draws the named layout.
+    ChooseLayout(String),
+    /// Writes the shown layout to a file of the user's and draws that.
+    CopyLayout,
     OpenSsh,
     OpenContainer,
     Settings,
@@ -1322,6 +1328,35 @@ fn palette_score(query: &str, text: &str) -> Option<u8> {
 
 /// The entries matching `query`, best first, keeping their order within a
 /// rank.
+/// The layouts to switch to, after the entry that steps to the next one.
+pub fn layout_palette_entries(
+    choices: &[crate::layouts::store::Choice],
+    chosen: &str,
+) -> Vec<PaletteEntry> {
+    let mut entries = vec![PaletteEntry {
+        label: "Next layout".into(),
+        hint: "Ctrl+Alt+L".into(),
+        command: PaletteCommand::NextLayout,
+    }];
+    entries.push(PaletteEntry {
+        label: "Copy this layout to edit".into(),
+        hint: String::new(),
+        command: PaletteCommand::CopyLayout,
+    });
+    entries.extend(choices.iter().map(|choice| PaletteEntry {
+        label: format!("Layout: {}", choice.title),
+        hint: if choice.name == chosen {
+            "shown".into()
+        } else if choice.from_plugin {
+            "plugin".into()
+        } else {
+            String::new()
+        },
+        command: PaletteCommand::ChooseLayout(choice.name.clone()),
+    }));
+    entries
+}
+
 pub fn palette_filter<'a>(query: &str, entries: &'a [PaletteEntry]) -> Vec<&'a PaletteEntry> {
     let mut ranked = entries
         .iter()
@@ -2827,6 +2862,51 @@ mod tests {
             custom_command_for(&with, &pressed("=", Some("+"), true, true)).as_deref(),
             Some("lint"),
             "a symbol typed with shift matches by the character it types"
+        );
+    }
+
+    #[test]
+    fn the_palette_steps_copies_and_names_each_layout_marking_the_shown_one() {
+        use crate::layouts::store::Choice;
+        let choices = vec![
+            Choice {
+                name: "default".into(),
+                title: "Herdr".into(),
+                from_plugin: false,
+            },
+            Choice {
+                name: "a.review".into(),
+                title: "Review".into(),
+                from_plugin: true,
+            },
+        ];
+        let entries = layout_palette_entries(&choices, "default");
+        let rows: Vec<_> = entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.label.as_str(),
+                    entry.hint.as_str(),
+                    entry.command.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("Next layout", "Ctrl+Alt+L", PaletteCommand::NextLayout),
+                ("Copy this layout to edit", "", PaletteCommand::CopyLayout),
+                (
+                    "Layout: Herdr",
+                    "shown",
+                    PaletteCommand::ChooseLayout("default".into())
+                ),
+                (
+                    "Layout: Review",
+                    "plugin",
+                    PaletteCommand::ChooseLayout("a.review".into())
+                ),
+            ]
         );
     }
 

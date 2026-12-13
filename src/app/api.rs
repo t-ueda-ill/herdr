@@ -275,6 +275,16 @@ impl App {
             return Vec::new();
         }
 
+        if let AppEvent::PluginViewFinished {
+            view,
+            generation,
+            result,
+        } = ev
+        {
+            self.finish_plugin_view_run(view, generation, result);
+            return Vec::new();
+        }
+
         if let AppEvent::WorktreeReadFinished(result) = ev {
             self.handle_api_worktree_read_finished(*result);
             return Vec::new();
@@ -1511,6 +1521,16 @@ impl App {
             }
             Method::PreviewList(_) => return self.handle_preview_list(request.id),
             Method::PreviewStop(params) => return self.handle_preview_stop(request.id, params),
+            Method::PluginViewRead(params) => {
+                return self.handle_plugin_view_read(request.id, params);
+            }
+            Method::PluginViewSelect(params) => {
+                return self.handle_plugin_view_select(request.id, params);
+            }
+            Method::PluginLayoutList(_) => return self.handle_plugin_layout_list(request.id),
+            Method::PluginLayoutRead(params) => {
+                return self.handle_plugin_layout_read(request.id, params);
+            }
             Method::RecordingStart(params) => {
                 return self.handle_recording_start(request.id, params);
             }

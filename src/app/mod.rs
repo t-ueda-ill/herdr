@@ -186,6 +186,9 @@ pub struct App {
     tab_bar_datetimes: Vec<tab_bar_status::TabBarDatetimeRuntime>,
     tab_bar_commands: Vec<tab_bar_status::TabBarCommandRuntime>,
     next_tab_bar_datetime_refresh: Option<Instant>,
+    /// What plugin views printed last, and when they run next.
+    plugin_views: crate::app::api::plugins::PluginViews,
+    next_plugin_view_generation: u64,
     agent_usage_poll: agent_usage::AgentUsagePoll,
     /// Parsed `ui.window_title` plus the hostname resolved when it was applied.
     window_title_template: Option<(crate::config::WindowTitleTemplate, String)>,
@@ -740,6 +743,8 @@ impl App {
             tab_bar_datetimes: Vec::new(),
             tab_bar_commands: Vec::new(),
             next_tab_bar_datetime_refresh: None,
+            plugin_views: Default::default(),
+            next_plugin_view_generation: 0,
             agent_usage_poll: agent_usage::AgentUsagePoll::default(),
             window_title_template: None,
             persist_pane_history: config.experimental.pane_history,

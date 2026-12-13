@@ -192,6 +192,8 @@ mod tests {
             events: vec![],
             panes: vec![],
             link_handlers: vec![],
+            views: Vec::new(),
+            layouts: Vec::new(),
             source: Default::default(),
             warnings: vec![],
         }
@@ -279,6 +281,8 @@ mod tests {
                 events: vec![],
                 panes: vec![],
                 link_handlers: vec![],
+                views: Vec::new(),
+                layouts: Vec::new(),
                 source: Default::default(),
                 warnings: vec![],
             })

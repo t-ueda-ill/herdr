@@ -71,6 +71,10 @@ pub struct InstalledPluginInfo {
     pub panes: Vec<PluginManifestPane>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_handlers: Vec<PluginManifestLinkHandler>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<PluginManifestView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layouts: Vec<PluginManifestLayout>,
     #[serde(default)]
     pub source: PluginSourceInfo,
     /// Warnings collected at link time or on registry load (e.g. unknown event names,
@@ -288,6 +292,37 @@ pub struct PluginManifestPane {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<PopupSize>,
     pub command: Vec<String>,
+}
+
+/// A view a client can place in a layout; its command prints the content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PluginManifestView {
+    pub id: String,
+    pub title: String,
+    #[serde(default)]
+    pub kind: super::plugin_views::PluginViewKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platforms: Option<Vec<PluginPlatform>>,
+    pub command: Vec<String>,
+    /// Seconds between runs while a client reads the view; none runs it
+    /// once per read spell and on its events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_seconds: Option<u64>,
+    /// Events that run the command again while the view is read.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<String>,
+    /// The plugin action choosing an item runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_select: Option<String>,
+}
+
+/// A layout file inside the plugin's folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PluginManifestLayout {
+    pub id: String,
+    pub title: String,
+    /// Relative to the plugin's root.
+    pub file: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

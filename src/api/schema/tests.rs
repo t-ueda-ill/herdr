@@ -1036,6 +1036,8 @@ fn plugin_link_list_unlink_round_trip() {
             action: "bootstrap".into(),
             platforms: None,
         }],
+        views: Vec::new(),
+        layouts: Vec::new(),
         source: Default::default(),
         warnings: vec![],
     };

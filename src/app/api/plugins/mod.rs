@@ -3,6 +3,9 @@ mod env;
 mod manifest;
 mod panes;
 mod runtime;
+mod views;
+
+pub(crate) use views::PluginViews;
 
 use super::responses::{encode_error, encode_success};
 use crate::api::schema::{
@@ -208,6 +211,7 @@ impl App {
             action.command.clone(),
             &context,
             None,
+            Vec::new(),
         ) {
             Ok(log) => log,
             Err((code, message)) => return encode_error(id, code, message),
@@ -250,6 +254,7 @@ impl App {
             action.command,
             &context,
             None,
+            Vec::new(),
         )
         .map(|_| ())
         .map_err(|(_, message)| message)
@@ -401,6 +406,7 @@ impl App {
             action.command,
             &context,
             None,
+            Vec::new(),
         )
         .map(|_| true)
         .map_err(|(_, message)| message)
@@ -2758,6 +2764,7 @@ command = ["sh", "-c", "printf %s ${{HERDR_PANE_ID-unset}} > '{}'; sleep 1"]
             command,
             &app.current_plugin_context("lease-test"),
             None,
+            Vec::new(),
         )
         .unwrap();
         assert_eq!(
@@ -2885,6 +2892,235 @@ command = ["sh", "-c", "printf '%s' \"$HERDR_PLUGIN_ACTION_ID\""]
         assert_eq!(finished.stdout.as_deref(), Some("run"));
         assert_eq!(finished.exit_code, Some(0));
 
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    fn wait_for_view(
+        app: &mut App,
+        view: &str,
+        since: u64,
+    ) -> crate::api::schema::PluginViewSnapshot {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.drain_all_internal_events();
+            let read = app.handle_api_request(Request {
+                id: "read".into(),
+                method: Method::PluginViewRead(crate::api::schema::PluginViewReadParams {
+                    view: view.into(),
+                    since_revision: None,
+                }),
+            });
+            let ResponseResult::PluginView { view } = response_result(&read) else {
+                panic!("expected a plugin view: {read}");
+            };
+            if view.revision > since || std::time::Instant::now() >= deadline {
+                return view;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[cfg(unix)]
+    // Why multi-threaded: the view command runs on the runtime while the
+    // test waits on this thread.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_view_runs_on_read_and_an_item_choice_runs_its_action() {
+        let mut app = test_app();
+        let root = unique_temp_path("plugin-view");
+        let chosen = root.join("chosen");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("side.toml"), "[root]\nview = \"builtin:main\"\n").unwrap();
+        write_manifest_content(
+            &root,
+            &format!(
+                r##"
+id = "example.prs"
+name = "PRs"
+version = "0.1.0"
+min_herdr_version = "0.6.10"
+platforms = ["linux", "macos"]
+
+[[actions]]
+id = "open"
+title = "Open"
+command = ["sh", "-c", "printf '%s %s' \"$HERDR_PLUGIN_VIEW_ID\" \"$HERDR_PLUGIN_VIEW_ITEM_JSON\" > '{}'"]
+
+[[views]]
+id = "list"
+title = "Pull requests"
+command = ["sh", "-c", "printf '%s' '{{\"schema\":1,\"kind\":\"list\",\"items\":[{{\"id\":\"158\",\"label\":\"#158\"}}]}}'"]
+on_select = "open"
+
+[[layouts]]
+id = "side"
+title = "Side"
+file = "side.toml"
+"##,
+                chosen.display()
+            ),
+        );
+        link_manifest(&mut app, &root);
+
+        let view = wait_for_view(&mut app, "example.prs.list", 0);
+        assert_eq!(view.title, "Pull requests");
+        assert!(view.selectable);
+        assert_eq!(view.error, None);
+        assert_eq!(view.revision, 1);
+        let Some(crate::api::schema::PluginViewContent::List { items }) = view.content else {
+            panic!("expected a list: {view:?}");
+        };
+        assert_eq!(items[0].label, "#158");
+
+        let unchanged = app.handle_api_request(Request {
+            id: "again".into(),
+            method: Method::PluginViewRead(crate::api::schema::PluginViewReadParams {
+                view: "example.prs.list".into(),
+                since_revision: Some(1),
+            }),
+        });
+        let ResponseResult::PluginView { view } = response_result(&unchanged) else {
+            panic!("expected a plugin view: {unchanged}");
+        };
+        assert_eq!(view.content, None, "the client has this revision");
+
+        let select = app.handle_api_request(Request {
+            id: "select".into(),
+            method: Method::PluginViewSelect(crate::api::schema::PluginViewSelectParams {
+                view: "example.prs.list".into(),
+                item_id: "158".into(),
+            }),
+        });
+        assert!(
+            matches!(
+                response_result(&select),
+                ResponseResult::PluginViewSelected { .. }
+            ),
+            "{select}"
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !chosen.exists() && std::time::Instant::now() < deadline {
+            app.drain_all_internal_events();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(
+            std::fs::read_to_string(&chosen).unwrap(),
+            r##"example.prs.list {"id":"158","label":"#158"}"##
+        );
+
+        let layouts = app.handle_api_request(Request {
+            id: "layouts".into(),
+            method: Method::PluginLayoutList(crate::api::schema::EmptyParams::default()),
+        });
+        let ResponseResult::PluginLayoutList { layouts } = response_result(&layouts) else {
+            panic!("expected layouts: {layouts}");
+        };
+        assert_eq!(layouts[0].layout, "example.prs.side");
+        let layout = app.handle_api_request(Request {
+            id: "layout".into(),
+            method: Method::PluginLayoutRead(crate::api::schema::PluginLayoutReadParams {
+                layout: "example.prs.side".into(),
+            }),
+        });
+        let ResponseResult::PluginLayout { text, .. } = response_result(&layout) else {
+            panic!("expected a layout: {layout}");
+        };
+        assert!(text.contains("builtin:main"));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    // Why multi-threaded: the view command runs on the runtime while the
+    // test waits on this thread.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_view_run_keeps_the_last_content_and_says_why() {
+        let mut app = test_app();
+        let root = unique_temp_path("plugin-view-fail");
+        write_manifest_content(
+            &root,
+            r#"
+id = "example.bad"
+name = "Bad"
+version = "0.1.0"
+min_herdr_version = "0.6.10"
+platforms = ["linux", "macos"]
+
+[[views]]
+id = "list"
+title = "Bad"
+command = ["sh", "-c", "echo nope >&2; exit 3"]
+"#,
+        );
+        link_manifest(&mut app, &root);
+
+        let view = wait_for_view(&mut app, "example.bad.list", 0);
+        assert_eq!(view.state, crate::api::schema::PluginViewState::Failed);
+        assert!(
+            view.error
+                .as_deref()
+                .is_some_and(|error| error.contains("exited with 3: nope")),
+            "{view:?}"
+        );
+        assert!(app.state.plugin_command_logs.iter().any(|log| log
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("example.bad.list"))));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_sample_board_plugin_links_without_warnings() {
+        let root =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins/board-views");
+        let plugin = load_plugin_manifest(&root.display().to_string(), true).expect("sample links");
+        assert_eq!(plugin.warnings, Vec::<String>::new());
+        assert_eq!(plugin.views.len(), 2);
+        assert_eq!(plugin.layouts[0].file, "layouts/review.toml");
+    }
+
+    #[test]
+    fn a_manifest_refuses_a_layout_file_outside_the_plugin_and_a_short_interval() {
+        let root = unique_temp_path("plugin-view-manifest");
+        let base = r#"
+id = "example.m"
+name = "M"
+version = "0.1.0"
+min_herdr_version = "0.6.10"
+"#;
+        let manifest = write_manifest_content(
+            &root,
+            &format!(
+                "{base}\n[[layouts]]\nid = \"x\"\ntitle = \"X\"\nfile = \"../outside.toml\"\n"
+            ),
+        );
+        let err =
+            load_plugin_manifest(&manifest.display().to_string(), true).expect_err("outside file");
+        assert_eq!(err.0, "invalid_plugin_layout_file");
+
+        let manifest = write_manifest_content(
+            &root,
+            &format!("{base}\n[[views]]\nid = \"v\"\ntitle = \"V\"\ncommand = [\"true\"]\ninterval_seconds = 1\n"),
+        );
+        let err = load_plugin_manifest(&manifest.display().to_string(), true)
+            .expect_err("short interval");
+        assert_eq!(err.0, "invalid_plugin_view_interval");
+
+        let manifest = write_manifest_content(
+            &root,
+            &format!("{base}\n[[views]]\nid = \"v\"\ntitle = \"V\"\ncommand = [\"true\"]\non_select = \"missing\"\n"),
+        );
+        let err = load_plugin_manifest(&manifest.display().to_string(), true)
+            .expect_err("unknown action");
+        assert_eq!(err.0, "invalid_plugin_view_action");
+
+        let manifest = write_manifest_content(
+            &root,
+            &format!("{base}\n[[views]]\nid = \"v\"\ntitle = \"V\"\ncommand = [\"true\"]\nkind = \"table\"\n"),
+        );
+        let err =
+            load_plugin_manifest(&manifest.display().to_string(), true).expect_err("unknown kind");
+        assert_eq!(err.0, "invalid_plugin_view_kind");
         let _ = std::fs::remove_dir_all(root);
     }
 

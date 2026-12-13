@@ -334,6 +334,12 @@ pub enum AppEvent {
         stderr: String,
         error: Option<String>,
     },
+    /// A plugin view's command finished: its stdout, or why it failed.
+    PluginViewFinished {
+        view: String,
+        generation: u64,
+        result: Result<String, String>,
+    },
     /// Background `git worktree add` completed.
     WorktreeAddFinished(Box<WorktreeAddResult>),
     /// Background `git worktree remove` completed.

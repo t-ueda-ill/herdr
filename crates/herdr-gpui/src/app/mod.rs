@@ -35,12 +35,14 @@ mod files;
 mod font_settings;
 mod launch;
 mod layout;
+mod layout_view;
 mod links;
 mod memo;
 mod overlay;
 mod palette;
 mod panes;
 mod pickers;
+mod plugin_views;
 mod preview;
 mod render;
 mod replace;
@@ -75,7 +77,8 @@ actions!(
         GrowDown,
         OpenHelp,
         OpenGoTo,
-        CopyMemo
+        CopyMemo,
+        NextLayout
     ]
 );
 
@@ -103,6 +106,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-z", ZoomPane, Some("Terminal")),
         KeyBinding::new("f1", OpenHelp, None),
         KeyBinding::new("ctrl-shift-g", OpenGoTo, None),
+        KeyBinding::new("ctrl-alt-l", NextLayout, None),
         KeyBinding::new("ctrl-alt-left", FocusLeft, Some("Terminal")),
         KeyBinding::new("ctrl-alt-right", FocusRight, Some("Terminal")),
         KeyBinding::new("ctrl-alt-up", FocusUp, Some("Terminal")),
@@ -115,14 +119,60 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 mod color {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+    use crate::layouts::model::{Paint, Token};
 
     /// Why one switch for the process: every drawing call reads these,
     /// and the window has one theme at a time.
     static LIGHT: AtomicBool = AtomicBool::new(false);
 
+    /// Marks a colour the shown layout leaves to the theme. Why not 0:
+    /// black is a colour a layout can give.
+    const UNSET: u32 = u32::MAX;
+
+    /// The shown layout's colours, by `Token`. Why atomics: every drawing
+    /// call reads them, and a lock there would cost each frame.
+    static OVERRIDES: [AtomicU32; Token::ALL.len()] =
+        [const { AtomicU32::new(UNSET) }; Token::ALL.len()];
+
     pub fn set_light(light: bool) {
         LIGHT.store(light, Ordering::Relaxed);
+    }
+
+    /// Gives the window the shown layout's colours, and the theme's for
+    /// the rest.
+    pub fn set_overrides(colors: &[(Token, u32)]) {
+        for slot in &OVERRIDES {
+            slot.store(UNSET, Ordering::Relaxed);
+        }
+        for (token, rgb) in colors {
+            OVERRIDES[*token as usize].store(*rgb, Ordering::Relaxed);
+        }
+    }
+
+    pub fn paint(paint: Paint) -> u32 {
+        match paint {
+            Paint::Rgb(rgb) => rgb,
+            Paint::Token(token) => match token {
+                Token::Bg => bg(),
+                Token::Rail => rail(),
+                Token::Panel => panel(),
+                Token::Border => border(),
+                Token::Text => text(),
+                Token::Muted => muted(),
+                Token::Accent => accent(),
+                Token::Selected => selected(),
+                Token::Hover => hover(),
+            },
+        }
+    }
+
+    fn themed(token: Token, dark: u32, light: u32) -> u32 {
+        match OVERRIDES[token as usize].load(Ordering::Relaxed) {
+            UNSET => pick(dark, light),
+            rgb => rgb,
+        }
     }
 
     fn pick(dark: u32, light: u32) -> u32 {
@@ -134,31 +184,31 @@ mod color {
     }
 
     pub fn bg() -> u32 {
-        pick(0x11151c, 0xf4f5f7)
+        themed(Token::Bg, 0x11151c, 0xf4f5f7)
     }
     pub fn rail() -> u32 {
-        pick(0x151a22, 0xeceef2)
+        themed(Token::Rail, 0x151a22, 0xeceef2)
     }
     pub fn panel() -> u32 {
-        pick(0x19202a, 0xffffff)
+        themed(Token::Panel, 0x19202a, 0xffffff)
     }
     pub fn border() -> u32 {
-        pick(0x2a3340, 0xd5d9e0)
+        themed(Token::Border, 0x2a3340, 0xd5d9e0)
     }
     pub fn text() -> u32 {
-        pick(0xe3e8f0, 0x1d232c)
+        themed(Token::Text, 0xe3e8f0, 0x1d232c)
     }
     pub fn muted() -> u32 {
-        pick(0x8b96a8, 0x5f6b7c)
+        themed(Token::Muted, 0x8b96a8, 0x5f6b7c)
     }
     pub fn accent() -> u32 {
-        pick(0x8aa8ff, 0x2f5bd8)
+        themed(Token::Accent, 0x8aa8ff, 0x2f5bd8)
     }
     pub fn selected() -> u32 {
-        pick(0x23304d, 0xdbe4fb)
+        themed(Token::Selected, 0x23304d, 0xdbe4fb)
     }
     pub fn hover() -> u32 {
-        pick(0x1d2532, 0xe6e9ef)
+        themed(Token::Hover, 0x1d2532, 0xe6e9ef)
     }
     pub fn blocked() -> u32 {
         pick(0xff7a6b, 0xd4402f)
@@ -391,6 +441,10 @@ enum Pending {
     OpenedWith(String, String, FileOrigin),
     /// A step of a copy kept for a desktop app.
     Copy(u64, external::CopyStep),
+    /// A plugin view's content, by `<plugin.id>.<view.id>`.
+    PluginView(String),
+    PluginLayoutList,
+    PluginLayout,
     Ignore,
 }
 
@@ -552,6 +606,9 @@ pub struct HerdrApp {
     /// Where an update of this window stands.
     update: crate::self_update::UpdateState,
     server_updates: overlay::ServerUpdateJobs,
+    /// The layouts to choose from and the one drawn.
+    layouts: layout_view::LayoutState,
+    plugins: plugin_views::PluginCache,
 }
 
 impl HerdrApp {
@@ -728,6 +785,8 @@ impl HerdrApp {
             open_rules: open_rules.0,
             copies: Vec::new(),
             next_copy: 0,
+            layouts: layout_view::LayoutState::new(settings.layout.clone()),
+            plugins: plugin_views::PluginCache::default(),
             settings,
             usage_drawn_until: 0,
             font_overrides,
@@ -775,6 +834,8 @@ impl HerdrApp {
             app.connect(index, window, cx);
         }
         app.apply_theme(window, cx);
+        app.scan_layouts(cx);
+        app.apply_layout(cx);
         if !app.settings.onboarded {
             app.picker = Some(pickers::Picker::Onboarding);
         }
@@ -821,6 +882,15 @@ impl HerdrApp {
                 // reread every two seconds would cover every other message.
                 if let Pending::GitStatus(root) = pending {
                     self.not_git = Some(root);
+                    return;
+                }
+                if let Pending::PluginView(view) = pending {
+                    self.on_plugin_view_failed(&view, error, cx);
+                    return;
+                }
+                // Why quiet: a plugin layout that does not read is told when
+                // it is chosen, and a list asked every 30 s would repeat.
+                if matches!(pending, Pending::PluginLayoutList | Pending::PluginLayout) {
                     return;
                 }
                 if let Pending::Copy(id, step) = pending {
@@ -1172,6 +1242,21 @@ impl HerdrApp {
                     self.model.status = format!("uploaded to {}", upload.destination);
                 }
                 self.refresh_files();
+            }
+            Pending::PluginView(_) => {
+                if let ResponseResult::PluginView { view } = result {
+                    self.on_plugin_view(view, cx);
+                }
+            }
+            Pending::PluginLayoutList => {
+                if let ResponseResult::PluginLayoutList { layouts } = result {
+                    self.on_plugin_layout_list(layouts, cx);
+                }
+            }
+            Pending::PluginLayout => {
+                if let ResponseResult::PluginLayout { layout, text } = result {
+                    self.on_plugin_layout(layout, text, cx);
+                }
             }
             Pending::Ignore => {}
         }

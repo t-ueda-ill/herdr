@@ -1,0 +1,34 @@
+# A sample plugin with a list view, a markdown view, and a layout that places
+# them beside the terminal in herdr-gpui. Link it with
+# `herdr plugin link examples/plugins/board-views`, then choose
+# "Layout: Review" in herdr-gpui's command palette.
+id = "example.board"
+name = "Board"
+version = "0.1.0"
+min_herdr_version = "0.9.0"
+description = "Sample views and layout for herdr-gpui"
+platforms = ["linux", "macos"]
+
+[[actions]]
+id = "open"
+title = "Open item"
+command = ["sh", "open.sh"]
+
+[[views]]
+id = "prs"
+title = "Pull requests"
+command = ["sh", "prs.sh"]
+interval_seconds = 10
+on_select = "open"
+
+[[views]]
+id = "notes"
+title = "Notes"
+kind = "markdown"
+command = ["sh", "notes.sh"]
+events = ["workspace.focused"]
+
+[[layouts]]
+id = "review"
+title = "Review"
+file = "layouts/review.toml"

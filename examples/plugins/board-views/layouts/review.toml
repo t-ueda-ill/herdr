@@ -1,0 +1,50 @@
+# The default window with the board's views in a column on the right.
+title = "Review"
+
+[root]
+type = "column"
+
+[[root.children]]
+view = "builtin:title_bar"
+
+[[root.children]]
+type = "row"
+id = "window"
+resizable = true
+
+  [[root.children.children]]
+  type = "column"
+  id = "rail"
+  size = { px = 260 }
+  background = "rail"
+  border = { width = 1, color = "border", edges = ["right"] }
+  children = [
+    { view = "builtin:layer_switch" },
+    { type = "stack", id = "layer", children = [
+      { type = "column", id = "spaces", children = [{ view = "builtin:spaces" }, { view = "builtin:usage" }] },
+      { id = "files", view = "builtin:files" },
+    ] },
+  ]
+
+  [[root.children.children]]
+  type = "column"
+  id = "work"
+  children = [
+    { view = "builtin:tabs" },
+    { view = "builtin:main" },
+  ]
+
+  [[root.children.children]]
+  type = "stack"
+  id = "board"
+  tabs = true
+  size = { px = 300 }
+  background = "rail"
+  border = { width = 1, color = "border", edges = ["left"] }
+  children = [
+    { id = "prs", title = "PRs", view = "example.board.prs" },
+    { id = "notes", title = "Notes", view = "example.board.notes" },
+  ]
+
+[[root.children]]
+view = "builtin:status"

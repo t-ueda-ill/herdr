@@ -342,6 +342,106 @@ On Windows, build commands, action commands, and event commands resolve common
 command is on `PATH`. Pane commands use Herdr's normal Windows pane launcher and
 must still be valid Windows argv commands.
 
+## Views and layouts
+
+Herdr's desktop client, herdr-gpui, draws its window from a layout. A plugin
+can add views to place in a layout, and layouts that place them. The terminal
+client ignores both.
+
+```toml
+[[views]]
+id = "prs"
+title = "Pull requests"
+kind = "list"              # or "markdown"
+command = ["sh", "prs.sh"]
+interval_seconds = 60      # optional, at least 5
+events = ["worktree.created"]
+on_select = "open"         # optional action id
+
+[[layouts]]
+id = "review"
+title = "Review"
+file = "layouts/review.toml"
+```
+
+A view command prints one JSON document to stdout:
+
+```json
+{"schema": 1, "kind": "list", "items": [
+  {"id": "158", "label": "#158 layouts", "detail": "issue/157", "badge": "CI ok", "tone": "ok"}
+]}
+```
+
+`kind` is `list` or `markdown` (with a `text` field). Item ids must be unique.
+`tone` is `ok`, `warn`, `bad`, or `dim`. Herdr runs a view command only while a client shows the view:
+once when the client starts to read it, every `interval_seconds` after that,
+and on each event in `events`. Herdr runs one command per view at a time, stops
+it after 30 seconds, and keeps 1 MiB of its output. When a run fails, the view
+keeps its last content and shows the error, and the plugin log records the
+failure. Successful runs are not logged.
+
+When `on_select` names an action, a click on an item runs that action with
+`HERDR_PLUGIN_VIEW_ID` (`plugin.id.view`) and `HERDR_PLUGIN_VIEW_ITEM_JSON`
+(the item as printed). View commands also receive `HERDR_PLUGIN_VIEW_ID`.
+
+A layout `file` must be inside the plugin folder. herdr-gpui reads the views and
+layouts of the machine it shows. Clients use the `plugin.view.read`,
+`plugin.view.select`, `plugin.layout.list`, and `plugin.layout.read` socket
+methods. The `examples/plugins/board-views` folder in the Herdr repository is a
+sample plugin with both kinds of view and a layout.
+
+### Layout files
+
+A layout is a TOML tree of nodes. A node with `view` is a slot. Other nodes are
+a `row`, a `column`, or a `stack`, which shows one child at a time and can show
+`tabs`.
+
+```toml
+title = "Review"
+
+[root]
+type = "column"
+children = [
+  { view = "builtin:title_bar" },
+  { type = "row", resizable = true, children = [
+    { type = "column", id = "rail", size = { px = 260 }, background = "rail", children = [
+      { view = "builtin:layer_switch" },
+      { type = "stack", id = "layer", children = [
+        { type = "column", id = "spaces", children = [{ view = "builtin:spaces" }, { view = "builtin:usage" }] },
+        { id = "files", view = "builtin:files" },
+      ] },
+    ] },
+    { type = "column", children = [{ view = "builtin:tabs" }, { view = "builtin:main" }] },
+    { type = "stack", id = "board", tabs = true, size = { px = 300 }, children = [
+      { id = "prs", title = "PRs", view = "example.board.prs" },
+      { id = "notes", title = "Notes", view = "example.board.notes" },
+    ] },
+  ] },
+  { view = "builtin:status" },
+]
+```
+
+The built-in views are `title_bar`, `layer_switch`, `spaces`, `files`, `usage`,
+`tabs`, `main`, and `status`. A layout holds `builtin:main` once, and each other
+built-in view at most once. A plugin view is `plugin.id.view`.
+
+A node can set `id`, `title`, `size` (`{ px = n }` or `{ weight = n }`), `min`,
+`max`, `hidden`, `background`, `border` (`width`, `color`, `edges`), `radius`,
+and `padding`. A row or column can set `gap` or `resizable`; the children of a
+resizable one take `px` sizes, and herdr-gpui keeps dragged sizes per layout. A
+stack needs an `id` and can set `active` and `tabs`; it skips `hidden` children.
+The spaces and files keys go to the node marked `focus_group = "rail"`, or else
+to the nearest node that holds both; that node must not hold `builtin:main`. Colors are a token
+(`bg`, `rail`, `panel`, `border`, `text`, `muted`, `accent`, `selected`,
+`hover`) or `#rrggbb`; a top-level `[colors]` table changes a token for the
+whole window.
+
+Your own layouts go in `herdr-gpui/layouts/<name>.toml` beside herdr-gpui's
+`settings.json`. Choose a layout from the command palette (**Layout:**), or
+step through them with Ctrl+Alt+L. **Copy this layout to edit** writes the
+shown layout to that folder. herdr-gpui reads the files again when they change.
+If a file does not read, the last layout stays and herdr-gpui tells you why.
+
 ## Keybindings
 
 Bind a key to an installed plugin action:

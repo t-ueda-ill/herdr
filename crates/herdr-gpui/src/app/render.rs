@@ -394,7 +394,7 @@ impl HerdrApp {
 
     /// The shown machine's agent accounts with their 5h and 1w usage, kept
     /// at the bottom of the spaces so it does not scroll away with them.
-    fn render_agent_usage(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_agent_usage(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let usage = &self.model.snapshot.as_ref()?.agent_usage;
         if usage.is_empty() {
             return None;
@@ -804,7 +804,7 @@ impl HerdrApp {
     /// The window's top edge drawn in the window's own colours instead of
     /// the desktop's frame. Why the rail's colour: the bar then reads as
     /// one piece with the sidebar under it.
-    fn render_title_bar(&self) -> impl IntoElement {
+    pub(super) fn render_title_bar(&self) -> impl IntoElement {
         gpui_component::TitleBar::new()
             .bg(rgb(color::rail()))
             .border_color(rgb(color::border()))
@@ -979,10 +979,6 @@ impl Render for HerdrApp {
                 (false, _) => window.focus(&terminal_focus, cx),
             }
         }
-        let rail_body = match self.model.layer {
-            Layer::Spaces => self.render_spaces(cx),
-            Layer::Files => self.render_files(cx),
-        };
         // Why every frame: tabs close from several places, and a cached
         // preview holds its whole source.
         let previews = &self.model.previews;
@@ -1030,6 +1026,12 @@ impl Render for HerdrApp {
                 )
                 .into_any_element(),
         };
+        let main = div()
+            .relative()
+            .size_full()
+            .child(main)
+            .children(self.render_label_prompt())
+            .into_any_element();
         div()
             .id("herdr")
             .track_focus(&self.focus)
@@ -1048,6 +1050,9 @@ impl Render for HerdrApp {
             .on_action(cx.listener(Self::open_palette))
             .on_action(cx.listener(Self::toggle_zoom))
             .on_action(cx.listener(Self::open_help))
+            .on_action(cx.listener(|this, _: &NextLayout, window, cx| {
+                this.run_command(crate::model::PaletteCommand::NextLayout, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &OpenGoTo, window, cx| {
                 this.open_go_to(cx);
                 this.picker_focus.focus(window, cx);
@@ -1084,62 +1089,7 @@ impl Render for HerdrApp {
             .flex_col()
             .bg(rgb(color::bg()))
             .text_color(rgb(color::text()))
-            .child(self.render_title_bar())
-            .child(
-                div().flex_1().min_h_0().child(
-                    h_resizable("window-split")
-                        .child(
-                            resizable_panel()
-                                .size(px(280.))
-                                .size_range(px(200.)..px(520.))
-                                .child(
-                                    div()
-                                        .id("rail")
-                                        .track_focus(&self.rail_focus)
-                                        .key_context("Rail")
-                                        .on_key_down(cx.listener(Self::rail_key))
-                                        .on_mouse_down(
-                                            gpui::MouseButton::Left,
-                                            cx.listener(|this, _, window, cx| {
-                                                window.focus(&this.rail_focus, cx);
-                                            }),
-                                        )
-                                        .flex()
-                                        .flex_col()
-                                        .size_full()
-                                        .bg(rgb(color::rail()))
-                                        .border_r_1()
-                                        .border_color(rgb(color::border()))
-                                        .child(self.render_layer_switch(cx))
-                                        .child(rail_body)
-                                        .children(
-                                            matches!(self.model.layer, Layer::Spaces)
-                                                .then(|| self.render_agent_usage(cx))
-                                                .flatten(),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            resizable_panel().child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .size_full()
-                                    .min_w_0()
-                                    .child(self.render_tabs(cx))
-                                    .child(
-                                        div()
-                                            .relative()
-                                            .flex_1()
-                                            .min_h_0()
-                                            .child(main)
-                                            .children(self.render_label_prompt()),
-                                    ),
-                            ),
-                        ),
-                ),
-            )
-            .child(self.render_status(cx))
+            .child(self.render_layout(main, cx))
             .children(self.render_toasts(cx))
             .children(self.render_overlay(cx))
             .children(self.render_picker(cx))

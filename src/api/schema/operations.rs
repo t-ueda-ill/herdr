@@ -216,6 +216,7 @@ mod tests {
             "pane.close",
             "popup.close",
             "plugin.unlink",
+            "plugin.view.select",
             "plugin.disable",
             "plugin.action.invoke",
             "plugin.pane.open",

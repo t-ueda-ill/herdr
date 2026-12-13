@@ -22,6 +22,7 @@ mod fonts;
 mod graphics;
 mod input;
 mod json_tree;
+mod layouts;
 mod model;
 mod notebook;
 mod open_with;

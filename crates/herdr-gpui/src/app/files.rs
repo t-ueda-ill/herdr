@@ -492,6 +492,7 @@ impl HerdrApp {
 
     pub(super) fn poll(&mut self, cx: &mut Context<Self>) {
         self.poll_copies();
+        self.scan_layouts(cx);
         let now = herdr::protocol::usage_now();
         let since = std::mem::replace(&mut self.usage_drawn_until, now);
         if self.model.snapshot.as_ref().is_some_and(|snapshot| {
@@ -513,8 +514,12 @@ impl HerdrApp {
                 .queue
                 .expire(std::time::Instant::now(), REQUEST_TIMEOUT)
             {
-                if let Some(Pending::Copy(id, step)) = link.pending.remove(&lost) {
-                    self.copy_answer(id, step, Err("the server did not answer".into()), cx);
+                match link.pending.remove(&lost) {
+                    Some(Pending::Copy(id, step)) => {
+                        self.copy_answer(id, step, Err("the server did not answer".into()), cx);
+                    }
+                    Some(Pending::PluginView(view)) => self.plugins.release(&view),
+                    _ => {}
                 }
                 self.pump(index);
             }
@@ -551,6 +556,7 @@ impl HerdrApp {
                 self.request(method, Pending::Poll(host));
             }
         }
+        self.poll_plugins();
         self.refresh_files();
         self.request_git_status();
         if let MainTab::Diff(path) = self.model.main_tab() {

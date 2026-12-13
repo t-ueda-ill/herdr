@@ -1844,6 +1844,7 @@ impl AppState {
             AppEvent::TabBarCommandFinished { .. } => Vec::new(),
             AppEvent::AgentUsageRead { .. } => Vec::new(),
             AppEvent::PluginCommandFinished { .. } => Vec::new(),
+            AppEvent::PluginViewFinished { .. } => Vec::new(),
         }
     }
 

@@ -1,12 +1,16 @@
 use crate::api::schema::{
     InstalledPluginInfo, PluginManifestAction, PluginManifestBuild, PluginManifestEventHook,
-    PluginManifestLinkHandler, PluginManifestPane, PluginManifestStartup, PluginPanePlacement,
-    PluginPlatform, PluginSourceInfo, PluginSourceKind,
+    PluginManifestLayout, PluginManifestLinkHandler, PluginManifestPane, PluginManifestStartup,
+    PluginManifestView, PluginPanePlacement, PluginPlatform, PluginSourceInfo, PluginSourceKind,
+    PluginViewKind,
 };
 use crate::popup_size::PopupSize;
 
 const PLUGIN_ID_MAX_CHARS: usize = 120;
 const PLUGIN_ACTION_ID_MAX_CHARS: usize = 120;
+/// Why a floor: a view runs while it is read, and every client polls it.
+pub(crate) const PLUGIN_VIEW_MIN_INTERVAL_SECONDS: u64 = 5;
+const PLUGIN_VIEW_MAX_INTERVAL_SECONDS: u64 = 24 * 60 * 60;
 
 #[derive(serde::Deserialize)]
 struct RawPluginManifest {
@@ -31,6 +35,36 @@ struct RawPluginManifest {
     panes: Vec<RawPluginManifestPane>,
     #[serde(default)]
     link_handlers: Vec<RawPluginManifestLinkHandler>,
+    #[serde(default)]
+    views: Vec<RawPluginManifestView>,
+    #[serde(default)]
+    layouts: Vec<RawPluginManifestLayout>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPluginManifestView {
+    id: String,
+    title: String,
+    #[serde(default)]
+    kind: PluginViewKind,
+    #[serde(default)]
+    platforms: Option<Vec<RawPlatform>>,
+    command: Vec<String>,
+    #[serde(default)]
+    interval_seconds: Option<u64>,
+    #[serde(default)]
+    events: Vec<String>,
+    #[serde(default)]
+    on_select: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPluginManifestLayout {
+    id: String,
+    title: String,
+    file: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -135,6 +169,14 @@ pub(crate) fn load_plugin_manifest(
                 "manifest path has no parent directory".to_string(),
             )
         })?);
+    // Why not `plugin_root`: that is the path for running commands, which
+    // can differ from the folder this server reads files from.
+    let manifest_dir = manifest_path.parent().ok_or_else(|| {
+        (
+            "invalid_plugin_manifest_path",
+            "manifest path has no parent directory".to_string(),
+        )
+    })?;
     let content = std::fs::read_to_string(&manifest_path)
         .map_err(|err| ("plugin_manifest_read_failed", err.to_string()))?;
     let raw: RawPluginManifest = toml::from_str(&content)
@@ -197,8 +239,32 @@ pub(crate) fn load_plugin_manifest(
         .collect::<Result<Vec<_>, _>>()?;
     reject_duplicate_link_handler_ids(&link_handlers)?;
     validate_link_handler_actions(&link_handlers, &actions)?;
+    let mut views = raw
+        .views
+        .into_iter()
+        .map(normalize_manifest_view)
+        .collect::<Result<Vec<_>, _>>()?;
+    reject_duplicate_ids(
+        views.iter().map(|view| view.id.as_str()),
+        "duplicate_plugin_view_id",
+        "view",
+    )?;
+    validate_view_actions(&views, &actions)?;
+    views.sort_by(|a, b| a.id.cmp(&b.id));
+    let mut layouts = raw
+        .layouts
+        .into_iter()
+        .map(|layout| normalize_manifest_layout(layout, manifest_dir))
+        .collect::<Result<Vec<_>, _>>()?;
+    reject_duplicate_ids(
+        layouts.iter().map(|layout| layout.id.as_str()),
+        "duplicate_plugin_layout_id",
+        "layout",
+    )?;
+    layouts.sort_by(|a, b| a.id.cmp(&b.id));
 
     let mut warnings = validate_event_names(&events);
+    warnings.extend(validate_view_event_names(&views));
     if platforms.is_none() {
         warnings.push("manifest does not declare platforms; platform support unknown".to_string());
     }
@@ -219,9 +285,157 @@ pub(crate) fn load_plugin_manifest(
         events,
         panes,
         link_handlers,
+        views,
+        layouts,
         source: Default::default(),
         warnings,
     })
+}
+
+fn normalize_manifest_view(
+    view: RawPluginManifestView,
+) -> Result<PluginManifestView, (&'static str, String)> {
+    let id = normalize_action_id(&view.id)
+        .ok_or_else(|| ("invalid_plugin_view_id", "invalid view id".to_string()))?;
+    let title = non_empty_trimmed(
+        &view.title,
+        "invalid_plugin_view_title",
+        "view title is required",
+    )?;
+    if view.kind == PluginViewKind::Unknown {
+        return Err((
+            "invalid_plugin_view_kind",
+            format!("view '{id}' kind must be list or markdown"),
+        ));
+    }
+    let platforms = normalize_platforms(view.platforms)?;
+    let command = normalize_command(view.command)?;
+    if let Some(seconds) = view.interval_seconds {
+        if !(PLUGIN_VIEW_MIN_INTERVAL_SECONDS..=PLUGIN_VIEW_MAX_INTERVAL_SECONDS).contains(&seconds)
+        {
+            return Err((
+                "invalid_plugin_view_interval",
+                format!(
+                    "view '{id}' interval_seconds must be {PLUGIN_VIEW_MIN_INTERVAL_SECONDS} to {PLUGIN_VIEW_MAX_INTERVAL_SECONDS}"
+                ),
+            ));
+        }
+    }
+    let events = view
+        .events
+        .iter()
+        .map(|event| event.trim().to_string())
+        .filter(|event| !event.is_empty())
+        .collect();
+    let on_select = view
+        .on_select
+        .map(|action| {
+            normalize_action_id(&action).ok_or_else(|| {
+                (
+                    "invalid_plugin_view_action",
+                    format!("view '{id}' on_select is not an action id"),
+                )
+            })
+        })
+        .transpose()?;
+    Ok(PluginManifestView {
+        id,
+        title,
+        kind: view.kind,
+        platforms,
+        command,
+        interval_seconds: view.interval_seconds,
+        events,
+        on_select,
+    })
+}
+
+/// Why the file must sit inside the plugin: a layout is read and sent to
+/// clients, and a path out of the folder would send any file.
+fn normalize_manifest_layout(
+    layout: RawPluginManifestLayout,
+    plugin_root: &std::path::Path,
+) -> Result<PluginManifestLayout, (&'static str, String)> {
+    let id = normalize_action_id(&layout.id)
+        .ok_or_else(|| ("invalid_plugin_layout_id", "invalid layout id".to_string()))?;
+    let title = non_empty_trimmed(
+        &layout.title,
+        "invalid_plugin_layout_title",
+        "layout title is required",
+    )?;
+    let file = layout.file.trim().to_string();
+    let relative = std::path::Path::new(&file);
+    let inside = !file.is_empty()
+        && relative.is_relative()
+        && relative.components().all(|part| {
+            matches!(
+                part,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        });
+    let resolved = inside
+        .then(|| plugin_root.join(relative).canonicalize().ok())
+        .flatten()
+        .filter(|path| {
+            plugin_root
+                .canonicalize()
+                .is_ok_and(|root| path.starts_with(root))
+                && path.is_file()
+        });
+    if resolved.is_none() {
+        return Err((
+            "invalid_plugin_layout_file",
+            format!("layout '{id}' file '{file}' must be a file inside the plugin folder"),
+        ));
+    }
+    Ok(PluginManifestLayout { id, title, file })
+}
+
+fn reject_duplicate_ids<'a>(
+    ids: impl Iterator<Item = &'a str>,
+    code: &'static str,
+    what: &str,
+) -> Result<(), (&'static str, String)> {
+    let mut seen = std::collections::HashSet::new();
+    for id in ids {
+        if !seen.insert(id) {
+            return Err((code, format!("duplicate {what} id '{id}'")));
+        }
+    }
+    Ok(())
+}
+
+fn validate_view_actions(
+    views: &[PluginManifestView],
+    actions: &[PluginManifestAction],
+) -> Result<(), (&'static str, String)> {
+    for view in views {
+        if let Some(action) = &view.on_select {
+            if !actions.iter().any(|known| &known.id == action) {
+                return Err((
+                    "invalid_plugin_view_action",
+                    format!(
+                        "view '{}' on_select references unknown action '{action}'",
+                        view.id
+                    ),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_view_event_names(views: &[PluginManifestView]) -> Vec<String> {
+    let known = crate::api::schema::plugin_hook_event_names();
+    views
+        .iter()
+        .flat_map(|view| {
+            view.events
+                .iter()
+                .filter(|event| !known.contains(&event.as_str()))
+                .map(move |event| format!("view '{}' has unknown event '{event}'", view.id))
+        })
+        .collect()
 }
 
 fn validate_min_herdr_version(value: Option<&str>) -> Result<String, (&'static str, String)> {

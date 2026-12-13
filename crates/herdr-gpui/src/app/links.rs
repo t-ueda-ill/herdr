@@ -316,6 +316,7 @@ impl HerdrApp {
         self.downloads.clear();
         self.details = None;
         self.not_git = None;
+        self.reset_plugins(cx);
         if let Some(snapshot) = self.links[index].snapshot.clone() {
             if let Some(workspace) = self.model.apply_snapshot(snapshot) {
                 self.list(workspace, None);
@@ -492,6 +493,9 @@ impl HerdrApp {
                     self.upload = None;
                     self.upload_collision = None;
                     self.model.status = reason;
+                    // Why: the reads cleared above get no answer, and a
+                    // restarted server counts its revisions from zero again.
+                    self.plugins.forget_views();
                 }
             }
         }

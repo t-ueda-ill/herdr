@@ -1,0 +1,55 @@
+# The window as herdr-gpui draws it out of the box. Copy this file to
+# herdr-gpui/layouts/<name>.toml beside settings.json and change the copy.
+title = "Herdr"
+
+[root]
+type = "column"
+
+[[root.children]]
+view = "builtin:title_bar"
+
+[[root.children]]
+type = "row"
+id = "window"
+resizable = true
+
+  [[root.children.children]]
+  type = "column"
+  id = "rail"
+  size = { px = 280 }
+  min = 200
+  max = 520
+  background = "rail"
+  border = { width = 1, color = "border", edges = ["right"] }
+  focus_group = "rail"
+
+    [[root.children.children.children]]
+    view = "builtin:layer_switch"
+
+    [[root.children.children.children]]
+    type = "stack"
+    id = "layer"
+    active = "spaces"
+
+      [[root.children.children.children.children]]
+      type = "column"
+      id = "spaces"
+      children = [
+        { view = "builtin:spaces" },
+        { view = "builtin:usage" },
+      ]
+
+      [[root.children.children.children.children]]
+      id = "files"
+      view = "builtin:files"
+
+  [[root.children.children]]
+  type = "column"
+  id = "work"
+  children = [
+    { view = "builtin:tabs" },
+    { view = "builtin:main" },
+  ]
+
+[[root.children]]
+view = "builtin:status"

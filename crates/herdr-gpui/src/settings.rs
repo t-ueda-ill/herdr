@@ -59,6 +59,12 @@ pub struct Settings {
     /// How agent usage shows; a click on its heading steps through them.
     #[serde(deserialize_with = "or_default")]
     pub usage_style: herdr::protocol::UsageStyle,
+    /// The layout drawn; none is the built-in one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
+    /// Sizes dragged in each layout, by node id.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub layout_sizes: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f32>>,
 }
 
 /// The value, or its default when it does not read, such as a style a
@@ -110,6 +116,8 @@ impl Default for Settings {
             fallback_fonts: Vec::new(),
             open_with: Vec::new(),
             usage_style: herdr::protocol::UsageStyle::Clock,
+            layout: None,
+            layout_sizes: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -183,6 +191,8 @@ mod tests {
             fallback_fonts: vec!["BIZ UDGothic".into()],
             open_with: vec![serde_json::json!({"pattern": "*.pdf", "open": "app"})],
             usage_style: herdr::protocol::UsageStyle::Pace,
+            layout: Some("wide".into()),
+            layout_sizes: [("wide".to_string(), [("rail".to_string(), 312.5)].into())].into(),
         };
         save_to(&file, &changed).unwrap();
         assert_eq!(load_from(&file), changed);
