@@ -18,7 +18,7 @@ herdr --default-config        # デフォルト設定を表示
 herdr update                  # 設定済みチャンネルからダウンロードしてインストール
 herdr completion zsh          # zsh 補完スクリプトを生成
 herdr channel show            # stable または preview を表示
-herdr channel set preview     # プレビュービルドにオプトイン
+herdr channel set preview     # この fork は安定版のみ公開するため拒否される
 herdr channel set stable      # 直接インストールを安定版に戻す
 herdr --version               # バージョンを表示
 ```
@@ -26,8 +26,11 @@ herdr --version               # バージョンを表示
 起動と更新の任意オプション:
 
 - デフォルトではなく名前付きセッションを使う場合は `--session <name>` を追加します。
+- `--ssh <file>` を追加すると、セッションの ssh ホストをその ssh 設定ファイルだけで開きます（例: `herdr --session prod --ssh ~/.ssh/prod-config`）。セッションがファイルを覚えるので、次回 `--ssh` を付けずに起動しても同じファイルを使います。`--ssh none` で ssh の既定の設定に戻ります。Herdr はファイルを `ssh -F` で渡すため、`~/.ssh/config` とシステムの設定は読まれません。それらに追加する形にしたい場合は、ファイルの末尾に `Match all` と `Include ~/.ssh/config` を書きます。ssh は最初に読んだ値を使うので、`Include` より前の設定が優先されます。起動中のサーバーはファイルを変えません。切り替えるには先にサーバーを止めます（名前付きセッションでは `herdr session stop <name>`、既定のセッションでは `herdr server stop`）。`--ssh` は `--remote` と併用できません。
+- `--log <dir>` を追加すると、全ペインの出力を記録します（例: `herdr --session prod --log ~/logs`）。ペインが開くたびに（サーバー再起動後も）新しいファイル `<dir>/<session>/<space>-<ローカルの開始日時>-pane-<n>.cast.gz` を作ります。space は、ワークスペースに付けた名前、なければペインのコンテナか SSH の接続先、なければワークスペースのフォルダーから決まる名前です。形式は gzip で圧縮した asciicast v2 で、書き込み中でも `zless` や `zcat` で読めます（遅れは 1 秒程度）。64 MiB を超えると `….2.cast.gz` のように続きのファイルに切り替えます。再生するときは先に展開します: `gunzip -k FILE.cast.gz && asciinema play FILE.cast`。分が変わって最初のイベントの前にローカルの日時をマーカーとして書きます。`herdr log show FILE` を使うと、`[2026/11/25 10:30:12.250] o "$ ls\r\n"` のようにすべてのイベントの前にローカルの日時を付けて表示します。`--time-format FORMAT` でその場だけ書式を変えられます。ファイル名と時刻の書式は [`[log]`](/ja/docs/configuration#ペインの記録) で変えられます。新しく作るフォルダーは自分だけが読める権限で、ファイルは `0600` で作ります。`--log-input` も付けると、キー入力、貼り付け、API でペインに送った内容も記録します。エコーされないパスワード入力も残るため、既定では記録しません。入力の時刻は Herdr がペインへの送信待ちに入れた時点で、ペインに届くより数ミリ秒早いことがあります。セッションが設定を覚えるので、次回 `--log` を付けずに起動しても記録を続けます。`--log none` で止めます。起動中のサーバーは設定を変えません。切り替えるには先に `herdr server stop` を実行します。ディスクが追いつかないときはペインを遅くせずにバイト列を捨て、捨てたバイト数をマーカーとしてファイルに残します。記録中はサイドバーの見出しに `● rec` が出ます。記録が止まったペインがあると `● rec failed` になります。ファイルの場所とエラーは `herdr pane get` の `recording` で確認できます。古い記録は Herdr では削除しません。`--log` は `--remote` と併用できません。Herdr 自身の診断ログ `herdr.log` とは別物です。
 - リモート接続でサーバーのキーバインドを使う場合は `--remote-keybindings server` を追加します。
 - 実験的なライブハンドオフには、`herdr --remote` または `herdr update` で明示的な `--handoff` が必要です。通常のセットアップや接続には使いません。[更新](/ja/docs/install/)を参照してください。
+- `herdr update` に `--json` を付けると、終了時に stdout へ JSON を 1 つ出します。更新を代わりに実行するツール向けです。進み具合は stderr に出し、終了コードは変わりません。`status` は `updated`、`up_to_date`、`deferred`（動いているセッションを先に止める必要があり、新しい版を入れなかった）、`managed`（パッケージマネージャーが管理するインストールで、`install_command` に更新方法が入る）、`failed`（`error` に理由が入る）のいずれかです。`live_handoff` は、このマシンでペインを引き継げるかを示します。`sessions` の各項目は、動いているセッションかサーバー、更新前の版（`previous_version`）、結果（`outcome`。`live_handoff_complete` や `failed_handoff_old_server_kept` など）を示します。ハンドオフが失敗しても終了コードは 0 なので、`outcome` を読んでください。失敗の理由は `error` に、そのマシンで更新を仕上げるコマンドは `recovery_command` に入ります。
 
 ステータスコマンド:
 
@@ -187,7 +190,7 @@ Git はデフォルトで、別のユーザーが所有するリポジトリを�
 
 ```bash
 herdr tab list [--workspace <workspace_id>]
-herdr tab create [--workspace <workspace_id>] [--container REF] [--ssh HOST] [--cwd PATH] [--label TEXT] [--env KEY=VALUE] [--focus] [--no-focus]
+herdr tab create [--workspace <workspace_id>] [--container REF] [--ssh HOST] [--inherit [--from-pane PANE]] [--cwd PATH] [--label TEXT] [--env KEY=VALUE] [--focus] [--no-focus]
 herdr tab get <tab_id>
 herdr tab focus <tab_id>
 herdr tab rename <tab_id> <label>
@@ -197,6 +200,8 @@ herdr tab close <tab_id>
 タブはワークスペース内の別のターミナルレイアウトです。`--workspace` を省略すると、`tab create` はアクティブなワークスペースを使い、存在しなければ失敗します。JSON レスポンスの `.result.tab.tab_id` と `.result.root_pane.pane_id` から ID を取得できます。ワークスペースの最後のタブを閉じると、そのワークスペースも閉じられます。`ui.confirm_close` が有効で、親ワークツリーの最後のタブを閉じるとワークツリーグループ全体が閉じられる場合、`tab close` は `confirmation_required` エラーを返します。
 
 `ui.confirm_close` が有効な場合、キーバインドやタブ／ペインメニューからワークスペースの最後のタブ、または唯一のペインを閉じる前に、TUI が確認を求めます。通常のペイン終了や CLI/API による終了は引き続き即座に実行されます。
+
+`tab create` と `pane split` はホストシェルを開きます。`--inherit` を付けると、新しいシェルは元のペインがいま動いている場所、つまり同じコンテナ、同じ ssh ホスト、同じリモート Docker ホストで始まります。`--from-pane PANE` は `tab create --inherit` の元を指定します。省略すると、対象ワークスペースのフォーカス中のペインが元です。`pane split --inherit` では分割するペインが元になります。元がホストで動いている場合は、フラグなしと同じくホストシェルになります。新しいシェルは、元がその後に移動したディレクトリではなく、元の最初のディレクトリで始まります。`--cwd` はホスト側のディレクトリです。このホスト上のコンテナではバインドマウントで対応づけて作業ディレクトリを決め（`--container` と同じ）、ssh とリモート Docker が元の場合はローカルの `ssh` プロセスのディレクトリを決めるだけです。`--inherit` は `--ssh` や `--container` と併用できず、`--from-pane` には `--inherit` が必要です。ソケット API の [ペインの実行場所で開く](/ja/docs/socket-api/#ペインの実行場所で開く) も参照してください。
 
 ワークスペースとタブの作成、およびペインの分割は、デフォルトではフォーカスを変えません。`--focus` は新しいレイアウトを選択し、`--no-focus` はデフォルトを明示します。`--cwd` がない場合、新しいターミナルは `terminal.new_cwd` の設定に従い、デフォルトでは元のペインまたはワークスペースを引き継ぎます。各 `--env KEY=VALUE` は新しいルートシェルの環境変数を追加または置換します。
 
@@ -214,14 +219,17 @@ herdr pane focus --direction left|right|up|down [--pane ID|--current]
 herdr pane resize --direction left|right|up|down [--amount FLOAT] [--pane ID|--current]
 herdr pane zoom [<pane_id>|--pane ID|--current] [--toggle|--on|--off]
 herdr pane rename <pane_id> <label>|--clear
-herdr pane split [<pane_id>|--pane ID|--current] --direction right|down [--ratio FLOAT] [--container REF] [--ssh HOST] [--cwd PATH] [--env KEY=VALUE] [--focus] [--no-focus]
+herdr pane split [<pane_id>|--pane ID|--current] --direction right|down [--ratio FLOAT] [--container REF] [--ssh HOST] [--inherit] [--cwd PATH] [--env KEY=VALUE] [--focus] [--no-focus]
 herdr pane swap --direction left|right|up|down [--pane ID|--current]
 herdr pane swap --source-pane ID --target-pane ID
 herdr pane move <pane_id> --tab <tab_id> --split right|down [--target-pane ID] [--ratio FLOAT] [--focus|--no-focus]
 herdr pane move <pane_id> --new-tab [--workspace ID] [--label TEXT] [--focus|--no-focus]
 herdr pane move <pane_id> --new-workspace [--label TEXT] [--tab-label TEXT] [--focus|--no-focus]
 herdr pane close <pane_id>
+herdr pane reconnect <pane_id>
 ```
+
+SSH ペインやコンテナペインの `ssh` / `docker` プロセスがエラーまたはシグナルで終了すると、ペインはそのプロセスの出力を残したまま、最終行に `disconnected (exit N) · ↵ reconnect · close` を表示します。Enter を押すか `reconnect` をクリックすると接続し直し、`close` をクリックすると閉じます。`pane reconnect` はスクリプトから同じことを行い、それ以外のペインには `pane_not_disconnected` を返します。正常な `exit` では、これまでどおりペインが閉じます。
 
 `--current` を受け付けるペインコマンドは、Herdr ペイン内から実行した場合、呼び出し元の `HERDR_PANE_ID` を使います。`pane split` では、明示したペイン ID または `--pane ID` がそのペインを分割します。対象を省略すると `HERDR_PANE_ID` があれば呼び出し元ペインを、なければフォーカス中のペインを使います。`--current` は呼び出し元ペインを必須とし、`HERDR_PANE_ID` がない場合はエラーになります。分割レスポンスでは、新しいペイン ID は `.result.pane.pane_id` にあります。
 
@@ -281,9 +289,18 @@ herdr pane release-agent <pane_id> \
 
 `report-agent-session` はライフサイクル状態を報告せずにネイティブセッション識別子を更新します。`release-agent` は、そのエージェントプロセスが終了したときに、そのソースのライフサイクル権限を終了します。
 
+```bash
+herdr pane declare-agent <pane_id> <AGENT>
+herdr pane declare-agent <pane_id> --clear
+```
+
+`declare-agent` は SSH ペインやコンテナペインの中で動くエージェントを宣言し、`agent prompt` と `agent send-keys` を使えるようにします。Herdr にはそのエージェントのプロセスが見えず、インバンドの申告は偽装できるため、宣言するまで入力は `agent_off_host_undeclared` で拒否されます。ローカルのペインには `pane_not_off_host` を返します。宣言が終わる条件は、[エージェント](/ja/docs/agents/) の「別のマシン上のエージェント」を参照してください。
+
 `--` の後の引数は、サーバー再起動後にこのセッションを再開するために Herdr が実行するコマンドです。最初の引数は `PATH` 上の単純なコマンド名でなければならず、どの引数にもアポストロフィを含めることはできません。
 
 公式インテグレーションがネイティブセッション参照を報告している場合、`pane get`、`pane list`、`agent get`、`agent list` は読み取り専用の `agent_session` オブジェクトを含みます。ネイティブセッション参照が保存されていない場合、このフィールドは省略されます。
+
+これらは、ペインのシェルが動く場所を表す `location`（`{ "id", "kind", "ssh_host"?, "container"? }`）も含みます。`kind` と 2 つの名前は `pane.directory.*` の結果の `location` と同じです。`id` は `local`、`ssh:<alias>`、`container:<ref>`、ssh ホスト経由のコンテナでは `ssh:<alias>/container:<ref>` です。`<ref>` はコンテナ名で、Compose のコンテナでは `project/service` なので `/` を含むことがあります。`herdr agent list --location <id>` はその場所のエージェントだけを表示します。`ssh:<alias>` を指定すると、そのホスト経由のコンテナも含みます。
 
 これらのコマンドは、ペインを制御しているフォアグラウンドプロセスの cwd を解決できる場合に `foreground_cwd` を含みます。既存の `cwd` フィールドは、ラベルと follow-cwd 挙動に使われるペイン/ワークスペースの cwd のままです。
 
@@ -312,6 +329,44 @@ herdr pane report-metadata <pane_id> \
 
 `--source` と `--applies-to-source` は 80 文字以下で、ASCII の英字、数字、コロン、ドット、アンダースコア、ハイフンのみを含められます。`--ttl-ms` はメタデータを自動失効させ、`1` から `86400000` ミリ秒の間でなければなりません。置き換え・クリア・ペインまたはワークスペースのクローズまで残るべきメタデータでは省略してください。`--seq` により、Herdr は同じ `--source` からの古い報告を無視できます。古い報告は API には受理されますが、ペイン状態には無視されます。ペインまたはワークスペースが存続する間、シーケンス付きトークン報告を送れる異なるソースは最大 32 個で、クリアや失効でもその枠は解放されません。
 
+## ファイル
+
+```bash
+herdr directory list [--workspace ID] [--pane ID] [--path PATH] [--trust-repository] [--json]
+herdr directory index [--workspace ID] [--pane ID] [--path PATH] [--trust-repository] [--json]
+herdr pane open-editor [--workspace ID] [--pane ID] --path PATH
+```
+
+これらのコマンドはサーバー側のファイルシステムを読みます。`--pane` と `--workspace` を省略すると、フォーカス中のワークスペースのフォーカス中のペインを起点にします。起点のディレクトリは、そのペインから通常の `tab create` で新しいタブを開くときと同じホスト側のディレクトリです。ssh やコンテナのペインではホスト上の起動ディレクトリになります。
+
+`directory list` は 1 つのディレクトリ（既定では起点のディレクトリ）を一覧し、ディレクトリの後ろに `/`、シンボリックリンクの後ろに `@` を付けます。ディレクトリが先で、その後は大文字と小文字を区別しない名前順です。`.git` と UTF-8 として正しくない名前は表示せず、返すのは最大 2,000 件です。`directory index` は、そのディレクトリを含む Git リポジトリの追跡中・未追跡のファイル（無視されるものを除く）を、リポジトリルートからの相対パスで最大 50,000 件表示します。リポジトリの外では何も表示しません。切り詰めや Git の失敗についての注記は標準エラーに出ます。`--json` を付けると生のレスポンスを表示します。ソケット API の[ファイル](/ja/docs/socket-api/#ファイル)を参照してください。
+
+相対的な `--path` は現在のディレクトリを基準に解決します。`--machine` を使うときは、`--path` は絶対パスでなければなりません。Git は 5 秒のデッドラインで実行します。Git がない、リポジトリを拒否した、または時間切れになった場合もコマンドは成功し、Git のエラーを報告します。他のユーザーが所有するリポジトリをそのコマンドだけで信頼するには、[Worktree](#worktree) と同じく `--trust-repository` を付けます。
+
+`pane open-editor` は、ペインのシェル環境の `${EDITOR:-vi}` でファイルを開き、対象ペインの上にズームしたオーバーレイペインとして表示します。エディタを終了するとオーバーレイが閉じ、元のフォーカスとズームに戻ります。対象はアクティブなワークスペースのフォーカス中のペインで、シェルが動いていなければならず、ディレクトリは拒否されます。
+
+ペインのシェルから見える環境へローカルのファイルを送ります。
+
+```bash
+herdr pane upload <pane_id> <path>... [--dest DIR] [--on-conflict fail|rename|replace] [--json]
+```
+
+`pane upload` は、ローカルのファイルとフォルダ（フォルダは再帰的に）を、ホスト、コンテナ、SSH のペインの環境へコピーします。相対パスは現在のディレクトリから解決し、パスは 1,024 個まで、最後の名前が同じパスを 2 つ渡すことはできません。`--dest` を省略すると、シェルが最後に報告したペインの作業ディレクトリ、次にコンテナの作業ディレクトリ、次にリモートのホームディレクトリへ送ります。送り先の隣の隠しディレクトリ `.herdr-upload-*` で組み立ててから一度に公開するので、失敗や中断では何も残りません。実行ビットと更新時刻を保ち、シンボリックリンクは辿らずにリンクとして送り、FIFO、ソケット、デバイスは飛ばします。所有者はペインの接続先のユーザー（コンテナでは `-u` のユーザー）です。
+
+`--on-conflict` は、送り先に同じ名前があるときの扱いを決めます。`fail`（既定）は何も公開せず終了コード 3 で終わり、`rename` は `name (1).ext` として公開し、`replace` は既存のファイルやディレクトリを置き換えます。公開した絶対パスを 1 行に 1 つ出力し、`--json` では finish の結果を出力します。終了コードは成功で 0、その他のエラーで 1、Ctrl-C で中断したとき（アップロードは中止します）は 130 です。SSH ペインでは、クリップボード画像と同じく SSH の接続共有（ControlMaster）が必要です。使えないときは新しい接続を張らず、対処を書いたエラーで拒否します。Windows ホストでは、コンテナと SSH のペインに対して `platform_unsupported` を返します。
+
+ペインのシェルから見える環境のファイルを、このマシンへダウンロードします。
+
+```bash
+herdr pane download <pane_id> <path>... [--dest DIR] [--on-conflict rename|fail|replace] [--json]
+```
+
+`pane download` は、ホスト、コンテナ、SSH のペインの環境にあるファイルとフォルダ（フォルダは再帰的に）を、ローカルのディレクトリへコピーします。`<path>` はペインの環境の中の絶対パスで、現在のディレクトリとは結合しません。パスは 1,024 個まで、最後の名前が同じパス（大文字小文字だけが違うものを含む）を 2 つ渡すことはできません。`--dest` の既定は、TUI の `~/Downloads` ではなく現在のディレクトリです。保存先の中の隠しディレクトリ `.herdr-upload-*` で組み立ててから一度に公開するので、失敗や中断では何も残りません。実行ビットと更新時刻を保ち、引数に指定したシンボリックリンクは辿り、フォルダの中のリンクはリンクのまま保存し、FIFO、ソケット、デバイスは飛ばします。読んでいる間にファイルが変わると、`download_source_changed` でダウンロードが失敗します。
+
+`--on-conflict` は、保存先に同じ名前があるときの扱いを決めます。`rename`（既定）は `name (1).ext` として公開し、`fail` は何も公開せず終了コード 3 で終わり、`replace` は既存のファイルやディレクトリを置き換えます。公開した絶対パスを 1 行に 1 つ出力し、`--json` では `{ "destination", "paths", "warnings" }` を出力します。終了コードは成功で 0、その他のエラーで 1、Ctrl-C で中断したとき（ダウンロードは中止します）は 130 です。SSH ペインでは、アップロードと同じく SSH の接続共有（ControlMaster）が必要です。Windows ホストでは、コンテナと SSH のペインに対して `platform_unsupported` を返します。
+
+TUI では、`keys.open_files`（既定は `prefix+f`）、グローバルメニューの `open files`、またはワークスペースの右クリックメニューの `Browse files...` から同じ一覧を閲覧できます。[キーボード](/ja/docs/keyboard/#ファイルビューア)を参照してください。これらのメソッドを持たない古いサーバーや Windows 上のサーバーでは、代わりに `Action unavailable` の通知が出ます。Windows ホストはこれらのコマンドに `platform_unsupported` を返します。
+
 ## コンテナ
 
 ```bash
@@ -333,7 +388,7 @@ herdr workspace create --container REF --ssh HOST [--label TEXT]
 
 `--container` または `container list` に `--ssh HOST` を付けると、ローカルではなくリモートホストの Docker を使います。`HOST` は `~/.ssh/config` の `Host` エイリアスです。Herdr は ssh ペインと同じ共有接続を通して `docker` CLI を ssh 経由で実行するため、鍵認証か共有済みの接続が必要です。そうでない場合は、先にそのホストへの ssh ペインを開いてください。一覧のコンテナにはホストが付き、`workspace_id` は付きません。作業ディレクトリは `herdr.workdir` ラベル、なければコンテナの `WorkingDir` で、bind mount による変換は行いません。
 
-TUI では、グローバルメニューの `open container`、または `keys.open_container_workspace`（既定では未設定）に割り当てたキーから、実行中のコンテナを選べます。`/` で絞り込み、Enter でコンテナ名の新しいワークスペースを開いてコンテナ内のシェルにフォーカスし、Esc でピッカーを閉じます。コンテナを一覧できない古いサーバーでは、代わりに `Action unavailable` の通知が出ます。
+TUI では、グローバルメニューの `open container`、spaces サイドバー下端の `new` にある `container…`、または `keys.open_container_workspace`（既定では未設定）に割り当てたキーから、実行中のコンテナを選べます。`new` をクリックすると `local`（これまでどおりサーバー上のワークスペース）、`ssh host…`、`container…` が並びます。サーバーが対応していない項目は灰色になり、選べません。先に Docker の場所（このマシン、または `~/.ssh/config` の ssh ホスト）を選びます（`ssh.hosts` のない古いサーバーではこの手順を省略します）。コンテナ一覧で Esc を押すとホスト一覧に戻ります。入力で絞り込み、Enter でコンテナ名の新しいワークスペースを開いてコンテナ内のシェルにフォーカスし、Esc でピッカーを閉じます。spaces サイドバーでは、このワークスペースを `[c] ホスト@コンテナ:pwd` と表示します（このマシンの Docker は `local`）。`pwd` はシェルが OSC 7 で報告したディレクトリで、報告があるまでは省略します。名前を変更したワークスペースは、`[c] ` の後ろに変更後の名前を表示します。コンテナを一覧できない古いサーバーでは、代わりに `Action unavailable` の通知が出ます。
 
 ```bash
 herdr container list
@@ -342,7 +397,7 @@ herdr tab create --container myapp/web --label web
 
 存在しないコンテナや停止中のコンテナは `container_not_found` を返します。Docker CLI がない、デーモンが失敗する、呼び出しが 5 秒を超えた場合は `container_unavailable` を返します。Windows ホストでは `platform_unsupported` を返します。
 
-セッション復元ではコンテナ情報は保持されますが、プレーンなホストシェルで起動します。再アタッチは未実装です。`agent start --container` は未対応です。
+サーバーの再起動後、復元したコンテナペインは同じコンテナに入り直します。保存したコンテナが動いていればそれを、なければ同じ名前または compose サービスでいま動いているコンテナを使い、シェルが最後に報告したディレクトリで開きます。`agent start --container` は未対応です。
 
 ## SSH ホスト
 
@@ -353,7 +408,7 @@ herdr pane split --ssh HOST [<pane_id>|--pane ID|--current] --direction right|do
 herdr ssh hosts [--json]
 ```
 
-`--ssh HOST` を指定すると、新しいシェルをローカルではなく SSH 経由のリモートホストで開きます。`HOST` には `~/.ssh/config` の `Host` エイリアスを指定し、`user@alias` の形でも書けます。`--container` と併用した場合は、そのコンテナを持つ Docker のホストを指定するだけです（[コンテナ](#コンテナ)を参照）。ペインでは `ssh -C -S <herdr control path> -o ControlMaster=auto -o ControlPersist=600 -t HOST` を実行するため、ユーザー自身の SSH 設定がそのまま適用されます（Herdr は `-F` を渡しません）。パスワード、パスフレーズ、ホスト鍵の確認はペイン内に表示されます。`HERDR_*` 環境変数はリモートシェルに転送されません。`TERM` は `ssh` 自身が送ります。リモート側に Herdr は不要です。リモートで Herdr サーバーを動かす[保存済み SSH マシン](#保存済み-ssh-マシン)や `herdr --remote` とは異なります。
+`--ssh HOST` を指定すると、新しいシェルをローカルではなく SSH 経由のリモートホストで開きます。`HOST` には `~/.ssh/config` の `Host` エイリアスを指定し、`user@alias` の形でも書けます。`--container` と併用した場合は、そのコンテナを持つ Docker のホストを指定するだけです（[コンテナ](#コンテナ)を参照）。ペインでは `ssh -C -S <herdr control path> -o ControlMaster=auto -o ControlPersist=600 -t HOST` を実行するため、ユーザー自身の SSH 設定がそのまま適用されます（Herdr が `-F` を渡すのは `--ssh <file>` で起動したセッションだけで、ペインは再起動後も同じファイルを使います）。パスワード、パスフレーズ、ホスト鍵の確認はペイン内に表示されます。`HERDR_*` 環境変数はリモートシェルに転送されません。`TERM` は `ssh` 自身が送ります。リモート側に Herdr は不要です。リモートで Herdr サーバーを動かす[保存済み SSH マシン](#保存済み-ssh-マシン)や `herdr --remote` とは異なります。
 
 `ssh hosts` は `~/.ssh/config` にあるリテラルな `Host` エイリアスをファイル内の順に、`alias`、`hostname`、`user` の列を持つ表で表示します（不明な値は `-`）。`--json` を付けると生の応答を表示します。`*` や `?` を含むパターンと、否定の `!` パターンは対象外です。`Include` は辿ります。相対パスは `~/.ssh/` を基準に解決し、グロブも使えます。設定が空の場合は `No ssh hosts in ~/.ssh/config.` と表示します。エラーは JSON エラーとして標準エラー出力に表示します。
 
@@ -362,18 +417,53 @@ herdr ssh hosts
 herdr tab create --ssh deploy@prod --label prod
 ```
 
-開けるのは `~/.ssh/config` にあるエイリアスだけで、未知の名前はペインを作る前に拒否されます。`pane get` と `pane list` のペイン情報には、`user@` を除いたエイリアスを持つ `ssh_host` が含まれます。セッション復元では SSH ホストは保持されますが、サーバーの再起動後はプレーンなローカルシェルで起動し、`ssh_host` だけが残ります。自動再接続はしません。Windows ホストでは `platform_unsupported` を返します。
+開けるのは `~/.ssh/config` にあるエイリアスだけで、未知の名前はペインを作る前に拒否されます。`pane get` と `pane list` のペイン情報には、`user@` を除いたエイリアスを持つ `ssh_host` が含まれます。サーバーの再起動後、復元した SSH ペインはもう一度ログインし、シェルが最後に報告したディレクトリで開きます。Windows ホストでは `platform_unsupported` を返します。
 
-TUI では、グローバルメニューの `open ssh host`、または `keys.open_ssh_workspace`（既定では未設定）に割り当てたキーから、同じ一覧のエイリアスを選べます。`/` で絞り込み、Enter でエイリアス名の新しいワークスペースを開いてフォーカスし、Esc でピッカーを閉じます。SSH ホストを一覧できない古いサーバーでは、代わりに `Action unavailable` の通知が出ます。
+TUI では、グローバルメニューの `open ssh host`、spaces サイドバーの `new` にある `ssh host…`、または `keys.open_ssh_workspace`（既定では未設定）に割り当てたキーから、同じ一覧のエイリアスを選べます。`/` で絞り込み、Enter でエイリアス名の新しいワークスペースを開いてフォーカスし、Esc でピッカーを閉じます。spaces サイドバーでは `[s] エイリアス:pwd` と表示し、OSC 7 の扱いと名前を変更した場合の表示はコンテナと同じです。SSH ホストを一覧できない古いサーバーでは、代わりに `Action unavailable` の通知が出ます。
 
 SSH ペインに貼り付けたクリップボード画像は、ペイン自身の SSH 接続を通じてコピーします。そのため SSH 接続の共有（ControlMaster）が必要で、使えない場合は通知とともに貼り付けを拒否します。
+
+## プレビュー
+
+```bash
+herdr preview start ROOT [--entry PATH] [--pane PANE] [--open] [--json]
+herdr preview list [--json]
+herdr preview stop PREVIEW_ID [--json]
+```
+
+`preview start` は、live server のようにフォルダ `ROOT` をこの機械のブラウザに配信します。Herdr サーバーが `127.0.0.1` の空きポートで待ち受け、開いているページは `ROOT` の下のファイルが追加・削除・書き込みされると再読込します。プレビューの id と URL を表示し、`--open` を付けると既定のブラウザでも開きます。URL の最初のパス要素にセッションのトークンが入っている（`http://127.0.0.1:PORT/TOKEN/...`）ので、秘密として扱ってください。ブラウザはループバックのクッキーを `127.0.0.1` のどのポートにも送るので、Herdr はクッキーを使いません。プレビューのページにある `/style.css` のようなルートからのリンクは、ブラウザがそのページを参照元として送るので、トークンの下へ転送します。応答には `Referrer-Policy: same-origin` を付けるので、トークンがプレビューの外へ出ることはありません。トークンの無い要求と、そのポートの `127.0.0.1`、`localhost`、`[::1]` 以外の `Host` の要求は拒否します。拒否したページには、`herdr preview list` の `url` 列から完全なアドレスをコピーするか、`previews` からプレビューを開くよう案内します。`--entry` は URL で開くファイルかフォルダで（既定は `ROOT`）、フォルダは `index.html` を返し、無ければ中身を一覧します（[`[preview]`](/ja/docs/configuration#ブラウザのプレビュー) を参照）。`--open` はブラウザを開く方法を順に試し、どれでも開けなければ理由を表示して失敗します。このホストでは、相対パスを現在のフォルダを基準に解決します。
+
+シェルがコンテナか SSH で動く `--pane PANE` を指定すると、`ROOT` と `--entry` はその環境の絶対パスになり、どのファイルもその環境で POSIX `sh` を使って読みます（off-host のファイルワークベンチと同じで、何も入れる必要はありません）。`ROOT` の外を指すリンクは拒否します。同じ場所の同じ `ROOT` をもう一度始めると、動いているプレビューを返します。同時に動くプレビューは 5 つまでで、6 つ目を始めると、最も早く始めたプレビューを止めます。
+
+ページとして開いた Markdown、Mermaid（`.mmd`）、CSV、TSV、JSON、YAML、TOML、よく使うソースファイルは、Herdr のビューアで描画します。Markdown は表、タスクリスト、脚注、見出しのアンカー、コードのハイライトに対応し、`mermaid` ブロックは図にします。ビューアのページは Herdr 自身のスクリプトしか動かさないので、Markdown ファイルの中の script タグやインラインのハンドラーは動きません。別のページへ移ったりトークンを外へ送ったりしないよう、`<meta>` タグと `referrerpolicy` 属性も取り除き、画像はプレビュー、`https:`、`data:` からだけ読みます。HTML ファイルは通常どおり自分のスクリプトを動かします。HTML、画像、PDF、音声、動画はそのまま返し、メディアはバイト範囲の要求に応えます。URL に `?herdr-raw=1` を付けると、ファイルのバイト列をそのまま返します。
+
+`preview list` は `id`、`port`、`place`、`root`、`url`（トークン付きのプレビューのルートのアドレス）の表を表示します。`preview stop` はそのプレビューのサーバーを止めます。Herdr サーバーが止まったときもプレビューは終わります。変更の確認はページが開いている間だけ、ブラウザが求めたファイル（まだ見つからなかったものを含め 500 個まで）に限って行います。間隔はこのホストで 0.5 秒、コンテナと SSH で 1 秒です。ビルドの出力など、`ROOT` の下のほかのファイルが変わっても再読込しません。
+
+TUI では、ファイルワークベンチのメニューの `preview in browser` で、ツリーのルートのプレビューを始め、選んだファイルかフォルダを開きます（ツリーの空いた所からはルートを開きます）。お知らせの行には、トークン付きのプレビューのルートのアドレスを表示します。ブラウザが開かなかったときは、OSC 52 でアドレスをクリップボードにコピーし、お知らせの行にアドレス全体を出して `browser did not open; URL copied` と表示します。使えるのは Herdr サーバーが TUI と同じ機械で動いているときだけで、リモートのサーバーでは `preview needs the herdr server on this machine` と表示します。グローバルメニューの `previews` は、動いているプレビューを場所とアドレス付きで一覧します。Enter か `↵ open` のクリックで選んだプレビューをブラウザで開き、Delete か `del stop` で止めます。`/` でルート、場所、ポートを絞り込めます。
+
+## アシスト
+
+```bash
+herdr assist start [PANE] [--with claude|codex|copilot] [--right|--below] [--no-focus] [--json]
+herdr assist refresh [PANE] [--json]
+herdr assist list [--json]
+herdr assist products [--json]
+```
+
+`assist start` は、ペインの隣にコーディングエージェントの CLI を開き、ペインに出ている内容について助言させます。CLI は Herdr サーバーの機械で動きます。ペインのシェルがコンテナや SSH の先で動いていても同じです。`assist products` は、サーバーの `PATH` で見つかった CLI（`claude`、`codex`、`copilot`）を一覧します。`PANE` を省くと、コマンドを実行したペインが対象になります。`--with` で CLI を選びます（省くと、この順で最初に見つかったもの）。`--right` も `--below` も付けないと、幅が 120 列以上のペインでは右（幅の 5 分の 2）に、それより狭いペインでは下半分に開きます。新しいペインの名前は `assist ▸ <ペイン名>` です。同じペインで `assist start` をもう一度実行すると、開いているアシストに移ります。
+
+Herdr はペインの内容を、一時フォルダの下に新しく作るフォルダ（サーバーのユーザーだけが開ける）の `context.md` に書き、そのファイルを名指しする 1 行のプロンプトを CLI に渡します。プロンプトに印を付けるシェル（OSC 133）なら、直前の 3 コマンドとその出力（各 200 行まで）と、入力を待っているプロンプト（打ったがまだ実行していない文字を含む）を書きます。そうでなければ画面の末尾 200 行を、エージェントのペインならその画面を書きます。これからしたい操作は、アシストに直接打ち込んで伝えます。
+
+`assist refresh` は、ペインの今の出力でファイルを書き直し、読み直すよう伝える 1 行をアシストに送ります。アシストと、アシストが読むペインのどちらを指定しても構いません。アシストは助言だけをします。Herdr は `claude` を `--disallowedTools Bash(herdr:*)` で、`codex` を `--sandbox read-only` で、`copilot` を `--deny-tool=shell(herdr:*)` で起動します。[保護する SSH ホスト](/ja/docs/configuration#保護する-ssh-ホスト)のペインには `claude` だけをアシストとして開き、`Read`・`Grep`・`Glob` だけで MCP ツールなしで起動します。`codex` と `copilot` は、利用者が設定した MCP サーバーが残るので `assist_product_not_allowed` で断ります。これらは各 CLI の規則で、セキュリティ上の境界ではありません。アシストは `task submit` の送り先になりません。アシストを閉じるとフォルダを消します。読んでいるペインを閉じてもアシストは開いたままで、`assist list` には `for a closed pane` と出ます。アシストはサーバーを再起動すると残らず、サーバーを止めるとフォルダも消します。
+
+TUI では、ペインの右クリックメニューの `Ask AI…` でそのペインのアシストを開きます。`keys.ask_ai`（既定は未割り当て）は、フォーカスのあるペインで同じことをします。サーバーに CLI が 1 つだけならすぐ開きます。複数あれば、パス付きの一覧から選びます。最初に選ばれているのは `ui.assist_product`（`claude`、`codex`、`copilot`。既定は未設定）です。Enter か `↵ open` で選んだものを開き、Tab か配置のボタンで `auto`、`right`、`below` を切り替えます。アシストか、アシストが読むペインのメニューの `Send latest to AI` は `assist refresh` と同じです。アシスト自身のメニューには `Ask AI…` は出ません。
 
 ## エージェント
 
 ペインとエージェントの使い分けや一連の連携例は、[エージェント自動化](/ja/docs/agent-automation/) を参照してください。
 
 ```bash
-herdr agent list
+herdr agent list [--location ID]
 herdr agent get <target>
 herdr agent read <target> [--source visible|recent|recent-unwrapped|detection] [--lines N] [--format text|ansi] [--ansi]
 herdr agent send-keys <target> <key> [key ...]
@@ -385,6 +475,8 @@ herdr agent attach <target> [--takeover]
 herdr agent start <name> --kind KIND --pane ID [--timeout MS] [-- <agent-args...>]
 herdr agent explain <target> [--json|--verbose]
 herdr agent explain --file PATH --agent LABEL [--json|--verbose]
+herdr agent usage
+herdr agent report-usage --from claude-statusline [--pane ID]
 ```
 
 エージェントターゲットは、一意なライブエージェント名、または現在そのエージェントをホストしているペイン ID です。ターミナル ID とエージェント kind のラベルだけでは指定できません。`agent start` で起動するエージェントには名前が必須で、手動で起動したエージェントは名前なしのままペイン ID で指定します。
@@ -401,7 +493,24 @@ herdr agent explain --file PATH --agent LABEL [--json|--verbose]
 
 `agent explain` は、スクリーン検出が使うのと同じ下部バッファの検出スナップショットの分類を実行中のサーバーに依頼します。そのためライブの出力はサーバーのアクティブなマニフェストキャッシュを反映します。これは `agent.explain` ソケットメソッドを使うので、Herdr のアップグレード後にライブ explain を使う前に、サーバーを再起動するか更新済みサーバーへハンドオフしてください。保存済みフィクスチャをローカルで説明するには `--file PATH --agent LABEL` を使います。デフォルトの出力には、エージェント、最終状態、マニフェストのソースとバージョン、リージョンの証拠付きでマッチしたルール、そしてフォールバック・スキップ・警告の理由が表示されます。`--verbose` を付けると、可視の証拠フラグ、キャッシュされたリモートバージョン、ローカルオーバーライドのシャドーイング、リモート更新状況、マッチャーとリージョンの証拠付きの評価済みルール全リストが表示されます。issue の報告やテストには `--json` を付けてください。
 
+`agent usage` は、Claude Code か Codex が動いているアカウントごとに 5 時間と 1 週間の使用量を表示します。項目は `agent`、`account_label`、`account_id`（分かった後）、`locations`、`windows` で、`windows` は `window_minutes`、`used_percent`、エポック秒の `resets_at` を持ちます。`agent report-usage --from claude-statusline` は Claude の statusLine の入力を標準入力から読み、`HERDR_PANE_ID` か `--pane` のペインの使用量として報告します。Herdr のペインの外や、入力に使用量が無いときは何もしません。[エージェントの使用量](/ja/docs/configuration/#エージェントの使用量)を参照してください。
+
 通常のターミナル、サーバー、テスト、シェル、低レベルなターミナル制御には `pane send-text`、`pane send-keys`、`pane run`、`terminal attach` を使ってください。Enter 付きでコマンドを送信したいときは `pane run` を使います。
+
+## タスク
+
+タスクは、Herdr が送ったあとも追跡するプロンプトです。状態は [ソケット API](/ja/docs/socket-api/#プロンプトタスク) を参照してください。
+
+```bash
+herdr task submit <target> <text> [--key KEY] [--result-file] [--wait] [--until STATE]... [--timeout MS]
+herdr task get <task_id>
+herdr task list [--location ID] [--tree]
+herdr task wait <task_id> [--until STATE]... [--timeout MS]
+herdr task cancel <task_id>
+herdr task result <task_id>
+```
+
+`agent prompt --wait` の振る舞いは変わりません。ターンを追跡しないので、送る前から動いていたターンの終わりで返ることがあります。送ったプロンプトのターンを追うときは `task submit --wait` を使います。`task submit` は `agent prompt` と同じターゲットを受け取り、`agent prompt` が断る場合は同じように断ります。エージェントが作業中のときは、`idle` か `done` になるまでタスクを `queued` のまま待たせます。`--wait` を付けると、タスクが終わるまで、または `--until` で指定した状態（`running` や `needs_input` など）になるまで待ちます。結果としてタスクを出力し、`completed` か指定した状態なら終了コード 0、`stalled`・`lost`・`cancelled` で終わったら 1 を返します。`--timeout` が切れると `timeout` エラーを返しますが、タスクはそのまま続きます。`task cancel` が効くのは `queued` の間だけです。`--key` を付けると、同じ `task submit` をもう一度実行しても、プロンプトを二重に送らず最初のタスクを出力します。接続が切れたときや `--timeout` の後に、スクリプトから安全に再送できます。やり直すときは新しいキーを使います。`task result` は終わったタスクの結果を出力します。`--result-file` でエージェントに書かせたファイルがあればその内容を、無ければタスクが終わった時点のペインの末尾 40 行を返します。どちらかは出力の `source` でわかります。Herdr のペインの中で実行した `task submit` はそのペインを依頼元として記録し、`task list --tree` は各タスクを依頼したタスクかペインの下に並べて出力します。
 
 ## ダイレクトターミナルアタッチ
 
@@ -472,7 +581,20 @@ herdr integration uninstall qwen
 herdr integration uninstall letta
 herdr integration uninstall cursor
 herdr integration status [--outdated-only]
+herdr integration remote-shell [--shell bash|zsh|fish|sh]
+herdr integration prompt-marks [--shell bash|zsh|fish]
 ```
+
+## エージェントスキル
+
+```bash
+herdr skill install [<target>...] [--force]
+herdr skill uninstall [<target>...]
+herdr skill status
+herdr skill print
+```
+
+target は `claude`、`agents`、`opencode`、`cursor`、`copilot`、`gemini` です。`agents` は `~/.agents/skills` に書き込みます。Codex や Pi など、共通の Agent Skills 配置を読むエージェントはここを参照します。target を省くと、`skill install` は設定ディレクトリが存在するエージェントすべてに、バイナリと同じリリースのスキルを書き込みます。`skill uninstall` は Herdr が書き込んだコピーだけを削除します。Herdr は自分がインストールしたコピーを記録し、それ以外はそのまま残します。対象は、`npx skills add` などが作った symlink、Herdr がインストールしていないコピー、Herdr がインストールした後に変更されたコピーです。`skill install --force` はこれらを置き換えます。target を指定した `skill uninstall` が外すのは symlink だけです。詳しくは[エージェントスキルファイル](/ja/docs/agent-skill/)を参照してください。
 
 ## プラグイン
 

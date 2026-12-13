@@ -274,7 +274,12 @@ Release procedure:
 3. `.github/workflows/release-fork.yml` validates the tag against `Cargo.toml`,
    builds the five assets below, creates the GitHub Release, then commits
    `distribution/latest.json` to `master` with `scripts/changelog.py
-   sync-latest-json --repo t-ueda-ill/herdr`. Watch it with `gh run watch`.
+   sync-latest-json --repo t-ueda-ill/herdr`, together with the tagged
+   `docs/next` snapshot under `docs/versions/` from
+   `node scripts/docs/versions.mjs publish`. Publish copies
+   `docs/next/README*.md` to the root, so write their links relative to the
+   repository root.
+   Watch it with `gh run watch`.
 4. `herdr update`, `herdr remote` installs, and the agent-detection catalog
    read from `https://raw.githubusercontent.com/t-ueda-ill/herdr/master/`
    (`distribution/latest.json`, `distribution/agent-detection/index.toml`).

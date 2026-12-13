@@ -1,8 +1,14 @@
 {
   "schema_version": 1,
   "stable_source": "snapshot",
-  "current": "0.9.5",
+  "current": "0.9.520",
   "versions": [
+    {
+      "version": "0.9.520",
+      "tag": "v0.9.520",
+      "commit": "c7e6d841d37e7abeb68aeeddff9fbe42e1f6d9bc",
+      "source": "docs/next/website/src/content/docs"
+    },
     {
       "version": "0.9.5",
       "tag": "v0.9.5",

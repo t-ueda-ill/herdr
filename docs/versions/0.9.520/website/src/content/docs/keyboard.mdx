@@ -1,0 +1,270 @@
+---
+title: Keyboard
+description: What the prefix is, which bindings to learn first, and how to go prefix-free.
+---
+
+:::tip[Coming from tmux or zellij?]
+You already know this model. Jump to the [keybinding reference](/docs/configuration/#keybindings) for the full default keymap and config syntax.
+:::
+
+Herdr is mouse-native. You can click panes, tabs, workspaces, and agents, drag split borders, and use right-click menus without learning a single keybinding. Keyboard control is optional.
+
+## What the prefix is
+
+A terminal multiplexer sits between your terminal and the programs running inside it. Those programs already use most key combinations: `ctrl+c` interrupts, `ctrl+r` searches history, editors claim nearly everything else. If Herdr grabbed common keys directly, it would break the programs inside it.
+
+The prefix solves this. Press the prefix key, default `ctrl+b`, and the next keypress goes to Herdr instead of your terminal. `prefix+c` means: press `ctrl+b`, release, then press `c`. Herdr reserves one key instead of dozens.
+
+Press `prefix+?` at any time to see every active binding. Press `/` in the keybind help to filter actions and shortcuts; use Backspace to edit the filter or `ctrl+u` to clear it. While the files workbench has the keys, keys and clicks outside the help popup go to the workbench, and `Esc` or `?` closes the help; `/` goes to the workbench too, so click the filter line in the help popup to focus it; while the filter has focus, typing and keys stay with the help.
+
+## Learn these five first
+
+| Action | Key |
+| --- | --- |
+| New tab | `prefix+c` |
+| Split right / down | `prefix+v` / `prefix+minus` |
+| Move between panes | `prefix+h/j/k/l` |
+| Workspace navigation | `prefix+w` |
+| Detach, leave everything running | `prefix+q` |
+
+These cover most daily movement. Everything else can stay on the mouse.
+
+## The rest, by task
+
+Panes:
+
+| Action | Key |
+| --- | --- |
+| Zoom the focused pane | `prefix+z` |
+| Close pane | `prefix+x` |
+| Swap panes | `prefix+shift+h/j/k/l` |
+| Resize mode | `prefix+r` |
+| Copy mode | `prefix+[` |
+
+Tabs:
+
+| Action | Key |
+| --- | --- |
+| Next / previous tab | `prefix+n` / `prefix+p` |
+| Jump to tab 1–9 | `prefix+1..9` |
+| Rename tab | `prefix+shift+t` |
+| Close tab | `prefix+shift+x` |
+
+Workspaces and session:
+
+| Action | Key |
+| --- | --- |
+| New workspace | `prefix+shift+n` |
+| Rename workspace | `prefix+shift+w` |
+| Close workspace | `prefix+shift+d` |
+| Goto picker | `prefix+g` |
+| Toggle sidebar | `prefix+b` |
+
+The full keymap and the binding syntax live in the [keybinding reference](/docs/configuration/#keybindings).
+
+The Goto picker (`prefix+g`) lists each agent or terminal on its own row, grouped by workspace. Split tabs never hide their panes behind another row. Click a row or press Enter to jump directly to it. Press `/` to search names, agent kinds, tabs, workspaces, branches, or paths; use Up/Down or `j/k` to move between rows when not typing a search. Left/Right jumps to the first agent or terminal in the previous/next workspace section, without wrapping. While editing a search, Left/Right moves the text cursor instead. Outside search, `b/w/i/d` filter blocked, working, idle, or done agents, and `a` shows all terminals again. The selected destination's location and path appear below the list. When the list overflows, use the mouse wheel, click the scrollbar track, or drag its thumb to scroll without opening a destination.
+
+When the picker is wide enough, a column beside the list shows the selected row. For a pane, it shows whether the agent needs input, what it was last asked through `task.submit`, and its result file or the end of its screen; the screen is read again every two seconds. For a machine or a workspace, it counts the agents by state. Press Space or `r`, or click **open result**, to read the whole request and result; scroll with `j/k`, the arrow keys, PgUp/PgDn, Home/End, or the mouse wheel, press `y` to copy the result, Enter to jump to the pane, and Esc, a click on **esc back**, or a click outside the view to return to the list. Search also matches the text of each pane's last task. Servers that are offline or too old to answer show the column as not available.
+
+Press Esc or Ctrl+[ to leave workspace navigation. In the Go To picker, `/` also opens search on layouts that require Shift to type it.
+
+The open container and open ssh host pickers keep your favorites at the top. Press `*` to star or unstar the selected row; this also works while you are typing a filter, and `*` never goes into the filter. You can also click a row's ★ column or the `* favorite` button. Starred rows list first, then the default container, then the hosts and containers you opened most recently; rows you have never opened keep the order the server lists them in. The order is kept while filtering. Favorite containers also appear above the hosts on the first step of the open container picker (the host list); selecting one opens it directly without the container list. Pressing `*` on such a row unstars it but keeps it listed with ☆ until the picker closes, and pressing `*` again restores it. Favorites and the last 50 successful opens are remembered per endpoint by this client.
+
+Pane input follows the keyboard modes requested by the app. Plain shells receive Ctrl+Shift+letter as its control byte; Super, Hyper, and Meta chords are dropped when the pane cannot represent them. Apps using Kitty keyboard input receive the modifiers and key events they request. Without report-all mode, modified Enter, Tab, and Backspace do not receive release reports. Keypad keys and modifier-only presses are not forwarded.
+
+On non-Latin layouts, Ctrl-only shortcuts such as Ctrl+W can use the physical base key reported by a Kitty-capable host. Latin layout characters, Ctrl+Shift chords, and AltGr keep their layout meaning. Terminals that do not report physical keys cannot provide the same layout-independent shortcuts.
+
+## Editing text fields
+
+Herdr's naming dialogs, worktree branch fields, filters, and copy-mode search support editing at the cursor. These shortcuts apply to Herdr-owned fields, not to the shell or agent inside a pane.
+
+| Action | Keys |
+| --- | --- |
+| Move one character | Left / Right, Ctrl+B / Ctrl+F |
+| Move to the beginning / end | Home / End, Ctrl+A / Ctrl+E |
+| Move one word | Alt+B / Alt+F |
+| Delete the previous character | Backspace, Ctrl+H |
+| Delete the next character | Delete, Ctrl+D |
+| Cut to the beginning / end | Ctrl+U / Ctrl+K |
+| Cut the previous word | Ctrl+W, Alt+Backspace, Ctrl+Backspace |
+| Cut the next word | Alt+D |
+| Insert the last cut text | Ctrl+Y |
+
+Typing and paste insert at the cursor. Movement and deletion respect Unicode grapheme boundaries, and long values scroll horizontally. Cut text stays within the current field; it does not use the system clipboard. Alt shortcuts require the terminal to report Alt/Meta. Enter and Esc retain the dialog's confirm and cancel behavior.
+
+## Copy mode
+
+Press `prefix+[` to enter copy mode for the focused pane. Use `h/j/k/l`, tmux-style `w/b/e` and big-word `W/B/E`, `{`/`}`, `[`/`]` (see [Copying by command](#copying-by-command)), `PageUp`/`PageDown`, `ctrl+b`/`ctrl+f`, and `ctrl+u`/`ctrl+d` to move. Press `/` or `?` for forward or backward literal search, then `n` or `N` to repeat in the same or opposite direction. Search is case-insensitive unless the query contains an uppercase letter. Use `v` or Space to start a selection, `y` or Enter to copy it, and `q` or Esc to leave without copying. Esc clears an active selection or search before exiting. Copy mode does not pause the pane process: output remains live, follows at the bottom, and stays pinned when you navigate into history. The configured prefix keeps its normal meaning in copy mode; with the default prefix, `ctrl+b` enters prefix mode instead of paging up, so use a different prefix if you want `ctrl+b` for copy-mode page-up. Mouse drag-select copies without entering copy mode at all.
+
+Mouse drag selections and selections started with `v`, Space, or `V` remain active during output and redraws, including when part of the selected range is outside the viewport. Copy reads the current text in that range, not a frozen snapshot. Resizing the pane or switching between its normal and alternate screens still clears the selection. Search results and double-click word selections retain their content-change checks.
+
+### Copying by command
+
+In copy mode, `[` and `]` move to the previous and next shell prompt, and `o` selects the output of the command at the cursor. On the prompt that is waiting for input, `o` selects the output directly above it, which is the output of the command that just ended, so `prefix+[`, `o`, `y` copies the last output without the mouse. When that command printed nothing, or is still running without output, `o` clears the selection and shows a notice instead of reaching for an older command; move to the command you want with `[` first. After `o`, each `[` grows the selection upward: first over the command line, then over earlier commands and their output. A command that is still running is selected up to its last written line.
+
+These keys need a shell that marks its prompts with OSC 133. In an SSH or container pane that Herdr opened, bash 4.4 or later, zsh, and fish send the marks automatically (see [SSH and container panes](/docs/configuration#ssh-and-container-panes)). For a local shell, add the marks to its startup file:
+
+```bash
+# ~/.bashrc or ~/.zshrc
+eval "$(herdr integration prompt-marks)"
+```
+
+```fish
+# ~/.config/fish/config.fish
+herdr integration prompt-marks --shell fish | source
+```
+
+A shell that already sends OSC 133 works without this. sh (dash, ash) and bash before 4.4 cannot send the marks, and a shell that tmux starts inside the pane does not send them. In a pane without marks, the three keys show a notice and leave the cursor where it is. Only commands run after the marks are loaded have boundaries. With the marks, a prompt always starts on a new line, including after output that does not end with a newline.
+
+## File viewer
+
+Press `keys.open_files` (`prefix+f` by default), choose `open files` from the global menu, or choose `Browse files...` from a workspace menu to open a files tab.
+The files tab opens in the expanded sidebar at first, in place of the space list, so showing or hiding it never resizes the terminals. The sidebar header then switches between the two layers: click `spaces` to go back to the space list, and `files` in the space list header to show the files again. Above the files, a row names the space they belong to, drawn like its row in the space list, with the SSH host or container for an off-host space; click it to pick another space. Moving to another space while the files are shown opens that space's files. The `spaces` label counts blocked agents in other spaces. `prefix+r` and then `h`/`l` while the files have the keys changes the sidebar width. Content search and replace take the whole pane area while they are shown, since their fields and matches do not fit the sidebar. While the sidebar is collapsed, the files dock on the left of the terminals instead. Use `dock in sidebar` in the files menu to bring them back after docking them elsewhere.
+
+A workspace opening its first files tab starts from the placement last used. Docked beside the terminals, drag the line between them, or press `prefix+r` and then `h`/`l` (`j`/`k` when docked at the bottom) while the files have the keys, to resize it. Use the files menu or `prefix+shift+h` / `prefix+shift+l` / `prefix+shift+j` to dock it elsewhere (`dock left` / `dock right` / `dock bottom`), and the menu or `prefix+z` to show it full screen over the terminals (`show full screen` / `show split`). Each workspace remembers its own choice, dock and size. When the terminals would get fewer than 40 columns or the files fewer than 24 (8 and 6 rows when docked at the bottom), it shows full screen, and goes back beside the terminals once there is a little more room than that, so a window resized near the limit does not keep switching.
+Click either side to give it the keys, or move between them with `prefix+h/j/k/l` (and `h/j/k/l` in navigate mode): from the terminal pane on the docked edge the key toward the files gives them the keys, and the opposite key gives the keys back to the terminal. A zoomed tab leaves these keys to its panes. `Esc` in the file list with nothing selected also gives the keys back to the terminal and leaves the files shown.
+`keys.open_files` gives the keys to a files tab shown beside a focused terminal, hides one that has them, and otherwise reopens the last files tab in that workspace. In full screen it switches between the files tab and the last terminal.
+The files root stays fixed when a terminal changes directory; use the files menu to change the root or create another files tab.
+The top tab strip switches between terminals and files tabs.
+The right-click menu opens at the pointer and lists the actions for what was clicked: a file, a folder, empty space in the tree, the search fields and results, or the details band. `F10` opens the same menu at the selected row for the selection: the selected file, folder or content search match. Below, `F10` → an item means that item in the menu of the target it acts on.
+The files menu holds the actions for the whole files tab: creating and pasting at the root, refreshing, showing ignored files, showing the details band, changing the root, opening or closing a files tab, and the placement. It opens from the `≡` button in the title line, `Shift+F10`, a right-click on the title line, on a files tab in the top strip, or on empty space in the tree.
+
+The bottom line shows the most used keys for where the keys are; `?` on the list opens the whole list. Menu items show their keys on the right.
+
+| Key | Action |
+| --- | --- |
+| Up / Down, `j` / `k`, mouse click | Select |
+| Left / Right, `h` / `l` | Collapse / expand a folder; Left on a file or collapsed folder selects its parent |
+| Home / End, `gg` / `G` | First / last row |
+| PageUp / PageDown | One page up / down |
+| Ctrl+U / Ctrl+D | Half a page up / down |
+| `n` / `N` | Next / previous file in content search results |
+| Enter | Expand a directory; a file does not open |
+| Space, double-click | Open the file in the pager, at the line of a content search match; expand a directory. In `less`, `v` opens `$EDITOR` |
+| Esc | Leave a field, clear marked files, then give the keys back to the terminal |
+| Tab / Shift+Tab | Move between fields and results |
+| `/` | Filter the tree by path |
+| Ctrl+P | Find files by fuzzy name/path |
+| Ctrl+Shift+F | Search file contents |
+| Alt+R / Alt+C / Alt+W / Alt+I | In content search: regex / case sensitivity / whole word / ignored files |
+| Ctrl+H | Open the replacement field |
+| Ctrl+E | Open the selected file in an external editor |
+| `K` | Show or hide the details band |
+| `a` / `A` | New file / new directory in the selected folder |
+| `y` | Copy the path |
+| `t` | Send the path to the terminal |
+| `C` | Open the selected folder (or the selected file's folder) as the root |
+| Backspace | Widen the root to its parent |
+| `.` / `i` | Show dotfiles / ignored files |
+| Ctrl+C | Copy the selected files |
+| Ctrl+X / Ctrl+V | Cut files / choose a paste destination |
+| Shift+arrows / Shift+click | Select a range of files |
+| `m`, Insert, Ctrl+click | Toggle an individual file or search match |
+| Ctrl+A | Mark every file in the list |
+| F2 / Delete / Shift+Delete | Rename / confirm deletion to trash / confirm permanent deletion |
+| F5 | Refresh the folder listings, the path index and the details now |
+| F10, Alt+M, right-click | Actions for the selection, or for what was clicked |
+| Shift+F10, `≡` | The files menu |
+| `?` | All files keys, as configured |
+
+`ui.file_workbench_keys` replaces a files key by name, for example `details = "ctrl+t"`; a single letter it replaces stops working, while the arrows, Home/End and PageUp/PageDown stay. The names are `pin` (Enter, directories only), `read` (Space), `down`, `up`, `collapse`, `expand`, `top`, `bottom`, `half_page_down`, `half_page_up`, `mark`, `details`, `next_file`, `previous_file`, `new_file`, `new_directory`, `copy_path`, `send_path`, `change_root`, `find_files`, `search`, `replace`, `toggle_regex`, `toggle_case`, `toggle_whole_word`, `toggle_ignored`, `edit`, `copy`, `cut`, `paste`, `select_all`, `rename`, `delete`, `delete_permanently`, `actions`, `files_menu` and `refresh`.
+
+Content search updates after a short pause and combines a literal or regular expression with include/exclude globs.
+Separate globs with commas; `**/*.rs` includes Rust files at the root and in subdirectories.
+Case sensitivity, whole words and ignored files have separate controls.
+Hidden files are included; `.git`, binary/non-UTF-8 files and symbolic links are excluded from content searches.
+Searches cover at most 50,000 files and 10,000 matches, with a 15-second budget; narrow the conditions when results are limited.
+
+Use Insert or Ctrl+click to exclude individual matches from replacement, or `F10` → `toggle matches in current file` for a whole file.
+Enter in the replacement field opens a difference preview; Ctrl+Enter or its apply button writes the selected changes.
+Regular-expression replacements support `$1` and `${name}` capture expansion; literal replacements preserve `$` literally.
+A batch supports up to 1,000 files and 512 KiB of resulting text.
+Files whose revision changed are skipped, and `undo last replacement` restores only files still at the revision written by that replacement.
+Revision checks are optimistic: coordinate concurrent writers while applying replacements.
+
+File copy/cut state stays within one server connection and is shown in the footer.
+Paste and rename show the sources, destination and collision policy before execution; choose skip, another name, or confirmed replacement of files.
+Directories are never merged or replaced.
+Moves use atomic renames; a cross-volume move reports an error, so use copy and then explicitly delete the source when required.
+Deletion uses the host trash service when available; permanent deletion requires its own confirmation.
+Linux requires `gio` for trash, macOS uses Finder, and Windows uses the recycle bin.
+
+Drop files or folders from your desktop onto the list to copy them into the selected folder, the folder of the selected file, or the root when nothing is selected.
+Drops count only while the list has focus; a text field such as path search still receives the dropped paths as text.
+A dialog shows the destination, the number of items and their size, and the names that already exist there: choose `upload` when nothing collides, otherwise `replace`, `keep both` or `cancel` (Left/Right and Enter, or click a button).
+The folder is listed again afterwards and the first new item is selected.
+The client sends the files and the server publishes them at once, whichever filesystem the tab browses (an SSH or container environment, or the server's own host, including a server on this machine): a failed or cancelled upload leaves nothing behind, `keep both` names copies `name (1).ext`, `replace` also replaces folders, and the progress card in the top-right corner cancels the upload until publishing starts.
+`ui.upload_on_drop = false` turns drops off, and `ui.upload_max_bytes` and `ui.upload_max_entries` refuse larger uploads; see [Dropping files](/docs/persistence-remote/#dropping-files).
+
+`F10` → `download…` saves the selected files and folders (several at once, folders recursively) on the machine running this client, not on the server's machine, and only on the machine of the client that asked. A dialog opens with the folder to save into: `~/Downloads` (the XDG download folder on Linux, the Downloads known folder on Windows), editable like any input; `~` and a path of this machine's own style are accepted. Selecting two items with the same last name, or names that differ only in case, is refused before anything starts. Everything is assembled in a hidden `.herdr-upload-*` folder inside the destination and published at once, so a failed or cancelled download leaves nothing behind; a name that already exists becomes `name (1).ext`. A symbolic link you select is followed and its target is saved, links inside a folder stay links, and FIFOs, sockets and devices are skipped. Entries that cannot be read, or whose names this machine cannot store, are skipped with a warning in the notice. A file that changes while it is read fails the whole download. The progress card in the top-right corner is shared with uploads (one transfer runs at a time) and cancels the download until saving starts. A download is refused above 16 GiB or 100,000 items; see [Downloading files](/docs/persistence-remote/#downloading-files).
+
+The menus of a file, of a content search match and of the details band hold `copy path`, `send path to terminal…`, `edit file` and `view file`; a folder's menu holds `copy path`.
+Path sending displays the destination pane and sends quoted text with no newline, while keeping the files tab open.
+`edit file` (Ctrl+E) uses `$EDITOR` (Unix default `vi`, Windows default `notepad.exe`) and `view file` (Space) uses `$PAGER`, else `less`, else `more`, else `cat`. Every pager but `less` is followed by a `[press Enter]` prompt so a short file stays on screen, and `less` gets `-+F` so `LESS=-F` does not quit at once. `view file` refuses a binary file, one with a NUL byte in its first 8000 bytes, on servers with `pane.open_file`. Both open over the focused pane, start at the matching line for a content search match when the program takes a `+line` argument, and return to the files tab. Servers without `pane.open_file` (`pane.directory.open_file` in an SSH or container tab), including Windows servers, open the editor for both, at the top of the file.
+
+The details band below the list shows facts about the selection: name, size, modification time, permissions and owner for a file; the number of items for a folder (the listed folder for `..` or no selection); the count and total size while files are marked; the path, line and surrounding lines for a content search match. It takes as many lines as it shows, at most 8 by default and a third of the files tab, and hides when the list would keep fewer than 5 rows. `toggle details` in the files menu hides or shows it; this choice is saved per client. The facts are read again about 150 ms after the selection stops moving, when the listing shows a newer modification time, after `F5`, and after the editor or pager closes. Change what each line shows with templates; see [Files details](/docs/configuration/#files-details).
+A files tab opened from a pane whose shell runs over SSH or inside a container browses that environment's filesystem instead of the Herdr server's, using the same tree, path search and details band, and `edit file` and `view file` open the editor and pager there, as set in that environment's login shell. It is bound to the environment (an SSH alias, or a container with its SSH host), not to a pane: requests go through a live pane of the same workspace running there, the focused one first. When none is left, the tab stays and shows `no pane running in <location>` until one returns. The `open_files` action reopens the tab matching the focused pane's environment, or opens a new one. A reopened tab moves its root to the pane's current directory when that is known and differs; the root does not follow the pane while the tab stays shown. The location prefixes the tab label and the path in the title: `app@devbox:work` and `files · app@devbox:/work` for a container behind an SSH host, `app:work` for a local container, `devbox:proj` for an SSH pane.
+Content search, replacement and the file operations (copy, cut, paste, rename, create, trash and delete) keep their menu items and keys but only show `not available inside <location>` in such a tab; dropping files onto the list still uploads into that environment, and `download…` works in it too, reading through a live pane of the tab's environment. The listings of expanded folders refresh every 5 seconds instead of every second, one request at a time, and not while another request is running. Path sending and `copy path` use the path as the environment sees it, and sending only goes to the focused pane when it runs in the tab's own environment, host tabs included (`terminal destination is not in <location>` otherwise). Panes that were restored without a running shell count as host panes. Server versions without `pane.directory.*` keep listing the host's directory for such a pane and label it `host:`. Nested environments (an `ssh` or `docker exec` typed inside the pane) are not followed.
+Roots, search conditions, and each workspace's split or full-screen choice with its dock and size restore from local client preferences; listings/results reload and clipboard/undo do not restore.
+Moving the root: a `..` row tops the tree whenever the root has a parent. `Enter` or a double click on it raises the root one level and selects the folder you came from, like `Backspace`. `open as root` in a folder's menu makes that folder the new root, also inside an SSH or container tab. `change root` in the menu of empty tree space, or of the `..` row, takes a typed path. The `..` row is never sent, copied or operated on.
+
+Every second (every 5 seconds in an SSH or container tab) the root and the shown expanded folders are listed again one after another, without collapsing or reloading the tree, and the path index is requested again, at most every 10 seconds (30 in an SSH or container tab), when a folder gains or loses entries. `F5`, `refresh files` in the menu of empty tree space, or the `[F5 refresh]` button starts that sweep immediately, including the index, and reads the details again. Content search results are refreshed with `refresh content search` in the menu of the content search fields and results.
+
+Override files tab shortcuts separately from terminal bindings:
+
+```toml
+[ui.file_workbench_keys]
+refresh = "ctrl+r"
+edit = "alt+e"
+```
+
+Servers that do not advertise `file.read` retain the legacy path picker, including Enter/Space path sending.
+
+## Clipboard memo
+
+Choose `memo` from the global menu, or bind `keys.memo` (unset by default), to open a popup that holds one temporary text. Paste into it with your terminal's paste or `Ctrl+V` (`^v paste`), edit it over several lines, and put the whole memo back on the clipboard with `Ctrl+S` (`^s copy`). `Ctrl+V` and `^v paste` read the clipboard of the machine the client runs on; a terminal paste works over SSH too. `Enter` breaks the line, the arrows move by drawn rows, `Home`/`End` go to the ends of the line and `Ctrl+Home`/`Ctrl+End` to the ends of the memo, and a click places the cursor. `clear` empties the memo without touching the clipboard. When the clipboard gives no text (it is empty, larger than 1 MiB, or the client runs on Windows, where only the terminal's paste works), the footer says `clipboard not read`. `Esc`, `esc` or a click outside closes the popup and keeps the text for the next time you open it. The memo stays in this client only: it is never sent to a server or written to disk, so it is gone when the client exits or detaches. It holds at most 256 KiB; a larger paste is refused and the footer says `too large`.
+
+## Change anything
+
+Every binding is configurable, including the prefix itself:
+
+```toml
+[keys]
+prefix = "ctrl+a"
+```
+
+## Going prefix-free
+
+You can bind Herdr actions to direct chords that need no prefix at all. The hard part is knowing which chords are safe, because terminals, shells, and desktop environments already own most of the keyboard.
+
+Any chord works as a binding: `ctrl+j`, `alt+k`, whatever fits your hands. But a chord has to survive three layers before Herdr sees it: your operating system, your outer terminal (Ghostty, iTerm2, and others ship their own defaults), and the programs running inside the pane. `ctrl+j` reaches Herdr fine, but shells and editors treat it as enter. `alt+k` is free on Linux, but macOS composes it into a special character in most terminals. If you pick chords from these families, double-check them against your own terminal and OS shortcuts.
+
+We mapped the default keybindings of Ghostty, iTerm2, Terminal.app, kitty, WezTerm, Alacritty, Warp, Windows Terminal, GNOME Terminal, and Konsole, plus the global shortcuts of GNOME and KDE. One modifier family is almost untouched everywhere: `ctrl+alt`. Terminals leave it free, it is not affected by the macOS option-key composing behavior that blocks plain `alt` chords, and it transmits even in terminals without a modern keyboard protocol. It is a safe default, but the choice is yours.
+
+This setup keeps the prefix bindings working and adds direct chords on top:
+
+```toml
+[keys]
+focus_pane_left = ["prefix+h", "ctrl+alt+h"]
+focus_pane_down = ["prefix+j", "ctrl+alt+j"]
+focus_pane_up = ["prefix+k", "ctrl+alt+k"]
+focus_pane_right = ["prefix+l", "ctrl+alt+l"]
+previous_tab = ["prefix+p", "ctrl+alt+["]
+next_tab = ["prefix+n", "ctrl+alt+]"]
+new_tab = ["prefix+c", "ctrl+alt+c"]
+split_vertical = ["prefix+v", "ctrl+alt+d"]
+split_horizontal = ["prefix+minus", "ctrl+alt+shift+d"]
+zoom = ["prefix+z", "ctrl+alt+z"]
+```
+
+A few `ctrl+alt` chords are taken elsewhere. Avoid these:
+
+| Chord | Owned by |
+| --- | --- |
+| `ctrl+alt+arrows` | GNOME workspace switching, Ghostty and Konsole defaults |
+| `ctrl+alt+t` | "Launch terminal" on Ubuntu and Fedora |
+| `ctrl+alt+l` / `ctrl+alt+a` | KDE lock screen / attention window |
+| `ctrl+alt+s` / `ctrl+alt+u` | Konsole |
+| `ctrl+alt+f1..f12` | Linux virtual console switching |
+
+If a direct chord does nothing, your terminal or desktop environment consumed it before Herdr could see it. Rebind either side: free the chord in the terminal's settings, or pick another chord in Herdr.

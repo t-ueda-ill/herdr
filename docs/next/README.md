@@ -101,7 +101,7 @@ container** menu.
 
 Container commands are unsupported on Windows hosts. After a server restart,
 restoring a container pane starts a host shell; it does not reconnect to the
-container automatically. See the [container CLI reference](website/src/content/docs/cli-reference.mdx#containers)
+container automatically. See the [container CLI reference](docs/next/website/src/content/docs/cli-reference.mdx#containers)
 for options and limitations.
 
 ## Updates
@@ -118,12 +118,12 @@ is unavailable.
 
 ## Documentation
 
-- [Quick start](website/src/content/docs/quick-start.mdx)
-- [Keyboard controls](website/src/content/docs/keyboard.mdx)
-- [Configuration](website/src/content/docs/configuration.mdx)
-- [CLI reference, including container commands](website/src/content/docs/cli-reference.mdx)
-- [Session state and restoration](website/src/content/docs/session-state.mdx)
-- [Socket API](website/src/content/docs/socket-api.mdx)
+- [Quick start](docs/next/website/src/content/docs/quick-start.mdx)
+- [Keyboard controls](docs/next/website/src/content/docs/keyboard.mdx)
+- [Configuration](docs/next/website/src/content/docs/configuration.mdx)
+- [CLI reference, including container commands](docs/next/website/src/content/docs/cli-reference.mdx)
+- [Session state and restoration](docs/next/website/src/content/docs/session-state.mdx)
+- [Socket API](docs/next/website/src/content/docs/socket-api.mdx)
 
 These links point to the working documentation for this checkout under
 `docs/next`; it can include changes that have not been released. See the
@@ -146,16 +146,16 @@ just check
 
 On Windows, `just build` also packages the app-local ConPTY runtime. On Unix,
 `just check` includes Windows cross-compilation, which requires the SDK setup
-described in [AGENTS.md](../../AGENTS.md#testing).
+described in [AGENTS.md](AGENTS.md#testing).
 
-Read [AGENTS.md](../../AGENTS.md) before changing the repository and
-[CONTRIBUTING.md](../../CONTRIBUTING.md) before submitting issues or pull requests.
+Read [AGENTS.md](AGENTS.md) before changing the repository and
+[CONTRIBUTING.md](CONTRIBUTING.md) before submitting issues or pull requests.
 Fork release procedures are documented in
-[AGENTS.md](../../AGENTS.md#release-channels-t-ueda-illherdr-fork).
+[AGENTS.md](AGENTS.md#release-channels-t-ueda-illherdr-fork).
 
 ## License and origin
 
-Herdr is distributed under the [Apache License, Version 2.0](../../LICENSE).
+Herdr is distributed under the [Apache License, Version 2.0](LICENSE).
 This fork is derived from [herdrdev/herdr](https://github.com/herdrdev/herdr);
 the upstream project and its contributors retain their rights in their work.
 Bundled third-party components retain their respective licenses and notices,

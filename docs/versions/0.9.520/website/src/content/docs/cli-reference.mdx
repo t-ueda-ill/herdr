@@ -18,7 +18,7 @@ herdr --default-config        # print default config
 herdr update                  # download and install from the configured channel
 herdr completion zsh          # generate a zsh completion script
 herdr channel show            # print stable or preview
-herdr channel set preview     # opt into preview builds
+herdr channel set preview     # rejected: this fork publishes stable releases only
 herdr channel set stable      # return a direct install to stable
 herdr --version               # print version
 ```
@@ -26,8 +26,11 @@ herdr --version               # print version
 Optional launch and update settings:
 
 - Add `--session <name>` to use a named session instead of the default.
+- Add `--ssh <file>` to open the session's ssh hosts through only that ssh config, for example `herdr --session prod --ssh ~/.ssh/prod-config`. The session remembers the file, so later launches without `--ssh` keep it; `--ssh none` returns to ssh's own defaults. Herdr passes the file as `ssh -F`, which skips `~/.ssh/config` and the system config. To add the file on top of them instead, end it with `Match all` followed by `Include ~/.ssh/config`; ssh keeps the first value it reads, so entries before the `Include` win. A running server keeps its file: stop it before switching (`herdr server stop`, or `herdr session stop <name>` for a named session). `--ssh` cannot be combined with `--remote`.
+- Add `--log <dir>` to record what every pane prints, for example `herdr --session prod --log ~/logs`. Each pane opening, including after a server restart, starts a new file `<dir>/<session>/<space>-<local start time>-pane-<n>.cast.gz`, where the space is the workspace's chosen label, else the pane's container or SSH host, else the workspace folder's label: asciicast v2 compressed with gzip, so `zless` and `zcat` read it, even while it is still being written (up to about one second behind). A file that grows past 64 MiB continues in `….2.cast.gz` and so on. To replay one, decompress it first: `gunzip -k FILE.cast.gz && asciinema play FILE.cast`. The local date and time is written as a marker at the first event of each minute, and `herdr log show FILE` prints the recording with the local date and time in front of every event, such as `[2026/11/25 10:30:12.250] o "$ ls\r\n"`; add `--time-format FORMAT` to spell it differently once. The file name and the time format are set under [`[log]`](/docs/configuration#pane-recordings). New folders are created readable by you only, and files are created with mode `0600`. Add `--log-input` as well to record what is typed, pasted, or sent to panes through the API; this keeps passwords typed at prompts that do not echo, so it is off by default. Input is timed when Herdr queues it for the pane, which can be a few milliseconds before the pane receives it. The session remembers the choice, so later launches without `--log` keep recording; `--log none` stops. A running server keeps its choice: stop it with `herdr server stop` before switching. When the disk cannot keep up, bytes are dropped instead of slowing the pane, and the file gets a marker event with the count. While the session records, the sidebar heading shows `● rec`, or `● rec failed` once a pane's recording stopped; `herdr pane get` shows the pane's file and the error under `recording`. Herdr does not delete old recordings. `--log` cannot be combined with `--remote`. This is unrelated to `herdr.log`, Herdr's own diagnostic log.
 - Add `--remote-keybindings server` to remote attach to use server keybindings instead of local ones.
 - Experimental live handoff requires explicit `--handoff` on `herdr --remote` or `herdr update`. It is not the normal setup or connection path; see [Updates](/docs/install/#update).
+- Add `--json` to `herdr update` to print one JSON object on stdout when it ends, for tools that run the update for you; progress stays on stderr, and the exit status does not change. `status` is `updated`, `up_to_date`, `deferred` (a newer release was not installed because a running session had to stop first), `managed` (a package manager owns the install; `install_command` says how it updates), or `failed` (with `error`). `live_handoff` says whether this machine can hand panes off. Each entry in `sessions` names a running session or server, the version it ran before (`previous_version`), and its `outcome`, such as `live_handoff_complete` or `failed_handoff_old_server_kept`. A failed handoff still exits 0, so read `outcome`; its `error` says why, and `recovery_command` is what to run on that machine to finish the update.
 
 Status commands:
 
@@ -191,7 +194,7 @@ Git rejects repositories owned by another user by default. If you have independe
 
 ```bash
 herdr tab list [--workspace <workspace_id>]
-herdr tab create [--workspace <workspace_id>] [--container REF] [--ssh HOST] [--cwd PATH] [--label TEXT] [--env KEY=VALUE] [--focus] [--no-focus]
+herdr tab create [--workspace <workspace_id>] [--container REF] [--ssh HOST] [--inherit [--from-pane PANE]] [--cwd PATH] [--label TEXT] [--env KEY=VALUE] [--focus] [--no-focus]
 herdr tab get <tab_id>
 herdr tab focus <tab_id>
 herdr tab rename <tab_id> <label>
@@ -201,6 +204,8 @@ herdr tab close <tab_id>
 A tab is another terminal layout inside a workspace. Without `--workspace`, `tab create` uses the active workspace and fails if none exists. Its JSON response exposes `.result.tab.tab_id` and `.result.root_pane.pane_id`. Closing a workspace's last tab also closes the workspace, matching the TUI close-tab action. If `confirm_close` is enabled and closing the tab would also close a whole worktree group, `tab close` returns a `confirmation_required` error instead.
 
 With `ui.confirm_close` enabled, the TUI asks for confirmation before closing a workspace's last tab or its only pane from a keybinding or the tab/pane menu. Ordinary pane closes and CLI/API closes remain immediate.
+
+`tab create` and `pane split` open a host shell. With `--inherit`, the new shell starts where the source pane runs now: in the same container, over the same ssh host, or on the same remote Docker host. `--from-pane PANE` names the source of `tab create --inherit`; without it, the source is the focused pane of the target workspace. For `pane split --inherit`, the source is the pane being split. A source that runs on the host gives a host shell, as without the flag. The new shell starts in the source's original directory, not in the directory the source has since changed to, and `--cwd` is a host directory: for a container on this host it is mapped through the container's bind mounts to choose the working directory, as in `--container`, and for ssh and remote Docker sources it only sets the directory of the local `ssh` process. `--inherit` cannot be combined with `--ssh` or `--container`, and `--from-pane` needs `--inherit`. See [Opening where a pane runs](/docs/socket-api/#opening-where-a-pane-runs) in the socket API.
 
 Workspace and tab creation, and pane splitting, leave focus unchanged by default. `--focus` selects the new layout; `--no-focus` states the default explicitly. Without `--cwd`, new terminals follow the configured `terminal.new_cwd` policy, which follows the source pane or workspace by default. Each `--env KEY=VALUE` adds or replaces that variable in the new root shell.
 
@@ -219,14 +224,17 @@ herdr pane resize --direction left|right|up|down [--amount FLOAT] [--pane ID|--c
 herdr pane zoom [<pane_id>|--pane ID|--current] [--toggle|--on|--off]
 herdr pane rename <pane_id> <label>|--clear
 herdr pane input [<pane_id>|--pane ID|--current] --right-click herdr|pane
-herdr pane split [<pane_id>|--pane ID|--current] --direction right|down [--ratio FLOAT] [--container REF] [--ssh HOST] [--cwd PATH] [--env KEY=VALUE] [--right-click herdr|pane] [--focus] [--no-focus]
+herdr pane split [<pane_id>|--pane ID|--current] --direction right|down [--ratio FLOAT] [--container REF] [--ssh HOST] [--inherit] [--cwd PATH] [--env KEY=VALUE] [--right-click herdr|pane] [--focus] [--no-focus]
 herdr pane swap --direction left|right|up|down [--pane ID|--current]
 herdr pane swap --source-pane ID --target-pane ID
 herdr pane move <pane_id> --tab <tab_id> --split right|down [--target-pane ID] [--ratio FLOAT] [--focus|--no-focus]
 herdr pane move <pane_id> --new-tab [--workspace ID] [--label TEXT] [--focus|--no-focus]
 herdr pane move <pane_id> --new-workspace [--label TEXT] [--tab-label TEXT] [--focus|--no-focus]
 herdr pane close <pane_id>
+herdr pane reconnect <pane_id>
 ```
+
+When the `ssh` or `docker` process of an SSH or container pane exits with an error or a signal, the pane stays with what that process printed and shows `disconnected (exit N) · ↵ reconnect · close` on its last line. Press Enter or click `reconnect` to connect again, or click `close`. `pane reconnect` does the same from scripts and returns `pane_not_disconnected` for any other pane. A clean `exit` still closes the pane.
 
 For pane commands that accept `--current`, Herdr uses the calling pane's
 `HERDR_PANE_ID` when the command runs inside a Herdr pane. For `pane split`,
@@ -300,9 +308,18 @@ herdr pane release-agent <pane_id> \
 
 `report-agent-session` updates native session identity without reporting lifecycle state. `release-agent` ends that source's lifecycle authority when its agent process exits.
 
+```bash
+herdr pane declare-agent <pane_id> <AGENT>
+herdr pane declare-agent <pane_id> --clear
+```
+
+`declare-agent` names the agent that runs inside an SSH or container pane and allows `agent prompt` and `agent send-keys` for it. Herdr cannot see that agent's process, and the in-band announcement can be forged, so input stays refused with `agent_off_host_undeclared` until you declare it. A local pane returns `pane_not_off_host`. See [Agents on other machines](/docs/agents/#agents-on-other-machines) for when a declaration ends.
+
 Arguments after `--` are the command Herdr runs to resume this session after a server restart. The first argument must be a plain command name on `PATH`, and no argument may contain an apostrophe.
 
 `pane get`, `pane list`, `agent get`, and `agent list` include a read-only `agent_session` object when an official integration has reported a native session reference. If no native session reference is stored, the field is omitted.
+
+They also include `location`, where the pane's shell runs: `{ "id", "kind", "ssh_host"?, "container"? }`. `kind` and the two names match `location` in `pane.directory.*` results. `id` is `local`, `ssh:<alias>`, `container:<ref>`, or `ssh:<alias>/container:<ref>` for a container reached through an ssh host. `<ref>` is the container name, or `project/service` for a Compose container, so it can contain `/`. `herdr agent list --location <id>` keeps the agents at that location; `ssh:<alias>` also keeps the containers reached through that host.
 
 Those commands include `foreground_cwd` when Herdr can resolve the cwd of the foreground process controlling the pane. The `cwd` field remains the pane/workspace cwd used for labels and follow-cwd behavior.
 
@@ -333,6 +350,44 @@ Metadata text is normalized before storage. Herdr trims surrounding whitespace, 
 
 `--source` and `--applies-to-source` must be 80 characters or fewer and may contain only ASCII letters, digits, colon, dot, underscore, and hyphen. `--ttl-ms` makes metadata expire automatically and must be between `1` and `86400000` milliseconds. Omit it for metadata that should stay until replaced, cleared, or the pane closes. `--seq` lets Herdr ignore stale reports from the same `--source`; stale reports are accepted by the API but ignored by pane state. A pane or workspace accepts sequenced token reports from at most 32 distinct sources during its lifetime; clearing or expiry does not release those source slots.
 
+## Files
+
+```bash
+herdr directory list [--workspace ID] [--pane ID] [--path PATH] [--trust-repository] [--json]
+herdr directory index [--workspace ID] [--pane ID] [--path PATH] [--trust-repository] [--json]
+herdr pane open-editor [--workspace ID] [--pane ID] --path PATH
+```
+
+These commands read the server's filesystem. Without `--pane` or `--workspace`, they start from the focused pane of the focused workspace. The starting directory is the host directory a plain `tab create` would open in from that pane; for an ssh or container pane, it is the launch directory on the host.
+
+`directory list` prints one directory, by default the starting directory, with `/` after directories and `@` after symlinks. Directories come first, then names in case-insensitive order. `.git` and names that are not valid UTF-8 are never listed, and at most 2,000 entries are returned. `directory index` prints the tracked and untracked, non-ignored files of the Git repository containing that directory, relative to the repository root, up to 50,000 files; outside a repository it prints nothing. Notes about truncation or a Git failure go to stderr. `--json` prints the raw response instead; see [Files](/docs/socket-api/#files) in the socket API.
+
+Relative `--path` values resolve against the current directory; with `--machine`, `--path` must be absolute. Git runs with a 5-second deadline. When Git is missing, refuses the repository, or times out, the command still succeeds and reports the Git error. As with [worktrees](#worktrees), pass `--trust-repository` to trust a repository owned by another user for that command only.
+
+`pane open-editor` opens the file with `${EDITOR:-vi}` from the pane's shell environment, in a zoomed overlay pane over the target. Quitting the editor closes the overlay and restores the previous focus and zoom. The target must be the focused pane of the active workspace and have a running shell, and directories are rejected.
+
+Upload local files into the environment a pane's shell sees:
+
+```bash
+herdr pane upload <pane_id> <path>... [--dest DIR] [--on-conflict fail|rename|replace] [--json]
+```
+
+`pane upload` copies local files and folders, recursively, into a host, container, or SSH pane's environment. Relative paths start in the current directory, at most 1,024 paths are accepted, and two paths may not share a last name. Without `--dest`, the files go to the pane's working directory as its shell last reported it, then the container's working directory, then the remote home directory. Everything is staged in a hidden `.herdr-upload-*` directory beside the destination and published at once, so a failed or interrupted upload leaves nothing behind. Executable bits and modification times are kept, symbolic links are sent as links without being followed, and FIFOs, sockets, and devices are skipped. Files are owned by the user the pane connects as (`-u` for a container).
+
+`--on-conflict` decides what happens when a name already exists in the destination: `fail` (the default) publishes nothing and exits 3, `rename` publishes `name (1).ext`, and `replace` replaces the existing file or directory. The command prints each published absolute path on its own line, or the finish result with `--json`. It exits 0 on success, 1 on any other error, and 130 when interrupted with Ctrl-C, which cancels the upload. An SSH pane needs SSH connection sharing (ControlMaster), as for clipboard images; without it the upload is refused with a hint instead of opening another connection. Windows hosts return `platform_unsupported` for container and SSH panes.
+
+Download files and folders from the environment a pane's shell sees to this machine:
+
+```bash
+herdr pane download <pane_id> <path>... [--dest DIR] [--on-conflict rename|fail|replace] [--json]
+```
+
+`pane download` copies files and folders, recursively, from a host, container, or SSH pane's environment into a local directory. Each `<path>` is absolute inside the pane's environment and is never joined with the current directory; at most 1,024 paths are accepted, and two paths may not share a last name (or differ only in case). `--dest` defaults to the current directory, not to `~/Downloads` as in the TUI. Everything is staged in a hidden `.herdr-upload-*` directory inside the destination and published at once, so a failed or interrupted download leaves nothing behind. Executable bits and modification times are kept, a path you name that is a symbolic link is followed, links inside folders are kept as links, and FIFOs, sockets, and devices are skipped. A file that changes while it is read fails the download with `download_source_changed`.
+
+`--on-conflict` decides what happens when a name already exists in the destination: `rename` (the default) publishes `name (1).ext`, `fail` publishes nothing and exits 3, and `replace` replaces the existing file or directory. The command prints each published absolute path on its own line, or `{ "destination", "paths", "warnings" }` with `--json`. It exits 0 on success, 1 on any other error, and 130 when interrupted with Ctrl-C, which cancels the download. An SSH pane needs SSH connection sharing (ControlMaster), as for uploads. Windows hosts return `platform_unsupported` for container and SSH panes.
+
+In the TUI, press `keys.open_files` (`prefix+f` by default), choose `open files` from the global menu, or choose `Browse files...` from a workspace's right-click menu to browse the same listing; see [Keyboard](/docs/keyboard/#file-viewer). A server too old for these methods, or one running on Windows, shows an `Action unavailable` notice instead. Windows hosts return `platform_unsupported` to these commands.
+
 ## Containers
 
 ```bash
@@ -354,7 +409,7 @@ herdr workspace create --container REF --ssh HOST [--label TEXT]
 
 Add `--ssh HOST` to `--container` or `container list` to use the Docker on a remote host instead of the local one. `HOST` is a `Host` alias from `~/.ssh/config`. Herdr runs the `docker` CLI over ssh through the same shared connection that [ssh panes](#ssh-hosts) use, so a key-based login or an already-shared connection is required: open an ssh pane to the host first otherwise. Listed containers carry the host and never a `workspace_id`. The working directory is the `herdr.workdir` label, otherwise the container's `WorkingDir`; no bind-mount mapping applies.
 
-In the TUI, choose `open container` from the global menu, or bind `keys.open_container_workspace` (unset by default), to pick a running container. `/` filters, Enter opens a shell in the container in a new focused workspace named after the container, and Esc closes the picker. A server too old to list containers shows an `Action unavailable` notice instead.
+In the TUI, choose `open container` from the global menu or `container…` under `new` at the bottom of the spaces sidebar, or bind `keys.open_container_workspace` (unset by default), to pick a running container. Clicking `new` lists `local` (a workspace on the server, as before), `ssh host…` and `container…`; an item the server cannot open is greyed out. The picker first asks where Docker runs (this machine or an ssh host from `~/.ssh/config`), skipping that step on a server without `ssh.hosts`; Esc steps back from the container list to the host list. Typing filters, Enter opens a shell in the container in a new focused workspace named after the container, and Esc closes the picker. The spaces sidebar shows such a workspace as `[c] host@container:pwd` (`local` for this machine's Docker), where `pwd` is the directory the shell reports through OSC 7 and is left out until it reports one. A workspace you rename keeps your name behind the `[c] ` prefix. A server too old to list containers shows an `Action unavailable` notice instead.
 
 ```bash
 herdr container list
@@ -363,7 +418,7 @@ herdr tab create --container myapp/web --label web
 
 An unknown or stopped container returns `container_not_found`. A missing Docker CLI, a failing daemon, or a call that exceeds 5 seconds returns `container_unavailable`. Windows hosts return `platform_unsupported`.
 
-Session restore keeps the container reference but starts a plain host shell; re-attaching is not implemented yet. `agent start --container` is not supported.
+After a server restart, a restored container pane enters its container again. Herdr uses the saved container while it runs, otherwise the one its name or compose service runs now, and opens the shell in the directory it last reported. `agent start --container` is not supported.
 
 ## SSH hosts
 
@@ -374,7 +429,7 @@ herdr pane split --ssh HOST [<pane_id>|--pane ID|--current] --direction right|do
 herdr ssh hosts [--json]
 ```
 
-`--ssh HOST` opens the new shell on a remote host over SSH instead of on the local machine. `HOST` is a `Host` alias from your `~/.ssh/config`, optionally written as `user@alias`. Combined with `--container`, it only names the host whose Docker holds the container, see [Containers](#containers). The pane runs `ssh -C -S <herdr control path> -o ControlMaster=auto -o ControlPersist=600 -t HOST`, so your own SSH config applies unchanged: Herdr does not pass `-F`. Password, passphrase, and host-key prompts appear in the pane. `HERDR_*` environment variables are not forwarded to the remote shell; `ssh` itself sends `TERM`. The remote host does not need Herdr installed, unlike [saved SSH machines](#saved-ssh-machines) and `herdr --remote`, which run a Herdr server remotely.
+`--ssh HOST` opens the new shell on a remote host over SSH instead of on the local machine. `HOST` is a `Host` alias from your `~/.ssh/config`, optionally written as `user@alias`. Combined with `--container`, it only names the host whose Docker holds the container, see [Containers](#containers). The pane runs `ssh -C -S <herdr control path> -o ControlMaster=auto -o ControlPersist=600 -t HOST`, so your own SSH config applies unchanged: Herdr passes `-F` only for a session started with `--ssh <file>`, and the pane keeps that file across restarts. Password, passphrase, and host-key prompts appear in the pane. `HERDR_*` environment variables are not forwarded to the remote shell; `ssh` itself sends `TERM`. The remote host does not need Herdr installed, unlike [saved SSH machines](#saved-ssh-machines) and `herdr --remote`, which run a Herdr server remotely.
 
 `ssh hosts` lists the literal `Host` aliases of `~/.ssh/config` in file order, as a table with `alias`, `hostname`, and `user` columns (`-` when unknown), or the raw response with `--json`. Patterns containing `*` or `?` and negated `!` patterns are skipped. `Include` is followed; relative paths resolve against `~/.ssh/` and globs are allowed. An empty config prints `No ssh hosts in ~/.ssh/config.`. Errors are printed as the JSON error on stderr.
 
@@ -383,18 +438,53 @@ herdr ssh hosts
 herdr tab create --ssh deploy@prod --label prod
 ```
 
-Only aliases present in `~/.ssh/config` can be opened; an unknown name is rejected before any pane is created. Pane info from `pane get` and `pane list` carries `ssh_host`, the alias without any `user@` prefix. Session restore keeps the SSH host, but after a server restart the pane starts a plain local shell and keeps `ssh_host`; Herdr does not reconnect automatically. Windows hosts return `platform_unsupported`.
+Only aliases present in `~/.ssh/config` can be opened; an unknown name is rejected before any pane is created. Pane info from `pane get` and `pane list` carries `ssh_host`, the alias without any `user@` prefix. After a server restart, a restored SSH pane logs in again and opens in the directory its shell last reported. Windows hosts return `platform_unsupported`.
 
-In the TUI, choose `open ssh host` from the global menu, or bind `keys.open_ssh_workspace` (unset by default), to pick an alias from the same list. `/` filters, Enter opens the host in a new focused workspace named after the alias, and Esc closes the picker. A server too old to list SSH hosts shows an `Action unavailable` notice instead.
+In the TUI, choose `open ssh host` from the global menu or `ssh host…` under the spaces sidebar's `new`, or bind `keys.open_ssh_workspace` (unset by default), to pick an alias from the same list. `/` filters, Enter opens the host in a new focused workspace named after the alias, and Esc closes the picker. The spaces sidebar shows it as `[s] alias:pwd`, with the same OSC 7 rule and the same treatment of renamed workspaces. A server too old to list SSH hosts shows an `Action unavailable` notice instead.
 
 Clipboard images pasted into an SSH pane are copied over the pane's own SSH connection, so they require SSH connection sharing (ControlMaster); without it, the paste is rejected with a notice.
+
+## Previews
+
+```bash
+herdr preview start ROOT [--entry PATH] [--pane PANE] [--open] [--json]
+herdr preview list [--json]
+herdr preview stop PREVIEW_ID [--json]
+```
+
+`preview start` serves the folder `ROOT` to a browser on this machine, like a live server: the Herdr server listens on a random `127.0.0.1` port, and an open page reloads when a file under `ROOT` is added, removed, or written. It prints the preview id and a URL; `--open` also opens the URL in the default browser. The URL carries a session token as its first path segment (`http://127.0.0.1:PORT/TOKEN/...`), so treat it as a secret. Herdr sets no cookie, because a browser sends loopback cookies to every port of `127.0.0.1`. A root-absolute link such as `/style.css` on a preview page is redirected under the token, because the browser names that page as its referrer; responses carry `Referrer-Policy: same-origin`, so the token never leaves the preview. Requests without the token, or with a `Host` other than `127.0.0.1`, `localhost`, or `[::1]` on that port, are refused; a refused page says to copy the full address from the `url` column of `herdr preview list`, or to open the preview from `previews`. `--entry` names the file or folder the URL opens (default `ROOT`); a folder serves its `index.html`, or lists its entries when it has none (see [`[preview]`](/docs/configuration#browser-previews)). `--open` tries each browser opener in turn and fails with the reasons when none opened. On this host, relative paths resolve against the current directory.
+
+With `--pane PANE` whose shell runs in a container or over SSH, `ROOT` and `--entry` are absolute paths there, and every file is read in that environment with POSIX `sh`, like the off-host file workbench; nothing needs to be installed there. A link that leads outside `ROOT` is refused. Starting the same `ROOT` in the same place again returns the running preview. At most 5 previews run at once: starting a sixth stops the one started earliest.
+
+Opened as a page, Markdown, Mermaid (`.mmd`), CSV, TSV, JSON, YAML, TOML, and common source files are rendered by Herdr's viewer: Markdown with tables, task lists, footnotes, heading anchors, highlighted code, and `mermaid` blocks as diagrams. The viewer page runs only Herdr's own scripts, so script tags and inline handlers inside a Markdown file never run, `<meta>` tags and `referrerpolicy` attributes in it are dropped so it can neither move to another page nor send the token elsewhere, and its images load only from the preview, `https:`, or `data:`; HTML files run their own scripts as usual. HTML, images, PDF, audio, and video are served as they are, with byte ranges for media. Add `?herdr-raw=1` to a URL to get the file's bytes.
+
+`preview list` prints a table with `id`, `port`, `place`, `root`, and `url`, the address of the preview root with its token. `preview stop` stops the server of that preview; previews also end when the Herdr server stops. Change checks run only while a page is open and look only at the files the browser has asked for, including ones that were not found yet, up to 500: every 0.5 seconds on this host, every second in a container or over SSH. Other files under `ROOT`, such as build output, never trigger a reload.
+
+In the TUI, `preview in browser` in the file workbench menus starts a preview of the tree root and opens the chosen file or folder (the root from empty tree space), and the notice line shows the address of the preview root with its token. When no browser opens, Herdr copies the address to the clipboard with OSC 52, shows the whole address on the notice line, and says `browser did not open; URL copied`. It is available only when the Herdr server runs on the same machine as the TUI; with a remote server it says `preview needs the herdr server on this machine`. `previews` in the global menu lists the running previews with their place and address: Enter or a click on `↵ open` opens the selected one in the browser, and Delete or `del stop` stops it. `/` filters by root, place, or port.
+
+## Assists
+
+```bash
+herdr assist start [PANE] [--with claude|codex|copilot] [--right|--below] [--no-focus] [--json]
+herdr assist refresh [PANE] [--json]
+herdr assist list [--json]
+herdr assist products [--json]
+```
+
+`assist start` opens a coding-agent CLI next to a pane so it can advise on what the pane shows. The CLI runs on the machine of the Herdr server, also when the pane's shell runs in a container or over SSH; `assist products` lists the ones found on the server's `PATH` (`claude`, `codex`, `copilot`). `PANE` defaults to the pane the command runs in. `--with` picks the CLI (default: the first found, in that order). Without `--right` or `--below`, a pane at least 120 columns wide gets the assist on its right (two fifths of the width), and a narrower one in its lower half. The new pane is named `assist ▸ <pane name>`. Running `assist start` again for the same pane focuses its open assist.
+
+Herdr writes what the pane shows to `context.md` in a new folder under the temp folder that only the server's user can open, and gives the CLI a one-line prompt that names the file. From a shell that marks its prompts (OSC 133), the file holds the last 3 commands with their output (200 lines each at most) and the prompt that waits for input, with any text typed there but not run yet; otherwise it holds the last 200 lines of the screen, or the screen of an agent. Type into the assist to say what you want to do next.
+
+`assist refresh` writes the file again from the pane's current output and sends the assist a line that tells it to read the file again. It takes the assist or the pane it reads. The assist only advises: Herdr starts `claude` with `--disallowedTools Bash(herdr:*)`, `codex` with `--sandbox read-only`, and `copilot` with `--deny-tool=shell(herdr:*)`. For a pane on a [protected SSH host](/docs/configuration#protected-ssh-hosts), only `claude` can be the assist, and it starts with only `Read`, `Grep`, and `Glob` and no MCP tools. `codex` and `copilot` are refused with `assist_product_not_allowed`, because they would keep the MCP servers you configured. These rules belong to each CLI and are not a security boundary. An assist is not a target for `task submit`. Closing the assist deletes its folder; closing the pane it reads leaves the assist open, and `assist list` then shows it `for a closed pane`. Assists are not kept across a server restart, and stopping the server deletes their folders.
+
+In the TUI, `Ask AI…` in a pane's right-click menu opens an assist for that pane, and `keys.ask_ai` (unset by default) does it for the focused pane. With one CLI on the server it opens at once; with more, a picker lists them with their paths, starting on `ui.assist_product` (`claude`, `codex`, or `copilot`; unset by default). Enter or `↵ open` opens the selected one, and Tab or the placement button cycles `auto`, `right`, and `below`. `Send latest to AI` in the menu of an assist, or of the pane it reads, does `assist refresh`. An assist's own menu has no `Ask AI…`.
 
 ## Agents
 
 For the pane-versus-agent model and complete orchestration examples, see [Agent automation](/docs/agent-automation/).
 
 ```bash
-herdr agent list
+herdr agent list [--location ID]
 herdr agent get <target>
 herdr agent read <target> [--source visible|recent|recent-unwrapped|detection] [--lines N] [--format text|ansi] [--ansi]
 herdr agent send-keys <target> <key> [key ...]
@@ -406,6 +496,8 @@ herdr agent attach <target> [--takeover]
 herdr agent start <name> --kind KIND --pane ID [--timeout MS] [-- <agent-args...>]
 herdr agent explain <target> [--json|--verbose]
 herdr agent explain --file PATH --agent LABEL [--json|--verbose]
+herdr agent usage
+herdr agent report-usage --from claude-statusline [--pane ID]
 ```
 
 Agent targets are either a unique live agent name or the pane ID that currently hosts the agent. Terminal IDs and bare agent-kind labels are not agent targets. Agents started through `agent start` require a name; manually launched agents remain unnamed and use their pane ID.
@@ -422,7 +514,24 @@ A successful start returns only after the expected agent owns the same terminal 
 
 `agent explain` asks the running server to classify the same bottom-buffer detection snapshot used by screen detection, so live output reflects the server's active manifest cache. Because this uses the `agent.explain` socket method, restart or hand off to an updated server after upgrading Herdr before using live explain. Use `--file PATH --agent LABEL` to explain a saved fixture locally instead. The default output shows the agent, final state, manifest source and version, matched rule with its region evidence, and any fallback, skip, or warning reasons. Add `--verbose` for visible evidence flags, cached remote version, local override shadowing, remote update status, and the full evaluated-rules list with matcher and region evidence. Add `--json` for issue reports or tests.
 
+`agent usage` prints the 5-hour and 1-week usage of each account with a running Claude Code or Codex agent: `agent`, `account_label`, `account_id` (once known), `locations`, and `windows` with `window_minutes`, `used_percent`, and `resets_at` in epoch seconds. `agent report-usage --from claude-statusline` reads a Claude statusLine input on stdin and reports its usage for the pane in `HERDR_PANE_ID` or `--pane`. Outside a Herdr pane, or when the input has no usage, it does nothing. See [Agent usage](/docs/configuration/#agent-usage).
+
 Use `pane send-text`, `pane send-keys`, `pane run`, and `terminal attach` for ordinary terminals, servers, tests, shells, or low-level terminal control. Use `pane run` when you want to submit a command with Enter.
+
+## Tasks
+
+A task is a prompt that Herdr follows after it sends it. See [Socket API](/docs/socket-api/#prompt-tasks) for the states.
+
+```bash
+herdr task submit <target> <text> [--key KEY] [--result-file] [--wait] [--until STATE]... [--timeout MS]
+herdr task get <task_id>
+herdr task list [--location ID] [--tree]
+herdr task wait <task_id> [--until STATE]... [--timeout MS]
+herdr task cancel <task_id>
+herdr task result <task_id>
+```
+
+`agent prompt --wait` keeps its behavior: it does not track turns, so the end of a turn that was already running can satisfy it. Use `task submit --wait` to follow the turn of the prompt you sent. `task submit` takes the same target as `agent prompt` and refuses what it refuses. A working agent keeps the task `queued` until it is `idle` or `done`. With `--wait`, the command waits until the task finishes, or until it reaches a state given with `--until` (`running` or `needs_input`, for example). It prints the task and exits with 0 when the task is `completed` or at a requested state, and with 1 when it ended `stalled`, `lost`, or `cancelled`. A `--timeout` that runs out returns the `timeout` error and leaves the task running. `task cancel` works only while the task is `queued`. With `--key`, running the same `task submit` again prints the first task instead of sending the prompt twice, so a script can retry after a dropped connection or a `--timeout`. Use a new key for a new attempt. `task result` prints the result of a finished task: the file that `--result-file` asked the agent to write, or else the last 40 lines of its pane when the task ended. `source` in the output tells which. A `task submit` run inside a Herdr pane records that pane as the requester, and `task list --tree` prints each task under the task or pane that asked for it.
 
 ## Direct terminal attach
 
@@ -514,7 +623,20 @@ herdr integration uninstall cursor
 herdr integration uninstall mastracode
 herdr integration uninstall grok
 herdr integration status [--outdated-only]
+herdr integration remote-shell [--shell bash|zsh|fish|sh]
+herdr integration prompt-marks [--shell bash|zsh|fish]
 ```
+
+## Agent skill
+
+```bash
+herdr skill install [<target>...] [--force]
+herdr skill uninstall [<target>...]
+herdr skill status
+herdr skill print
+```
+
+Targets are `claude`, `agents`, `opencode`, `cursor`, `copilot`, and `gemini`. `agents` writes `~/.agents/skills`, which Codex, Pi, and other agents following the shared Agent Skills layout read. Without targets, `skill install` writes the release-matched skill for every agent whose config directory exists, and `skill uninstall` removes only copies Herdr wrote. Herdr records which copies it installed and leaves the rest in place: a symlinked skill, such as one from `npx skills add`, a copy Herdr did not install, and a copy changed after Herdr installed it. `skill install --force` replaces any of them; `skill uninstall` with a named target removes only the symlink. See [Agent skill file](/docs/agent-skill/).
 
 ## Plugins
 
