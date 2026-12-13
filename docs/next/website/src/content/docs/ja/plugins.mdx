@@ -381,9 +381,11 @@ file = "layouts/review.toml"
 レイアウトの `file` はプラグインのフォルダーの中に置きます。herdr-gpui は、
 表示しているマシンのビューとレイアウトを読みます。クライアントは
 `plugin.view.read`、`plugin.view.select`、`plugin.layout.list`、
-`plugin.layout.read` のソケットメソッドを使います。Herdr のリポジトリの
-`examples/plugins/board-views` に、2 種類のビューとレイアウトを持つサンプルの
-プラグインがあります。
+`plugin.layout.read` のソケットメソッドを使います。Herdr のリポジトリには
+サンプルのプラグインが 2 つあります。`examples/plugins/board-views` は 2 種類の
+ビューとレイアウトの例です。`examples/plugins/agent-desk` は、herdr のエージェント
+一覧（クリックでフォーカス）とフォーカス中のペインの最近のコミットを、スペースを
+右に置いたレイアウトで表示します。
 
 ### レイアウトファイル
 

@@ -525,5 +525,16 @@ children = [
             layout.shown_plugin_views(&|_| None),
             vec![("example.board".to_string(), "prs".to_string())]
         );
+        let desk = parse_layout(include_str!(
+            "../../../../examples/plugins/agent-desk/layouts/desk.toml"
+        ))
+        .expect("the agent desk layout reads");
+        assert_eq!(
+            desk.shown_plugin_views(&|_| None),
+            vec![
+                ("example.agent-desk".to_string(), "agents".to_string()),
+                ("example.agent-desk".to_string(), "commits".to_string()),
+            ]
+        );
     }
 }

@@ -387,8 +387,10 @@ When `on_select` names an action, a click on an item runs that action with
 A layout `file` must be inside the plugin folder. herdr-gpui reads the views and
 layouts of the machine it shows. Clients use the `plugin.view.read`,
 `plugin.view.select`, `plugin.layout.list`, and `plugin.layout.read` socket
-methods. The `examples/plugins/board-views` folder in the Herdr repository is a
-sample plugin with both kinds of view and a layout.
+methods. The Herdr repository has two sample plugins: `examples/plugins/board-views`
+shows both kinds of view and a layout, and `examples/plugins/agent-desk` lists
+herdr's agents (a click focuses one) and the focused pane's recent commits in a
+layout with the spaces on the right.
 
 ### Layout files
 

@@ -3081,13 +3081,20 @@ command = ["sh", "-c", "echo nope >&2; exit 3"]
     }
 
     #[test]
-    fn the_sample_board_plugin_links_without_warnings() {
-        let root =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins/board-views");
-        let plugin = load_plugin_manifest(&root.display().to_string(), true).expect("sample links");
-        assert_eq!(plugin.warnings, Vec::<String>::new());
-        assert_eq!(plugin.views.len(), 2);
-        assert_eq!(plugin.layouts[0].file, "layouts/review.toml");
+    fn the_sample_plugins_link_without_warnings() {
+        for (folder, layout) in [
+            ("board-views", "layouts/review.toml"),
+            ("agent-desk", "layouts/desk.toml"),
+        ] {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("examples/plugins")
+                .join(folder);
+            let plugin =
+                load_plugin_manifest(&root.display().to_string(), true).expect("sample links");
+            assert_eq!(plugin.warnings, Vec::<String>::new(), "{folder}");
+            assert_eq!(plugin.views.len(), 2, "{folder}");
+            assert_eq!(plugin.layouts[0].file, layout);
+        }
     }
 
     #[test]

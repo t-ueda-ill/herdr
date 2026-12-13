@@ -1,0 +1,64 @@
+# Agents and commits on the left, the terminal as a card in the middle, and
+# the spaces and files on the right, with gaps between the panels. Every
+# boundary drags.
+title = "Agent desk"
+
+[colors]
+accent = "#e0a458"
+
+[root]
+type = "column"
+
+[[root.children]]
+view = "builtin:title_bar"
+
+[[root.children]]
+type = "row"
+id = "desk"
+resizable = true
+gap = 8
+padding = 8
+
+  [[root.children.children]]
+  type = "column"
+  id = "board"
+  size = { px = 300 }
+  resizable = true
+  gap = 8
+  children = [
+    { type = "stack", id = "agents-card", tabs = true, background = "panel", radius = 8, border = { width = 1, color = "border" }, children = [
+      { id = "agents", title = "Agents", view = "example.agent-desk.agents" },
+    ] },
+    { type = "stack", id = "commits-card", tabs = true, size = { px = 280 }, background = "panel", radius = 8, border = { width = 1, color = "border" }, children = [
+      { id = "commits", title = "Recent commits", view = "example.agent-desk.commits" },
+    ] },
+  ]
+
+  [[root.children.children]]
+  type = "column"
+  id = "work"
+  radius = 8
+  border = { width = 1, color = "border" }
+  children = [
+    { view = "builtin:tabs" },
+    { view = "builtin:main" },
+  ]
+
+  [[root.children.children]]
+  type = "column"
+  id = "rail"
+  size = { px = 260 }
+  background = "rail"
+  radius = 8
+  border = { width = 1, color = "border" }
+  focus_group = "rail"
+  children = [
+    { view = "builtin:layer_switch" },
+    { type = "stack", id = "layer", children = [
+      { type = "column", id = "spaces", children = [{ view = "builtin:spaces" }, { view = "builtin:usage" }] },
+      { id = "files", view = "builtin:files" },
+    ] },
+  ]
+
+[[root.children]]
+view = "builtin:status"
