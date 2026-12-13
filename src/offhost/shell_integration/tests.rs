@@ -1143,7 +1143,141 @@ fn bash_marks_once_when_the_rc_file_already_holds_the_marks() {
 
     // One prompt before `echo one`, one before `exit`.
     assert_eq!(out.matches("\x1b]133;A").count(), 2, "{out:?}");
+    assert!(!out.contains("\x1b]133;B\x07\x1b]133;B"), "{out:?}");
     assert_eq!(out.matches("\x1b]133;C").count(), 2, "{out:?}");
+}
+
+fn assert_commands_typed_ahead_of_the_prompt_reach_the_work_log(
+    shell: &str,
+    rc_file: &str,
+    rc_body: &str,
+) {
+    let out = run_marked_shell(shell, rc_file, rc_body, "echo one\necho two\nexit");
+
+    let commands = crate::recording::commands_in_output(&out, 200);
+
+    assert_eq!(commands[..2], ["echo one", "echo two"], "{out:?}");
+}
+
+#[test]
+fn bash_commands_typed_ahead_of_the_prompt_reach_the_work_log() {
+    if !bash_sends_marks() {
+        return;
+    }
+    assert_commands_typed_ahead_of_the_prompt_reach_the_work_log("bash", ".bashrc", "PS1='$ '\n");
+}
+
+#[test]
+fn bash_commands_reach_the_work_log_when_a_prompt_command_rewrites_the_prompt() {
+    if !bash_sends_marks() {
+        return;
+    }
+    assert_commands_typed_ahead_of_the_prompt_reach_the_work_log(
+        "bash",
+        ".bashrc",
+        "PROMPT_COMMAND='PS1=\"$ \"'\n",
+    );
+}
+
+#[test]
+fn bash_commands_reach_the_work_log_when_the_prompt_fills_the_row() {
+    if !bash_sends_marks() {
+        return;
+    }
+    let prompt = "x".repeat(200);
+    assert_commands_typed_ahead_of_the_prompt_reach_the_work_log(
+        "bash",
+        ".bashrc",
+        &format!("TERM=xterm-256color\nPS1='{prompt}'\n"),
+    );
+}
+
+#[test]
+fn zsh_commands_typed_ahead_of_the_prompt_reach_the_work_log() {
+    if !installed("zsh") {
+        return;
+    }
+    assert_commands_typed_ahead_of_the_prompt_reach_the_work_log("zsh", ".zshrc", "PS1='$ '\n");
+}
+
+#[test]
+fn bash_with_nounset_and_no_prompt_shows_no_error() {
+    if !bash_sends_marks() {
+        return;
+    }
+    let out = run_marked_shell("bash", ".bashrc", "set -u\nunset PS1\n", "echo one\nexit");
+
+    assert!(!out.contains("unbound variable"), "{out:?}");
+}
+
+#[test]
+fn bash_with_a_readonly_prompt_and_errexit_still_runs_commands() {
+    if !bash_sends_marks() {
+        return;
+    }
+    let out = run_marked_shell(
+        "bash",
+        ".bashrc",
+        "set -e\nreadonly PS1='$ '\n",
+        "echo one\nexit",
+    );
+
+    assert!(!out.contains("readonly variable"), "{out:?}");
+    assert_eq!(
+        command_output_at(&out, "one").as_deref(),
+        Some("one"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn zsh_with_a_readonly_prompt_shows_no_error() {
+    if !installed("zsh") {
+        return;
+    }
+    let out = run_marked_shell("zsh", ".zshrc", "readonly PS1='$ '\n", "echo one\nexit");
+
+    assert!(!out.contains("read-only variable"), "{out:?}");
+    assert_eq!(
+        command_output_at(&out, "one").as_deref(),
+        Some("one"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn bash_shows_a_prompt_that_ends_in_a_backslash_unchanged() {
+    if !bash_sends_marks() {
+        return;
+    }
+    let out = run_marked_shell("bash", ".bashrc", "PS1='path\\'\n", "echo one\nexit");
+
+    assert!(out.contains("path\\\x1b]133;B"), "{out:?}");
+}
+
+#[test]
+fn zsh_shows_a_prompt_that_ends_in_a_percent_sign_unchanged() {
+    if !installed("zsh") {
+        return;
+    }
+    let out = run_marked_shell("zsh", ".zshrc", "PS1='100%'\n", "echo one\nexit");
+
+    assert!(out.contains("100%\x1b]133;B"), "{out:?}");
+}
+
+#[test]
+fn zsh_without_prompt_percent_shows_no_mark_delimiters() {
+    if !installed("zsh") {
+        return;
+    }
+    let out = run_marked_shell(
+        "zsh",
+        ".zshrc",
+        "PS1='$ '\nunsetopt PROMPT_PERCENT\n",
+        "echo one\nexit",
+    );
+
+    assert!(!out.contains("%{"), "{out:?}");
 }
 
 fn assert_output_without_a_final_newline_stays_with_its_command(shell: &str, rc_file: &str) {
