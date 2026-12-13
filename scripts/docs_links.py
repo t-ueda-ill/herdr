@@ -10,6 +10,7 @@ import argparse
 import re
 import sys
 import unicodedata
+from urllib.parse import unquote
 from pathlib import Path
 
 
@@ -24,6 +25,7 @@ DOCS_URL = re.compile(
     r"^/(?:(?P<locale>[a-z]{2}(?:-[a-z]{2})?)/)?docs/(?P<slug>[^#?]*)(?:\?[^#]*)?(?:#(?P<anchor>.*))?$"
 )
 FRONTMATTER_LINK = re.compile(r"^\s*(?:-\s+)?link:\s*['\"]?([^'\"\s]+)['\"]?\s*$")
+URL_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 MISPLACED_LOCALE = re.compile(r"^/docs/(?P<locale>[a-z]{2}(?:-[a-z]{2})?)/")
 
 
@@ -120,7 +122,8 @@ def check_docs_links(docs_root: Path, locales: tuple[str, ...] = DEFAULT_LOCALES
     def has_anchor(page: Path, anchor: str) -> bool:
         if page not in slug_cache:
             slug_cache[page] = heading_slugs(page)
-        return anchor in slug_cache[page]
+        # Why decode: a link copied from the browser percent-encodes Japanese.
+        return unquote(anchor) in slug_cache[page]
 
     for path in sorted(docs_root.rglob("*.mdx")):
         locale = page_locale(docs_root, path, locales)
@@ -132,7 +135,7 @@ def check_docs_links(docs_root: Path, locales: tuple[str, ...] = DEFAULT_LOCALES
                 if link[1:] and not has_anchor(path, link[1:]):
                     errors.append(f"{where}: no such heading on this page")
                 continue
-            if link.startswith(("./", "../")):
+            if not link.startswith("/") and not URL_SCHEME.match(link):
                 errors.append(f"{where}: use an absolute {expected_prefix} link")
                 continue
             if MISPLACED_LOCALE.match(link) or (link.startswith("/") and DOCS_URL.match(link) and not link.startswith(expected_prefix)):

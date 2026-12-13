@@ -99,6 +99,29 @@ class DocsLinkTests(unittest.TestCase):
             self.assertEqual(len(errors), 1)
             self.assertIn("./skill/", errors[0])
 
+    def test_url_encoded_anchors_match_their_headings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "ja/install.mdx", "## アップデート\n")
+            write(
+                root,
+                "ja/guide.mdx",
+                "[a](/ja/docs/install/#%E3%82%A2%E3%83%83%E3%83%97%E3%83%87%E3%83%BC%E3%83%88)"
+                " [b](#%E6%89%8B%E9%A0%86)\n\n## 手順\n",
+            )
+
+            self.assertEqual(check_docs_links(root), [])
+
+    def test_bare_relative_links_are_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, "guide.mdx", "[a](missing/) [b](https://example.com/) [c](mailto:a@example.com)\n")
+
+            errors = check_docs_links(root)
+
+            self.assertEqual(len(errors), 1)
+            self.assertIn("missing/", errors[0])
+
     def test_links_inside_code_are_ignored(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
