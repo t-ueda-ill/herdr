@@ -211,14 +211,17 @@ pub(crate) fn render_sidebar(
     } else {
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
-    let nested = super::agent_sidebar::nests_agents(snapshot, config);
+    let nested = super::agent_sidebar::nests_agents(snapshot, config) && !state.agents_elsewhere;
+    // The spaces take the whole sidebar: the agents sit under them, or a
+    // layout lists the agents elsewhere.
+    let whole = nested || state.agents_elsewhere;
     let recording_spaces = super::recording_badge::recording_spaces(snapshot);
-    let (workspace_area, detail_area) = if nested {
+    let (workspace_area, detail_area) = if whole {
         (nested_sidebar_area(area), Rect::default())
     } else {
         crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split)
     };
-    hits.sidebar_section_divider = if nested {
+    hits.sidebar_section_divider = if whole {
         Rect::default()
     } else {
         crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split)
@@ -264,7 +267,7 @@ pub(crate) fn render_sidebar(
         body_height,
     );
     // Nested has no agents heading, so the usage rows sit above the footer.
-    let body = if nested {
+    let body = if whole && !state.usage_elsewhere {
         super::agent_usage_rows::render_above_footer(
             buffer,
             body,
@@ -495,7 +498,7 @@ pub(crate) fn render_sidebar(
     }
 
     let footer_y = workspace_area.bottom().saturating_sub(1);
-    let footer_area = nested_footer_area(workspace_area, nested);
+    let footer_area = nested_footer_area(workspace_area, whole);
     if config.mouse_capture {
         hits.new_workspace = Rect::new(
             workspace_area.x,
@@ -550,11 +553,16 @@ pub(crate) fn render_sidebar(
         }
     }
 
-    if !nested {
+    if !whole {
         super::render_agent_panel(
             buffer,
             detail_area,
             snapshot,
+            if state.usage_elsewhere {
+                &[]
+            } else {
+                &snapshot.agent_usage
+            },
             config,
             state.agent_scroll,
             hits,

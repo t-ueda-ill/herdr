@@ -94,6 +94,9 @@ impl ClientShellState {
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
             reveal_agent_space: &mut self.reveal_agent_space,
             files_layer: false,
+            agents_elsewhere: false,
+            usage_elsewhere: false,
+            tab_numbers: false,
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
         };
@@ -138,7 +141,21 @@ impl ClientShellState {
             // Why before the message, mode bar and notice: they are drawn
             // over the terminals, and the retired cells must not cover them.
             paint_stale_frame(&mut buffer, &stale.frame, layout.pane_surface);
-            if layout.tab_bar.height > 0 {
+            // Why the cut and not the last frame's hits: this frame draws
+            // no layout, so it keeps none.
+            let cut = self.layout_cut(buffer.area.width, buffer.area.height);
+            let tab_options = layout_parts::tab_options(cut.as_deref());
+            if layout.tab_bar.height > 0 && tab_options.vertical {
+                layout_parts::render_tab_column(
+                    &mut buffer,
+                    layout.tab_bar,
+                    snapshot,
+                    tab_options.numbers,
+                    0,
+                    &self.config,
+                    &mut self.hits,
+                );
+            } else if layout.tab_bar.height > 0 {
                 render::render_tab_bar(
                     &mut buffer,
                     layout.tab_bar,
@@ -147,6 +164,7 @@ impl ClientShellState {
                     &mut self.tab_scroll,
                     &mut self.reveal_focused_tab,
                     None,
+                    tab_options.numbers,
                     &mut self.hits,
                 );
             }
@@ -242,6 +260,16 @@ impl ClientShellState {
                     && pending.target.endpoint_id == self.active_endpoint_id
                     && self.navigation_target_valid(&pending.target)
             });
+        let replaced = self.investigation_full_screen()
+            || self.snapshot.is_none()
+            || self.pane_surface.is_none();
+        if replaced {
+            // Why cleared here and not before a `None`: these frames draw no
+            // layout, while a `None` keeps the last frame and its parts.
+            self.layout_hits = None;
+            self.layout_overlay_hits = None;
+            self.layout_view_hits.clear();
+        }
         if self.investigation_full_screen() {
             return self.compose_investigation_only(cols, rows);
         }
@@ -251,6 +279,9 @@ impl ClientShellState {
             if self.layout(cols, rows).files_region.is_some() {
                 return self.compose_investigation_only(cols, rows);
             }
+            // Why closed: this frame draws no layout menu, and an open one
+            // would take keys and presses unseen.
+            self.layout_menu = None;
             return Some(self.compose_unavailable(cols, rows).into());
         }
         let snapshot = self.snapshot.as_deref()?;
@@ -266,6 +297,7 @@ impl ClientShellState {
             return None;
         }
         let layout = self.layout(cols, rows);
+        let cut = self.layout_cut(cols, rows);
         let files_layer = self.files_in_sidebar(&layout);
         if self.last_tab_bar_width != Some(layout.tab_bar.width) {
             self.last_tab_bar_width = Some(layout.tab_bar.width);
@@ -286,6 +318,24 @@ impl ClientShellState {
             _ => (None, None),
         };
         let mut buffer = Buffer::empty(Rect::new(0, 0, cols, rows));
+        if let Some(cut) = cut.as_deref() {
+            // Why only a layout's own `bg`: the shell leaves the background
+            // to the terminal unless a layout names one for its gaps.
+            if let Some(bg) = self
+                .screen_layout
+                .as_ref()
+                .and_then(|shown| shown.background())
+            {
+                let area = buffer.area;
+                buffer.set_style(area, Style::default().bg(bg));
+            }
+            layout_parts::paint_frames(&mut buffer, cut, &self.config.palette);
+        }
+        use crate::screen_layout::model::BuiltinView;
+        let has = |view: BuiltinView| cut.as_deref().and_then(|cut| cut.builtin(view));
+        // Why only the whole sidebar folds: a layout's space list has no
+        // folded form; the layout's own stacks fold instead.
+        let whole_sidebar = cut.is_none() || has(BuiltinView::Sidebar).is_some();
         self.hits = render::render_shell(
             &mut buffer,
             layout,
@@ -303,7 +353,7 @@ impl ClientShellState {
                 tab_scroll: &mut self.tab_scroll,
                 reveal_focused_workspace: &mut self.reveal_focused_workspace,
                 reveal_focused_tab: &mut self.reveal_focused_tab,
-                sidebar_collapsed: self.sidebar_collapsed,
+                sidebar_collapsed: self.sidebar_collapsed && whole_sidebar,
                 sidebar_section_split: self.sidebar_section_split,
                 tab_drag_insert_index,
                 selected_workspace_id: self
@@ -314,10 +364,45 @@ impl ClientShellState {
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
                 reveal_agent_space: &mut self.reveal_agent_space,
                 files_layer,
+                agents_elsewhere: has(BuiltinView::Agents).is_some(),
+                usage_elsewhere: has(BuiltinView::Usage).is_some(),
+                tab_numbers: layout_parts::tab_options(cut.as_deref()).numbers,
                 dragged_workspace_id,
                 workspace_drop_indicator_row,
             },
         );
+        if let Some(cut) = cut.as_deref() {
+            layout_parts::render_parts(
+                &mut buffer,
+                cut,
+                layout_parts::PartsContext {
+                    layout: &layout,
+                    whole_sidebar,
+                    files_layer: self.layout_files_layer(),
+                    snapshot,
+                    config: &self.config,
+                },
+                &mut self.agent_scroll,
+                &mut self.hits,
+            );
+        }
+        self.layout_view_hits.clear();
+        if let Some(cut) = cut.as_deref() {
+            let advertised = self.endpoint_advertises(&self.active_endpoint_id, "plugin.view.read");
+            layout_parts::render_plugin_views(
+                &mut buffer,
+                cut,
+                layout_parts::ViewsContext {
+                    cache: &self.layout_plugins.cache,
+                    advertised,
+                    clock_ms: self.layout_clock.elapsed().as_millis(),
+                    palette: &self.config.palette,
+                },
+                &mut self.layout_view_uis,
+                &mut self.layout_view_hits,
+            );
+        }
+        self.layout_hits = cut.clone();
         self.hits.panes = surface
             .panes
             .iter()
@@ -390,7 +475,9 @@ impl ClientShellState {
         if !self.config.mouse_capture {
             self.hits.pane_splits.clear();
         }
-        let mode_bar_area = if layout.mobile_header.is_empty()
+        let mode_bar_area = if let Some(status) = has(BuiltinView::Status) {
+            status
+        } else if layout.mobile_header.is_empty()
             && self.config.tab_bar_position == TabBarPositionConfig::Bottom
             && !layout.tab_bar.is_empty()
         {
@@ -802,6 +889,7 @@ impl ClientShellState {
             restore_mode_bar(&mut frame, mode_bar, mode_bar_cells.as_deref());
         }
 
+        self.compose_layout_overlay(&mut frame, &mut occlusion);
         self.compose_shell_overlays(&mut frame, &mut occlusion)?;
         if self.endpoint_status(&self.active_endpoint_id) != Some(ClientEndpointStatus::Online) {
             frame.cursor = None;
@@ -815,6 +903,78 @@ impl ClientShellState {
 }
 
 impl ClientShellState {
+    /// Draws the open layout overlay and a plugin item's menu over the
+    /// frame, under the shell's own overlays.
+    fn compose_layout_overlay(
+        &mut self,
+        frame: &mut FrameData,
+        occlusion: &mut crate::kitty_graphics::surface::Occlusion,
+    ) {
+        let area = Rect::new(0, 0, frame.width, frame.height);
+        if frame.width <= self.config.mobile_width_threshold {
+            // Why closed: the compact arrangement draws no layout, so its
+            // overlay would cover the compact screen and take its input.
+            self.layout_overlay = None;
+        }
+        let cut = match (self.screen_layout.as_ref(), self.layout_overlay.as_deref()) {
+            (Some(shown), Some(id)) => shown.cut_overlay(id, area, Default::default()),
+            _ => None,
+        };
+        self.layout_overlay_hits = cut.map(std::sync::Arc::new);
+        if self.layout_overlay_hits.is_none() && self.layout_menu.is_none() {
+            return;
+        }
+        let Some(mut composed) = frame.to_ratatui_buffer() else {
+            return;
+        };
+        let cursor = frame.cursor.clone();
+        if let Some(cut) = self.layout_overlay_hits.clone() {
+            if let Some(panel) = cut.frames.first().map(|panel| panel.rect) {
+                ratatui::widgets::Widget::render(ratatui::widgets::Clear, panel, &mut composed);
+                composed.set_style(panel, Style::default().bg(self.config.palette.panel_bg));
+                occlusion.cover(panel);
+            }
+            layout_parts::paint_frames(&mut composed, &cut, &self.config.palette);
+            // Why the views' presses go first: the overlay covers the
+            // window's views under it.
+            self.layout_view_hits.clear();
+            layout_parts::render_plugin_views(
+                &mut composed,
+                &cut,
+                layout_parts::ViewsContext {
+                    cache: &self.layout_plugins.cache,
+                    advertised: self
+                        .endpoint_advertises(&self.active_endpoint_id, "plugin.view.read"),
+                    clock_ms: self.layout_clock.elapsed().as_millis(),
+                    palette: &self.config.palette,
+                },
+                &mut self.layout_view_uis,
+                &mut self.layout_view_hits,
+            );
+            layout_parts::render_strips(&mut composed, &cut, &self.config.palette);
+        }
+        if let Some(menu) = self.layout_menu.as_mut() {
+            let items = menu.items();
+            if let Some(rendered) = render::menu_widget::render_menu(
+                &mut composed,
+                &items,
+                render::menu_widget::MenuAnchor::TopLeft {
+                    x: menu.x,
+                    y: menu.y,
+                },
+                render::menu_widget::MenuLook::default(),
+                menu.highlighted,
+                menu.scroll,
+                &self.config.palette,
+            ) {
+                occlusion.cover(rendered.area);
+                menu.rows = rendered.rows;
+                menu.scroll = rendered.scroll;
+            }
+        }
+        frame.replace_from_ratatui_buffer_preserving_effects(&composed, cursor);
+    }
+
     fn compose_shell_overlays(
         &mut self,
         frame: &mut FrameData,
@@ -1005,6 +1165,7 @@ impl ClientShellState {
             occlusion.cover(region);
             occlusion.cover(layout.files_divider);
         }
+        self.compose_layout_overlay(&mut frame, &mut occlusion);
         self.compose_shell_overlays(&mut frame, &mut occlusion)?;
         let graphics = self.compose_graphics(layout, &occlusion);
         Some(crate::client::frame_output::ComposedFrame { frame, graphics })

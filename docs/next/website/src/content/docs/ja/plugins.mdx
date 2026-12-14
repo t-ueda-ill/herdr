@@ -337,8 +337,9 @@ Windows では、ビルドコマンド、アクションコマンド、イベン
 ## ビューとレイアウト
 
 デスクトップクライアントの herdr-gpui は、ウィンドウをレイアウトから描きます。
+ターミナルのクライアントも、画面をレイアウトから描けます。
 プラグインは、レイアウトに置くビューと、それを置いたレイアウトを追加できます。
-ターミナルのクライアントはどちらも使いません。
+ターミナルでの描き方の違いは、後の「ターミナルでは」にまとめます。
 
 ```toml
 [[views]]
@@ -383,7 +384,10 @@ file = "layouts/review.toml"
   `{id, label, x, y, w, h}` で、ビューの左上からの割合で書きます。クリックすると
   項目と同じように選ばれます。`fit = "fill"` なら、この割合は絵の割合と同じです。
   デスクトップクライアントが表示するのは 24 フレーム、合わせて約 2400 万ピクセル
-  までで、それを超えたフレームは表示しません。
+  までで、それを超えたフレームは表示しません。フレームには `text` も書けます。
+  ターミナルのクライアントは、絵の代わりにこの文字の行を描きます。そのときの
+  ホットスポットの割合は、文字の幅と行数に対する割合です。`text` のフレームが
+  なければ、ターミナルのクライアントはホットスポットの `label` を一覧で示します。
 
 Herdr がビューのコマンドを動かすのは、
 クライアントがそのビューを表示している間だけです。表示が始まったときに 1 回、
@@ -402,7 +406,7 @@ Herdr がビューのコマンドを動かすのは、
 `{"parent_id": "…"}`、それ以外は `{"before_id": "…"}` です。Herdr は、ビューが
 宣言したアクションしか動かしません。
 
-レイアウトの `file` はプラグインのフォルダーの中に置きます。herdr-gpui は、
+レイアウトの `file` はプラグインのフォルダーの中に置きます。各クライアントは、
 表示しているマシンのビューとレイアウトを読みます。クライアントは
 `plugin.view.read`、`plugin.view.select`、`plugin.layout.list`、
 `plugin.layout.read` のソケットメソッドを使います。Herdr のリポジトリには
@@ -447,10 +451,15 @@ children = [
 ```
 
 組み込みのビューは `title_bar`、`layer_switch`、`spaces`、`files`、`usage`、
-`tabs`、`main`、`status` です。`builtin:main` はちょうど 1 回、ほかの組み込み
-ビューは 1 回まで置けます。プラグインのビューは `plugin.id.view` と書きます。
+`tabs`、`main`、`status`、`agents`、`sidebar` です。`builtin:main` はちょうど
+1 回、ほかの組み込みビューは 1 回まで置けます。`title_bar` はウィンドウだけ、
+`agents`（エージェント一覧）と `sidebar`（ターミナルのサイドバー全体。
+`layer_switch`、`spaces`、`files`、`usage`、`agents` の代わりに置く）は
+ターミナルだけが描きます。描かない枠は、各クライアントが隠します。プラグインの
+ビューは `plugin.id.view` と書きます。
 
-ノードには `id`、`title`、`size`（`{ px = n }` か `{ weight = n }`）、`min`、
+ノードには `id`、`title`、`size`（`{ px = n }`、`{ cells = n }`、`{ weight = n }`
+のどれか）、`min`、
 `max`、`hidden`、`background`、`border`（`width`、`color`、`edges`）、`radius`、
 `padding` を書けます。row と column は `gap` と `resizable` を持てます。
 `resizable` の子の大きさは `px` で書き、ドラッグした大きさは herdr-gpui が
@@ -476,6 +485,9 @@ backdrop = "example.gallery.backdrop"   # ウィンドウの後ろに描くプ�
 [keys]
 "alt-shift-g" = "overlay:prs-page"
 "alt-shift-b" = "collapse:side"
+
+[prefix_keys]          # ターミナルのクライアントで、プレフィックスキーの後に押すキー
+"u" = "overlay:prs-page"
 
 [[overlays]]
 id = "prs-page"
@@ -513,6 +525,46 @@ stack には `tab_style = "icons"`（各子に `icon` を書き、`title` はツ
 選ぶか、Ctrl+Alt+L で順に切り替えます。**Copy this layout to edit** は、表示中の
 レイアウトをそのフォルダーに書き出します。ファイルが変わると herdr-gpui は
 読み直し、読めないときは直前のレイアウトのまま理由を知らせます。
+herdr-gpui は `prefix_keys` を読まず、`builtin:agents` と `builtin:sidebar` を
+描きません。この 2 つを含むレイアウトを描くときは、そのことを知らせます。
+
+### ターミナルでは
+
+herdr の `config.toml` の `[ui]` でレイアウトを指定します。
+
+```toml
+[ui]
+layout = "review"                     # herdr の設定フォルダーの layouts/review.toml
+# layout = "example.gallery.triage"   # プラグインのレイアウトも指定できる
+```
+
+指定しなければ、ターミナルのクライアントは従来の配置のままです。メニューの
+**layouts** は描けるレイアウトを一覧にし、表示中のものに印を付けます。そこで
+選んだものは、クライアントを終えるか `[ui] layout` が変わるまで続きます。
+**copy to edit** は、表示中のレイアウトを herdr の設定フォルダー（既定で
+`config.toml` がある場所。Linux では `~/.config/herdr`）の `layouts/` に
+書き出します。組み込みのレイアウトなら、ターミナルの従来の配置と
+同じになる定義が書き出されます。クライアントはファイルを 2 秒ごとに読み直し、
+読めないときは従来の配置のまま理由を知らせます。
+
+ターミナルはセル単位で数えます。`{ cells = n }` は n セルです。`px` の大きさ、
+`gap`、`padding`、枠は、8 ピクセルを 1 列、16 ピクセルを 1 行として数えます。
+枠は 1 セルを使い、`radius` が 0 より大きければ角を丸めます。色のトークンは
+ターミナルのテーマの色を置き換えます。`bg` は、それを指定したレイアウトの
+隙間だけを塗ります。
+
+ターミナルが描くのは `list`、`tree`、`buttons`、`markdown` のビューと、`image`
+のビューの `text` のフレームです。項目をクリックすると選ばれ、右クリックで
+`menu` が開き、`on_move` のあるビューではドラッグで動かせます。開いた重ね表示の
+中では、矢印キーか `j`/`k` で項目を移り、`h`/`l` でツリーを畳んだり開いたりし、
+Enter で選び、Escape で閉じます。
+
+ターミナルから送れる `keys`（Cmd と Super を含まないもの）はターミナルでも
+使え、`prefix_keys` はプレフィックスキーの後に使えます。herdr の `[keys]` が
+すでに割り当てているキーは herdr のものとして残り、クライアントがどのキーかを
+知らせます。ターミナルは `fonts`、`[window]`、`builtin:title_bar`、Cmd か
+Super を含むキーを使わず、タイトルバー以外はそのことを知らせます。
+幅が `ui.mobile_width_threshold` 以下の画面では、コンパクトな配置のままです。
 
 ## キーバインド
 

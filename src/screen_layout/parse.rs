@@ -6,18 +6,9 @@ use serde::Deserialize;
 
 use super::model::{
     describe_from, Axis, Backdrop, Border, Command, Edges, FocusGroup, Fonts, KeyBinding, Layout,
-    Look, Node, NodeKind, Overlay, Paint, Side, Size, SlotOptions, TabStyle, Token, ViewRef,
-    WindowLook,
+    Length, Look, Node, NodeKind, Overlay, Paint, Side, Size, SlotOptions, TabStyle, Token,
+    ViewRef, WindowLook,
 };
-
-/// The layout drawn when no other is chosen or the chosen one cannot be read.
-pub const DEFAULT_TOML: &str = include_str!("../../layouts/default.toml");
-
-pub fn default_layout() -> Layout {
-    // Why expect: the file ships inside the binary and a test parses it.
-    #[allow(clippy::expect_used)]
-    parse_layout(DEFAULT_TOML).expect("the built-in default layout parses")
-}
 
 /// Why not `f32` directly: TOML keeps `280` and `280.0` apart, and both
 /// should mean the same size.
@@ -48,6 +39,8 @@ struct RawLayout {
     overlays: Vec<RawOverlay>,
     #[serde(default)]
     keys: BTreeMap<String, String>,
+    #[serde(default)]
+    prefix_keys: BTreeMap<String, String>,
     fonts: Option<RawFonts>,
     window: Option<RawWindow>,
 }
@@ -96,8 +89,8 @@ struct RawNode {
     id: Option<String>,
     title: Option<String>,
     size: Option<RawSize>,
-    min: Option<Num>,
-    max: Option<Num>,
+    min: Option<RawLength>,
+    max: Option<RawLength>,
     #[serde(default)]
     hidden: bool,
     view: Option<String>,
@@ -125,7 +118,15 @@ struct RawNode {
 #[serde(deny_unknown_fields)]
 struct RawSize {
     px: Option<Num>,
+    cells: Option<u16>,
     weight: Option<Num>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawLength {
+    Px(Num),
+    Cells { cells: u16 },
 }
 
 #[derive(Deserialize)]
@@ -172,13 +173,19 @@ pub fn parse_layout(text: &str) -> Result<Layout, String> {
             title: overlay.title,
         });
     }
-    let mut keys = Vec::with_capacity(raw.keys.len());
-    for (combo, command) in raw.keys {
-        keys.push(KeyBinding {
-            command: Command::parse(&command).map_err(|err| format!("keys.\"{combo}\": {err}"))?,
-            keys: combo,
-        });
-    }
+    let bindings = |raw: BTreeMap<String, String>, table: &str| {
+        raw.into_iter()
+            .map(|(combo, command)| {
+                Ok(KeyBinding {
+                    command: Command::parse(&command)
+                        .map_err(|err| format!("{table}.\"{combo}\": {err}"))?,
+                    keys: combo,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()
+    };
+    let keys = bindings(raw.keys, "keys")?;
+    let prefix_keys = bindings(raw.prefix_keys, "prefix_keys")?;
     let fonts = match raw.fonts {
         None => Fonts::default(),
         Some(fonts) => Fonts {
@@ -221,6 +228,7 @@ pub fn parse_layout(text: &str) -> Result<Layout, String> {
         root,
         overlays,
         keys,
+        prefix_keys,
         fonts,
         window,
     };
@@ -236,19 +244,33 @@ fn node(raw: RawNode, base: &str, path: &mut Vec<usize>) -> Result<Node, String>
             other => Ok(other),
         }
     };
+    let length = |value: Option<RawLength>, name: &str| -> Result<Option<Length>, String> {
+        Ok(match value {
+            None => None,
+            Some(RawLength::Cells { cells }) => Some(Length::Cells(cells)),
+            Some(RawLength::Px(px)) => positive(Some(px), name)?.map(Length::Px),
+        })
+    };
     let size = match raw.size {
         None => None,
         Some(RawSize {
             px: Some(px),
+            cells: None,
             weight: None,
         }) if px.get() > 0. => Some(Size::Px(px.get())),
         Some(RawSize {
             px: None,
+            cells: Some(cells),
+            weight: None,
+        }) if cells > 0 => Some(Size::Cells(cells)),
+        Some(RawSize {
+            px: None,
+            cells: None,
             weight: Some(weight),
         }) if weight.get() > 0. => Some(Size::Weight(weight.get())),
         Some(_) => {
             return Err(format!(
-                "{at}: size is {{ px = <more than 0> }} or {{ weight = <more than 0> }}"
+                "{at}: size is {{ px = <more than 0> }}, {{ cells = <more than 0> }} or {{ weight = <more than 0> }}"
             ))
         }
     };
@@ -367,8 +389,8 @@ fn node(raw: RawNode, base: &str, path: &mut Vec<usize>) -> Result<Node, String>
         id: raw.id,
         title: raw.title,
         size,
-        min: positive(raw.min, "min")?,
-        max: positive(raw.max, "max")?,
+        min: length(raw.min, "min")?,
+        max: length(raw.max, "max")?,
         hidden: raw.hidden,
         look,
         focus_group,
@@ -423,7 +445,7 @@ fn parse_rgb(text: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layouts::model::{BuiltinView, Command, Flex, NodeKind, Showing, ViewRef};
+    use crate::screen_layout::model::{BuiltinView, Command, Flex, NodeKind, Showing, ViewRef};
 
     fn layout(body: &str) -> Result<Layout, String> {
         parse_layout(body)
@@ -436,30 +458,41 @@ children = [{ view = "builtin:main" }]
 "#;
 
     #[test]
-    fn the_built_in_default_layout_places_every_part_of_todays_window() {
-        let layout = default_layout();
-        assert_eq!(layout.title.as_deref(), Some("Herdr"));
-        for view in BuiltinView::ALL {
-            assert!(layout.root.holds(&ViewRef::Builtin(view)), "{view:?}");
-        }
-        let rail = layout.find("rail").expect("rail");
-        assert_eq!(rail.size, Some(Size::Px(280.)));
-        assert_eq!((rail.min, rail.max), (Some(200.), Some(520.)));
-        assert_eq!(rail.look.background, Some(Paint::Token(Token::Rail)));
-        assert_eq!(
-            rail.look.border.map(|border| border.edges),
-            Some(Edges {
-                right: true,
-                ..Edges::default()
-            })
-        );
-        assert!(matches!(
-            layout.find("window").map(|node| &node.kind),
-            Some(NodeKind::Split {
-                resizable: true,
-                ..
-            })
-        ));
+    fn sizes_and_limits_read_in_cells_or_px_and_convert_by_axis() {
+        use crate::screen_layout::model::{Axis, Length};
+        let layout = layout(
+            "[root]\ntype = \"row\"\nresizable = true\nchildren = [\n  { view = \"builtin:spaces\", size = { cells = 26 }, min = { cells = 18 }, max = 288 },\n  { view = \"builtin:main\" },\n]\n",
+        )
+        .expect("parses");
+        let side = &layout.root.children()[0];
+        assert_eq!(side.size, Some(Size::Cells(26)));
+        assert_eq!(side.min, Some(Length::Cells(18)));
+        assert_eq!(side.max, Some(Length::Px(288.)));
+        assert_eq!(Length::Cells(2).px(Axis::Row), 16.);
+        assert_eq!(Length::Cells(2).px(Axis::Column), 32.);
+        assert_eq!(Length::Px(100.).cells(Axis::Row), 13);
+        assert_eq!(Length::Px(100.).cells(Axis::Column), 6);
+        assert_eq!(side.flex(Axis::Row), Flex::Fixed(208.));
+    }
+
+    #[test]
+    fn the_agents_view_and_prefix_keys_read_for_the_terminal() {
+        let layout = layout(
+            "[root]\ntype = \"column\"\nchildren = [\n  { view = \"builtin:agents\" },\n  { view = \"builtin:main\" },\n]\n[prefix_keys]\ng = \"layout:next\"\n\"shift-q\" = \"layout:next\"\n",
+        )
+        .expect("parses");
+        assert!(layout.root.holds(&ViewRef::Builtin(BuiltinView::Agents)));
+        let keys: Vec<_> = layout.prefix_keys.iter().map(|k| k.keys.as_str()).collect();
+        assert_eq!(keys, vec!["g", "shift-q"]);
+        let err = parse_layout(
+            "[root]\nview = \"builtin:main\"\n[prefix_keys]\n\"cmd-g\" = \"layout:next\"\n",
+        )
+        .expect_err("cmd after the prefix");
+        assert!(err.contains("prefix_keys.\"cmd-g\""), "{err}");
+        let err =
+            parse_layout("[root]\nview = \"builtin:main\"\n[prefix_keys]\ng = \"overlay:none\"\n")
+                .expect_err("names what does not exist");
+        assert!(err.contains("prefix_keys.\"g\""), "{err}");
     }
 
     #[test]
@@ -556,34 +589,6 @@ children = [{ id = "a", view = "builtin:main" }]
     }
 
     #[test]
-    fn bars_take_their_own_size_and_other_views_share_the_rest() {
-        let layout = default_layout();
-        let work = layout.find("work").expect("work");
-        assert_eq!(work.children()[0].flex(), Flex::Auto);
-        assert_eq!(work.children()[1].flex(), Flex::Grow(1.));
-        assert_eq!(layout.find("rail").map(Node::flex), Some(Flex::Fixed(280.)));
-    }
-
-    #[test]
-    fn the_rail_is_the_marked_node_or_else_the_nearest_holding_spaces_and_files() {
-        let marked = default_layout();
-        let path = marked.rail_path().expect("path");
-        assert_eq!(path, vec![1, 0]);
-        let unmarked = layout(
-            r#"
-[root]
-type = "row"
-children = [
-  { view = "builtin:main" },
-  { type = "column", children = [{ view = "builtin:spaces" }, { view = "builtin:files" }] },
-]
-"#,
-        )
-        .expect("parses");
-        assert_eq!(unmarked.rail_path(), Some(vec![1]));
-    }
-
-    #[test]
     fn only_plugin_views_in_shown_stack_children_count_as_shown() {
         let layout = layout(
             r#"
@@ -618,11 +623,11 @@ children = [
     fn the_layout_examples_in_the_plugin_docs_read() {
         let docs = [
             (
-                include_str!("../../../../docs/next/website/src/content/docs/plugins.mdx"),
+                include_str!("../../docs/next/website/src/content/docs/plugins.mdx"),
                 "### Layout files",
             ),
             (
-                include_str!("../../../../docs/next/website/src/content/docs/ja/plugins.mdx"),
+                include_str!("../../docs/next/website/src/content/docs/ja/plugins.mdx"),
                 "### レイアウトファイル",
             ),
         ];
@@ -683,7 +688,7 @@ children = [
     #[test]
     fn the_sample_plugin_layout_reads() {
         let layout = parse_layout(include_str!(
-            "../../../../examples/plugins/board-views/layouts/review.toml"
+            "../../examples/plugins/board-views/layouts/review.toml"
         ))
         .expect("the sample layout reads");
         assert_eq!(
@@ -691,7 +696,7 @@ children = [
             vec![("example.board".to_string(), "prs".to_string())]
         );
         let desk = parse_layout(include_str!(
-            "../../../../examples/plugins/agent-desk/layouts/desk.toml"
+            "../../examples/plugins/agent-desk/layouts/desk.toml"
         ))
         .expect("the agent desk layout reads");
         assert_eq!(
@@ -707,30 +712,30 @@ children = [
     const GALLERY_SAMPLES: [(&str, &str); 5] = [
         (
             "card-table",
-            include_str!("../../../../examples/plugins/gallery/layouts/card-table.toml"),
+            include_str!("../../examples/plugins/gallery/layouts/card-table.toml"),
         ),
         (
             "triage",
-            include_str!("../../../../examples/plugins/gallery/layouts/triage.toml"),
+            include_str!("../../examples/plugins/gallery/layouts/triage.toml"),
         ),
         (
             "pr-desk",
-            include_str!("../../../../examples/plugins/gallery/layouts/pr-desk.toml"),
+            include_str!("../../examples/plugins/gallery/layouts/pr-desk.toml"),
         ),
         (
             "fish-tank",
-            include_str!("../../../../examples/plugins/gallery/layouts/fish-tank.toml"),
+            include_str!("../../examples/plugins/gallery/layouts/fish-tank.toml"),
         ),
         (
             "smoked-glass",
-            include_str!("../../../../examples/plugins/gallery/layouts/smoked-glass.toml"),
+            include_str!("../../examples/plugins/gallery/layouts/smoked-glass.toml"),
         ),
     ];
 
     #[test]
     fn the_gallery_sample_layouts_read_and_name_only_views_their_plugin_has() {
         let manifest: toml::Value = toml::from_str(include_str!(
-            "../../../../examples/plugins/gallery/herdr-plugin.toml"
+            "../../examples/plugins/gallery/herdr-plugin.toml"
         ))
         .expect("the manifest reads");
         let views: Vec<&str> = manifest["views"]
@@ -740,7 +745,7 @@ children = [
             .filter_map(|view| view["id"].as_str())
             .collect();
         let toolbar: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../examples/plugins/gallery/outputs/toolbar.json"
+            "../../examples/plugins/gallery/outputs/toolbar.json"
         ))
         .expect("the toolbar reads");
         let commands: Vec<Command> = toolbar["items"]
@@ -821,7 +826,7 @@ root = { view = "ex.page" }
 
     #[test]
     fn a_gallery_layout_reads_its_overlays_keys_fonts_window_and_tab_styles() {
-        use crate::layouts::model::{Backdrop, Command, Side, TabStyle};
+        use crate::screen_layout::model::{Backdrop, Command, Side, TabStyle};
         let layout = layout(GALLERY).expect("parses");
         assert_eq!(layout.fonts.ui.as_deref(), Some("IBM Plex Mono"));
         assert_eq!(layout.fonts.size, Some(11.));
@@ -879,7 +884,6 @@ root = { view = "ex.page" }
             ("g", "overlay:prs", "needs cmd"),
             ("alt-b", "overlay:prs", "needs cmd"),
             ("ctrl-alt-q", "overlay:prs", "needs cmd"),
-            ("ctrl-shift-p", "overlay:prs", "already uses"),
             ("alt-shift-q", "overlay:nope", "no overlay `nope`"),
             ("alt-shift-q", "stack:side/nope", "has no child `nope`"),
             ("alt-shift-q", "collapse:prs-list", "no collapsible stack"),
@@ -894,6 +898,41 @@ root = { view = "ex.page" }
         }
         let err = layout(&GALLERY.replace("overlay:prs\"", "open:prs\"")).expect_err("verb");
         assert!(err.contains("unknown verb"), "{err}");
+    }
+
+    #[test]
+    fn each_client_refuses_its_own_keys_and_hides_the_parts_it_lacks() {
+        use crate::screen_layout::model::{Client, WINDOW_TAKEN_KEYS};
+        use crate::screen_layout::store::read_layout;
+        let text = GALLERY.replace(
+            "\"alt-shift-g\" = \"overlay:prs\"",
+            "\"alt-shift-g\" = \"overlay:prs\"\n\"ctrl-shift-p\" = \"overlay:prs\"",
+        );
+        let err = read_layout(&text, Client::Window, WINDOW_TAKEN_KEYS).expect_err("taken");
+        assert!(err.contains("already uses"), "{err}");
+        assert!(read_layout(&text, Client::Terminal, &[]).is_ok());
+
+        let both = "[root]\ntype = \"column\"\nchildren = [\n  { view = \"builtin:title_bar\" },\n  { view = \"builtin:agents\" },\n  { view = \"builtin:main\" },\n]\n";
+        let window = read_layout(both, Client::Window, &[]).expect("window");
+        let terminal = read_layout(both, Client::Terminal, &[]).expect("terminal");
+        let hidden = |layout: &Layout| -> Vec<bool> {
+            layout
+                .root
+                .children()
+                .iter()
+                .map(|child| child.hidden)
+                .collect()
+        };
+        assert_eq!(hidden(&window), vec![false, true, false]);
+        assert_eq!(hidden(&terminal), vec![true, false, false]);
+        assert_eq!(window.left_out(Client::Window), vec!["builtin:agents"]);
+        assert_eq!(
+            terminal.left_out(Client::Terminal),
+            vec!["builtin:title_bar"]
+        );
+        let keyed = format!("{both}[prefix_keys]\n\"y\" = \"layout:next\"\n");
+        let window = read_layout(&keyed, Client::Window, &[]).expect("window");
+        assert_eq!(window.left_out(Client::Window), vec!["builtin:agents"]);
     }
 
     #[test]

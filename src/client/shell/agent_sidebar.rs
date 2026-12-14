@@ -53,6 +53,7 @@ pub(super) fn render_agent_panel(
     buffer: &mut Buffer,
     area: Rect,
     snapshot: &ClientShellSnapshot,
+    usage: &[crate::protocol::ClientShellAgentUsage],
     config: &ClientShellConfig,
     agent_scroll: &mut usize,
     hits: &mut ShellHitMap,
@@ -68,13 +69,8 @@ pub(super) fn render_agent_panel(
     }
 
     // Usage rows sit under the heading; the list below gives up their height.
-    let list_area = super::agent_usage_rows::render_under_heading(
-        buffer,
-        area,
-        &snapshot.agent_usage,
-        config,
-        hits,
-    );
+    let list_area =
+        super::agent_usage_rows::render_under_heading(buffer, area, usage, config, hits);
     let rows = agent_rows(snapshot, config, None);
     render_agent_list(
         buffer,

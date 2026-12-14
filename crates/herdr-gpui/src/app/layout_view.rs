@@ -55,7 +55,7 @@ impl LayoutState {
     }
 
     pub fn new(chosen: Option<String>) -> Self {
-        let store = LayoutStore::default();
+        let store = crate::layouts::store::new_store();
         Self {
             shown: store.builtin().clone(),
             store,
@@ -459,7 +459,7 @@ impl HerdrApp {
                             child,
                             path,
                             rail,
-                            Fill::In(*axis, child.flex()),
+                            Fill::In(*axis, child.flex(*axis)),
                             main,
                             cx,
                         ));
@@ -556,16 +556,20 @@ impl HerdrApp {
                 .as_ref()
                 .and_then(|id| saved.and_then(|sizes| sizes.get(id)))
                 .copied();
-            match (remembered, child.size) {
-                (Some(size), _) | (None, Some(crate::layouts::model::Size::Px(size))) => {
-                    panel = panel.size(px(snap(size, scale)));
+            let given = match child.size {
+                Some(crate::layouts::model::Size::Px(size)) => Some(size),
+                Some(crate::layouts::model::Size::Cells(cells)) => {
+                    Some(crate::layouts::model::Length::Cells(cells).px(axis))
                 }
-                _ => {}
+                _ => None,
+            };
+            if let Some(size) = remembered.or(given) {
+                panel = panel.size(px(snap(size, scale)));
             }
             if child.min.is_some() || child.max.is_some() {
                 panel = panel.size_range(
-                    px(snap(child.min.unwrap_or(0.), scale))
-                        ..px(child.max.map_or(f32::MAX, |max| snap(max, scale))),
+                    px(snap(child.min.map_or(0., |min| min.px(axis)), scale))
+                        ..px(child.max.map_or(f32::MAX, |max| snap(max.px(axis), scale))),
                 );
             }
             ids.push(child.id.clone());
@@ -732,6 +736,9 @@ impl HerdrApp {
                 BuiltinView::Tabs => self.render_tabs(options, cx).into_any_element(),
                 BuiltinView::Main => main.take().unwrap_or_else(|| div().into_any_element()),
                 BuiltinView::Status => self.render_status(cx).into_any_element(),
+                // Why empty: these are the terminal's parts; the layout hid
+                // them for the window already.
+                BuiltinView::Agents | BuiltinView::Sidebar => div().into_any_element(),
             },
             ViewRef::Plugin { plugin_id, view_id } => {
                 self.render_plugin_view(plugin_id, view_id, cx)
@@ -798,6 +805,22 @@ impl HerdrApp {
         }
         color::set_overrides(&self.layouts.shown.colors);
         if self.layouts.enter_shown() {
+            let left_out = self
+                .layouts
+                .shown
+                .left_out(herdr::screen_layout::model::Client::Window);
+            // Why a toast and no refusal: the same layout serves the
+            // terminal, which draws these parts.
+            if !left_out.is_empty() {
+                self.toasts.push(crate::model::Toast {
+                    title: "layout drawn without".into(),
+                    body: Some(left_out.join(", ")),
+                    machine: self.active,
+                    pane_id: None,
+                    open: None,
+                    at: std::time::Instant::now(),
+                });
+            }
             let layer = self.model.layer;
             for (stack, first) in first_children_before_layers(&self.layouts.shown) {
                 self.layouts.layer_pick.insert(stack, (first, layer));
@@ -824,21 +847,10 @@ fn layer_stack_child(
     }
 }
 
-/// The ids of a stack's children holding the spaces and the files, when
-/// they are two different children.
 fn layer_children(stack: &Node) -> Option<(String, String)> {
-    let NodeKind::Stack { children, .. } = &stack.kind else {
-        return None;
-    };
-    let holding = |view: BuiltinView| {
-        children
-            .iter()
-            .find(|child| child.holds(&ViewRef::Builtin(view)))
-            .and_then(|child| child.id.clone())
-    };
-    let spaces = holding(BuiltinView::Spaces)?;
-    let files = holding(BuiltinView::Files)?;
-    (spaces != files).then_some((spaces, files))
+    stack
+        .layer_children()
+        .map(|(spaces, files)| (spaces.to_string(), files.to_string()))
 }
 
 /// Stacks that hold the spaces and the files and something else first,
@@ -963,13 +975,13 @@ fn sized(el: gpui::Div, axis: Axis, flex: Flex, node: &Node, scale: f32) -> gpui
     };
     let el = match (axis, node.min) {
         (_, None) => el,
-        (Axis::Row, Some(min)) => el.min_w(px(snap(min, scale))),
-        (Axis::Column, Some(min)) => el.min_h(px(snap(min, scale))),
+        (Axis::Row, Some(min)) => el.min_w(px(snap(min.px(axis), scale))),
+        (Axis::Column, Some(min)) => el.min_h(px(snap(min.px(axis), scale))),
     };
     match (axis, node.max) {
         (_, None) => el,
-        (Axis::Row, Some(max)) => el.max_w(px(snap(max, scale))),
-        (Axis::Column, Some(max)) => el.max_h(px(snap(max, scale))),
+        (Axis::Row, Some(max)) => el.max_w(px(snap(max.px(axis), scale))),
+        (Axis::Column, Some(max)) => el.max_h(px(snap(max.px(axis), scale))),
     }
 }
 
@@ -1120,7 +1132,7 @@ mod tests {
 
     #[test]
     fn the_default_stack_follows_the_layer() {
-        let layout = crate::layouts::parse::default_layout();
+        let layout = crate::layouts::defaults::default_layout();
         let stack = layout.find("layer").expect("layer stack");
         assert_eq!(
             layer_children(stack),

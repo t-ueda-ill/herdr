@@ -13529,7 +13529,7 @@
           ]
         },
         "PluginViewFrame": {
-          "description": "One picture: SVG text, or PNG bytes in base64.",
+          "description": "One picture: SVG text, or PNG bytes in base64, and the same picture as\nlines of text for a terminal.",
           "properties": {
             "png": {
               "type": [
@@ -13538,6 +13538,13 @@
               ]
             },
             "svg": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "text": {
+              "description": "The picture drawn in characters, lines split by `\\n`; the terminal\nclient shows it in place of the picture.",
               "type": [
                 "string",
                 "null"

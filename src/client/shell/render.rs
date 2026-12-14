@@ -14,7 +14,7 @@ pub(super) use overlays::{
     render_new_workspace_menu,
 };
 pub(super) use sidebar::{render_collapsed_sidebar, render_sidebar, workspace_entries};
-pub(super) use tabs::{render_tab_bar, tab_bar_status_width};
+pub(super) use tabs::{render_tab_bar, tab_bar_status_width, tab_label};
 
 pub(in crate::client::shell) fn render_sidebar_background(
     buffer: &mut Buffer,
@@ -255,6 +255,12 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) reveal_agent_space: &'a mut Option<(ClientEndpointId, String, Option<String>)>,
     /// The expanded sidebar shows the files layer rather than the spaces.
     pub(super) files_layer: bool,
+    /// A layout lists the agents in a part of their own.
+    pub(super) agents_elsewhere: bool,
+    /// A layout shows the agents' usage in a part of its own.
+    pub(super) usage_elsewhere: bool,
+    /// A layout numbers the tabs.
+    pub(super) tab_numbers: bool,
     pub(super) dragged_workspace_id: Option<&'a str>,
     pub(super) workspace_drop_indicator_row: Option<u16>,
 }
@@ -337,6 +343,7 @@ pub(super) fn render_shell(
             state.tab_scroll,
             state.reveal_focused_tab,
             state.tab_drag_insert_index,
+            state.tab_numbers,
             &mut hits,
         );
     }

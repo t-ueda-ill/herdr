@@ -291,6 +291,7 @@ mod open_picker_favorites;
 mod overlay_backdrop;
 mod popup_focus_projection;
 mod recording;
+mod screen_layouts;
 mod ssh_hosts;
 mod startup_overlays;
 mod uploads;

@@ -8,6 +8,11 @@ title = "Gallery: pull request desk"
 "alt-shift-g" = "overlay:prs-page"
 "alt-shift-b" = "collapse:side"
 
+# In a terminal, after the prefix key.
+[prefix_keys]
+"u" = "overlay:prs-page"
+"B" = "collapse:side"
+
 [[overlays]]
 id = "prs-page"
 title = "Pull requests"

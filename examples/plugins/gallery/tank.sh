@@ -1,10 +1,12 @@
 # Draws every agent as a fish in a tank: red waits for you, amber works,
 # green is done, grey is idle. Two frames make them swim; click a fish to
-# focus its agent.
+# focus its agent. A terminal shows the text of each frame instead, where a
+# mark before each fish tells its status.
 herdr="${HERDR_BIN_PATH:-herdr}"
 agents=$("$herdr" agent list) || exit 1
 jq -n --argjson a "$agents" '
   {blocked: "#e06c75", working: "#e5c07b", done: "#98c379", idle: "#7f848e"} as $fill
+  | {blocked: "!", working: "~", done: "✓", idle: "z"} as $mark
   | ($a.result.agents | .[:12]) as $fish
   | ($fish | length) as $n
   | def place($i): {x: (40 + ($i % 6) * 160), y: (22 + (($i / 6) | floor) * 80)};
@@ -23,8 +25,23 @@ jq -n --argjson a "$agents" '
       + "<circle cx=\"970\" cy=\"\(120 - $bubble)\" r=\"3\" fill=\"none\" stroke=\"#9fd3e6\"/>"
       + ([range(0; $n) as $i | fish($i; $dx; $fish[$i])] | join(""))
       + "</svg>";
+    # The same tank in text for a terminal: 100 columns by 10 rows, each
+    # fish where the picture puts it, led by a mark for its status.
+    def text($dx; $bubble):
+      [range(0; 10) as $row
+       | [range(0; $n) as $i | place($i) as $p
+          | select((($p.y + 20) / 20 | floor) == $row)
+          | {col: (($p.x / 10 | floor) + ($dx / 8 | floor)),
+             fish: "\($mark[$fish[$i].agent_status] // "z")><(((°> \($fish[$i].agent | .[:6])"}]
+         as $here
+       | reduce $here[] as $f (" " * 100;
+           .[0:$f.col] + $f.fish + .[($f.col + ($f.fish | length)):])
+       | if $row == (8 - $bubble) then .[0:96] + "o" + .[97:] else . end
+       | .[0:100]]
+      + ["~" * 100]
+      | join("\n");
   {schema: 1, kind: "image", fit: "fill", frame_ms: 700,
-   frames: [{svg: frame(0; 0)}, {svg: frame(8; 16)}],
+   frames: [{svg: frame(0; 0), text: text(0; 0)}, {svg: frame(8; 16), text: text(8; 2)}],
    hotspots: [range(0; $n) as $i | place($i) as $p | {
      id: $fish[$i].pane_id,
      label: "\($fish[$i].agent) · \($fish[$i].agent_status)",

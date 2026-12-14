@@ -1096,6 +1096,12 @@
           "description": "Hide the tab row when the workspace has one tab."
         },
         {
+          "key": "ui.layout",
+          "type": "string",
+          "default": "unset",
+          "description": "Layout the terminal client draws: a file name in `layouts/` of herdr's config folder, without `.toml`, or a plugin's `plugin.id.layout`. Unset keeps the built-in arrangement."
+        },
+        {
           "key": "ui.tab_bar_position",
           "type": "enum",
           "default": "\"top\"",

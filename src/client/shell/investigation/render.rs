@@ -89,7 +89,37 @@ impl ClientShellState {
         let muted = base.fg(p.overlay0);
         let selected = base.fg(p.panel_bg).bg(p.accent);
         let bar = layout.tab_bar;
-        if bar.width > 0 && bar.height > 0 {
+        // Why the cut and not the last frame's hits: a frame of files alone
+        // draws no layout, so it keeps no hits.
+        let cut = self.layout_cut(b.area.width, b.area.height);
+        let options = super::super::layout_parts::tab_options(cut.as_deref());
+        if options.vertical && bar.width > 0 && bar.height > 0 {
+            // Why below the terminals' tabs: a layout stands the tabs in a
+            // column, and the workbench's tabs follow them there.
+            self.hits.tabs.clear();
+            let y = super::super::layout_parts::render_tab_column(
+                b,
+                bar,
+                snapshot,
+                options.numbers,
+                u16::try_from(tabs.len()).unwrap_or(u16::MAX),
+                &self.config,
+                &mut self.hits,
+            );
+            self.investigation_hits.terminal_tabs = self.hits.tabs.clone();
+            let rows = y..bar.bottom();
+            for ((index, label), y) in tabs.iter().zip(rows) {
+                let rect = Rect::new(bar.x, y, bar.width, 1);
+                let style = if in_front && Some(*index) == self.workbench.active {
+                    selected
+                } else {
+                    base
+                };
+                b.set_style(rect, style);
+                text(b, rect, &format!(" ◈ {label}"), style);
+                self.investigation_hits.tabs.push((rect, *index));
+            }
+        } else if bar.width > 0 && bar.height > 0 {
             let width = ((tabs.len() as u16).saturating_mul(18))
                 .min(bar.width / 2)
                 .max(1);
@@ -103,6 +133,7 @@ impl ClientShellState {
                 &mut self.tab_scroll,
                 &mut self.reveal_focused_tab,
                 None,
+                options.numbers,
                 &mut self.hits,
             );
             self.investigation_hits.terminal_tabs = self.hits.tabs.clone();

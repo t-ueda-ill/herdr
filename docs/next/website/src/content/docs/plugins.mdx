@@ -344,9 +344,10 @@ must still be valid Windows argv commands.
 
 ## Views and layouts
 
-Herdr's desktop client, herdr-gpui, draws its window from a layout. A plugin
-can add views to place in a layout, and layouts that place them. The terminal
-client ignores both.
+Herdr's desktop client, herdr-gpui, draws its window from a layout, and the
+terminal client can draw its screen from one too. A plugin can add views to
+place in a layout, and layouts that place them. [In the terminal](#in-the-terminal)
+says what the terminal client draws differently.
 
 ```toml
 [[views]]
@@ -392,7 +393,10 @@ plugin).
   `{id, label, x, y, w, h}` in fractions of the view, from its top left; a click
   on one selects it like an item. With `fit = "fill"` the fractions are the
   picture's too. The desktop client shows at most 24 frames and about 24
-  million pixels across them; it leaves out the frames past that.
+  million pixels across them; it leaves out the frames past that. A frame can
+  also set `text`, lines of text the terminal client draws in place of the
+  picture; there the hotspot fractions are of the text's width and height. With
+  no `text` frames, the terminal client lists the hotspots' labels.
 
 Herdr runs a view command only while a client shows the view:
 once when the client starts to read it, every `interval_seconds` after that,
@@ -410,7 +414,7 @@ same view; the action also receives `HERDR_PLUGIN_VIEW_MOVE_JSON`, which is
 `{"parent_id": "…"}` for a drop on a tree item with children and
 `{"before_id": "…"}` otherwise. Herdr runs only the actions a view declares.
 
-A layout `file` must be inside the plugin folder. herdr-gpui reads the views and
+A layout `file` must be inside the plugin folder. Each client reads the views and
 layouts of the machine it shows. Clients use the `plugin.view.read`,
 `plugin.view.select`, `plugin.layout.list`, and `plugin.layout.read` socket
 methods. The Herdr repository has three sample plugins: `examples/plugins/board-views`
@@ -453,10 +457,15 @@ children = [
 ```
 
 The built-in views are `title_bar`, `layer_switch`, `spaces`, `files`, `usage`,
-`tabs`, `main`, and `status`. A layout holds `builtin:main` once, and each other
-built-in view at most once. A plugin view is `plugin.id.view`.
+`tabs`, `main`, `status`, `agents`, and `sidebar`. A layout holds `builtin:main`
+once, and each other built-in view at most once. `title_bar` is the window's
+only; `agents` (the agent list) and `sidebar` (the terminal's whole sidebar, in
+place of `layer_switch`, `spaces`, `files`, `usage`, and `agents`) are the
+terminal's only. A client hides the slots it does not draw. A plugin view is
+`plugin.id.view`.
 
-A node can set `id`, `title`, `size` (`{ px = n }` or `{ weight = n }`), `min`,
+A node can set `id`, `title`, `size` (`{ px = n }`, `{ cells = n }`, or
+`{ weight = n }`), `min`,
 `max`, `hidden`, `background`, `border` (`width`, `color`, `edges`), `radius`,
 and `padding`. A row or column can set `gap` and `resizable`; the children of a
 resizable one take `px` sizes, and herdr-gpui keeps dragged sizes per layout. A
@@ -482,6 +491,9 @@ backdrop = "example.gallery.backdrop"   # a plugin view drawn behind the window
 [keys]
 "alt-shift-g" = "overlay:prs-page"
 "alt-shift-b" = "collapse:side"
+
+[prefix_keys]          # the terminal client's, after its prefix key
+"u" = "overlay:prs-page"
 
 [[overlays]]
 id = "prs-page"
@@ -518,6 +530,46 @@ Your own layouts go in `herdr-gpui/layouts/<name>.toml` beside herdr-gpui's
 step through them with Ctrl+Alt+L. **Copy this layout to edit** writes the
 shown layout to that folder. herdr-gpui reads the files again when they change.
 If a file does not read, the last layout stays and herdr-gpui tells you why.
+herdr-gpui ignores `prefix_keys`, and leaves out `builtin:agents` and
+`builtin:sidebar`, saying so when it draws a layout that has them.
+
+### In the terminal
+
+Name a layout under `[ui]` in herdr's `config.toml`:
+
+```toml
+[ui]
+layout = "review"                     # layouts/review.toml in herdr's config folder
+# layout = "example.gallery.triage"   # or a plugin's layout
+```
+
+Unset, the terminal client keeps its own arrangement. **layouts** in the menu
+lists the layouts to draw; the shown one is marked. A choice there lasts until
+the client quits or `[ui] layout` changes. **copy to edit** writes the shown
+layout to `layouts/` in herdr's config folder, where `config.toml` is by
+default (`~/.config/herdr` on Linux); for the built-in layout this is the
+text that matches the terminal's own arrangement. The client reads the files
+again every 2 seconds. If a layout does not read, the terminal keeps its own
+arrangement and says why.
+
+The terminal counts in cells. `{ cells = n }` is n cells; `px` sizes, `gap`,
+`padding`, and borders count 8 pixels a column and 16 pixels a row. A border
+takes a whole cell, and a `radius` above 0 rounds its corners. The colour
+tokens replace the terminal theme's colours; `bg` paints only the gaps of a
+layout that names it.
+
+The terminal draws `list`, `tree`, `buttons`, and `markdown` views, and an
+`image` view's `text` frames. A click on an item selects it, a right-click
+opens its `menu`, and a drag moves it when the view has `on_move`. In an open
+overlay, the arrow keys or `j`/`k` move between items, `h`/`l` fold a tree,
+Enter selects, and Escape closes.
+
+`keys` that a terminal can send (no Cmd or Super) work in the terminal, and
+`prefix_keys` work after the prefix key. A key that herdr's `[keys]` already
+binds stays herdr's; the client says which. The terminal leaves out `fonts`,
+`[window]`, `builtin:title_bar`, and keys with Cmd or Super, and says so for all
+but the title bar. A window no wider than `ui.mobile_width_threshold` keeps the
+compact arrangement.
 
 ## Keybindings
 

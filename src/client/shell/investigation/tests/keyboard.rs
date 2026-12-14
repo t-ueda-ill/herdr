@@ -1065,3 +1065,34 @@ mod labels {
         }
     }
 }
+
+#[test]
+fn an_open_layouts_list_takes_the_keys_before_the_files() {
+    let mut state = listed();
+    state.open_layout_list((1, 1));
+    state.compose(COLS, ROWS).expect("composed with the list");
+    let before = selected(&state);
+    press(&mut state, KeyCode::Down, M::empty());
+    assert_eq!(selected(&state), before, "the list moved, not the files");
+    press(&mut state, KeyCode::Esc, M::empty());
+    assert!(state.layout_menu.is_none());
+    assert!(state.investigation().is_some(), "Esc closed only the list");
+}
+
+#[test]
+fn a_frame_of_files_alone_forgets_the_last_layout_frames_parts() {
+    let mut state = listed();
+    state
+        .layout_view_hits
+        .push(crate::client::shell::layout_views::ViewHit {
+            rect: Rect::new(0, 0, COLS, ROWS),
+            view: "ex.queue".into(),
+            target: crate::client::shell::layout_views::ViewTarget::Item {
+                id: "pane_1".into(),
+                index: 0,
+            },
+        });
+    state.compose(COLS, ROWS).expect("composed");
+    assert!(state.layout_view_hits.is_empty());
+    assert!(state.layout_hits.is_none());
+}

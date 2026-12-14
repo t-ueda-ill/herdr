@@ -14,6 +14,8 @@ pub struct Layout {
     pub overlays: Vec<Overlay>,
     /// Keys this layout adds, each running one command.
     pub keys: Vec<KeyBinding>,
+    /// Keys pressed after the prefix key, in the terminal client only.
+    pub prefix_keys: Vec<KeyBinding>,
     pub fonts: Fonts,
     pub window: WindowLook,
 }
@@ -216,8 +218,46 @@ pub struct Look {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Size {
     Px(f32),
+    /// Terminal cells; the window reads one as [`CELL_PX`].
+    Cells(u16),
     /// A share of what fixed siblings leave.
     Weight(f32),
+}
+
+/// One terminal cell in window pixels, wide by high, so one layout file can
+/// size both clients.
+pub const CELL_PX: (f32, f32) = (8., 16.);
+
+/// A length along one axis: window pixels or terminal cells.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Length {
+    Px(f32),
+    Cells(u16),
+}
+
+impl Length {
+    pub fn px(self, axis: Axis) -> f32 {
+        match self {
+            Length::Px(px) => px,
+            Length::Cells(cells) => f32::from(cells) * cell_px(axis),
+        }
+    }
+
+    pub fn cells(self, axis: Axis) -> u16 {
+        match self {
+            Length::Cells(cells) => cells,
+            // Why the cast is safe: a layout's lengths are far below
+            // u16::MAX cells, and `as` saturates otherwise.
+            Length::Px(px) => (px / cell_px(axis)).round() as u16,
+        }
+    }
+}
+
+fn cell_px(axis: Axis) -> f32 {
+    match axis {
+        Axis::Row => CELL_PX.0,
+        Axis::Column => CELL_PX.1,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,8 +279,8 @@ pub struct Node {
     /// The name a stack's tab shows.
     pub title: Option<String>,
     pub size: Option<Size>,
-    pub min: Option<f32>,
-    pub max: Option<f32>,
+    pub min: Option<Length>,
+    pub max: Option<Length>,
     pub hidden: bool,
     pub look: Look,
     pub focus_group: Option<FocusGroup>,
@@ -309,6 +349,15 @@ pub enum ViewRef {
 impl ViewRef {
     /// `builtin:<name>`, or `<plugin.id>.<view.id>`. Why the last dot: a
     /// plugin id can hold dots and a view id cannot.
+    /// The view as a layout names it: `builtin:<name>` or
+    /// `<plugin.id>.<view.id>`.
+    pub fn name(&self) -> String {
+        match self {
+            ViewRef::Builtin(view) => format!("builtin:{}", view.name()),
+            ViewRef::Plugin { plugin_id, view_id } => format!("{plugin_id}.{view_id}"),
+        }
+    }
+
     pub fn parse(text: &str) -> Result<ViewRef, String> {
         if let Some(name) = text.strip_prefix("builtin:") {
             return BuiltinView::from_name(name)
@@ -344,10 +393,17 @@ pub enum BuiltinView {
     /// or over them.
     Main,
     Status,
+    /// The agents with their usage, as the terminal's sidebar lists them.
+    /// The window has no such part and leaves it out.
+    Agents,
+    /// The terminal's whole sidebar as it is today: the layer switch, the
+    /// spaces or the files, the agents and the usage, folding as configured.
+    /// The window leaves it out.
+    Sidebar,
 }
 
 impl BuiltinView {
-    pub const ALL: [BuiltinView; 8] = [
+    pub const ALL: [BuiltinView; 10] = [
         BuiltinView::TitleBar,
         BuiltinView::LayerSwitch,
         BuiltinView::Spaces,
@@ -356,6 +412,8 @@ impl BuiltinView {
         BuiltinView::Tabs,
         BuiltinView::Main,
         BuiltinView::Status,
+        BuiltinView::Agents,
+        BuiltinView::Sidebar,
     ];
 
     pub fn name(self) -> &'static str {
@@ -368,6 +426,8 @@ impl BuiltinView {
             BuiltinView::Tabs => "tabs",
             BuiltinView::Main => "main",
             BuiltinView::Status => "status",
+            BuiltinView::Agents => "agents",
+            BuiltinView::Sidebar => "sidebar",
         }
     }
 
@@ -408,15 +468,34 @@ impl Node {
         }
     }
 
-    pub fn flex(&self) -> Flex {
+    /// How the node takes its part along `axis`, the axis of its parent.
+    pub fn flex(&self, axis: Axis) -> Flex {
         match self.size {
             Some(Size::Px(px)) => Flex::Fixed(px),
+            Some(Size::Cells(cells)) => Flex::Fixed(Length::Cells(cells).px(axis)),
             Some(Size::Weight(weight)) => Flex::Grow(weight),
             None => match &self.kind {
                 NodeKind::Slot(ViewRef::Builtin(view), _) if view.sizes_itself() => Flex::Auto,
                 _ => Flex::Grow(1.),
             },
         }
+    }
+
+    /// The ids of a stack's children holding the spaces and the files, when
+    /// they are two different children. Such a stack follows the layer.
+    pub fn layer_children(&self) -> Option<(&str, &str)> {
+        let NodeKind::Stack { children, .. } = &self.kind else {
+            return None;
+        };
+        let holding = |view: BuiltinView| {
+            children
+                .iter()
+                .find(|child| child.holds(&ViewRef::Builtin(view)))
+                .and_then(|child| child.id.as_deref())
+        };
+        let spaces = holding(BuiltinView::Spaces)?;
+        let files = holding(BuiltinView::Files)?;
+        (spaces != files).then_some((spaces, files))
     }
 
     /// Whether the view sits in this subtree.
@@ -466,7 +545,6 @@ impl Layout {
         walk(&self.root, &mut Vec::new(), &mut each);
     }
 
-    #[cfg(test)]
     pub fn find(&self, id: &str) -> Option<&Node> {
         let mut found = None;
         self.visit(|_, node| {
@@ -559,7 +637,7 @@ impl Layout {
     }
 
     /// Every node of the window's tree and the overlays' trees.
-    pub(crate) fn every_node(&self) -> Vec<&Node> {
+    pub fn every_node(&self) -> Vec<&Node> {
         fn walk<'a>(node: &'a Node, out: &mut Vec<&'a Node>) {
             out.push(node);
             for child in node.children() {
@@ -632,10 +710,15 @@ impl Layout {
                         errors.push(format!("{at}: id `{id}` is used twice"));
                     }
                 }
-                if let (Some(min), Some(max)) = (node.min, node.max) {
-                    if min > max {
+                // Why only one unit: px and cells compare only along an axis.
+                match (node.min, node.max) {
+                    (Some(Length::Px(min)), Some(Length::Px(max))) if min > max => {
                         errors.push(format!("{at}: min {min} is more than max {max}"));
                     }
+                    (Some(Length::Cells(min)), Some(Length::Cells(max))) if min > max => {
+                        errors.push(format!("{at}: min {min} cells is more than max {max}"));
+                    }
+                    _ => {}
                 }
                 if let NodeKind::Slot(view, options) = &node.kind {
                     check_options(view, options, &at, &mut errors);
@@ -738,6 +821,14 @@ impl Layout {
                 errors.push(format!("keys.\"{}\": {err}", binding.keys));
             }
         }
+        for binding in &self.prefix_keys {
+            if let Err(err) = check_prefix_keys(&binding.keys) {
+                errors.push(format!("prefix_keys.\"{}\": {err}", binding.keys));
+            }
+            if let Err(err) = self.check_command(&binding.command) {
+                errors.push(format!("prefix_keys.\"{}\": {err}", binding.keys));
+            }
+        }
         if let Some(view) = &self.window.backdrop {
             if !matches!(view, ViewRef::Plugin { .. }) {
                 errors.push("window.backdrop: name a plugin view".to_string());
@@ -763,6 +854,26 @@ impl Layout {
             1 => {}
             0 => errors.push("the layout must place `builtin:main` once".to_string()),
             n => errors.push(format!("`builtin:main` is placed {n} times; place it once")),
+        }
+        // Why refused: the sidebar draws these parts itself.
+        if builtins.contains_key(&BuiltinView::Sidebar) {
+            let inside: Vec<_> = [
+                BuiltinView::LayerSwitch,
+                BuiltinView::Spaces,
+                BuiltinView::Files,
+                BuiltinView::Agents,
+                BuiltinView::Usage,
+            ]
+            .into_iter()
+            .filter(|view| builtins.contains_key(view))
+            .map(|view| format!("builtin:{}", view.name()))
+            .collect();
+            if !inside.is_empty() {
+                errors.push(format!(
+                    "`builtin:sidebar` already holds {}; place the sidebar or its parts",
+                    inside.join(", ")
+                ));
+            }
         }
         for (view, count) in &builtins {
             if *view != BuiltinView::Main && *count > 1 {
@@ -825,8 +936,9 @@ fn check_options(view: &ViewRef, options: &SlotOptions, at: &str, errors: &mut V
     }
 }
 
-/// Keys the window already binds; a layout must not take them.
-pub const TAKEN_KEYS: &[&str] = &[
+/// Keys the window already binds; a layout must not take them. The terminal
+/// client's keys come from its config, so it checks them when it binds.
+pub const WINDOW_TAKEN_KEYS: &[&str] = &[
     "ctrl-s",
     "ctrl-shift-e",
     "ctrl-shift-f",
@@ -877,8 +989,100 @@ fn check_keys(keys: &str) -> Result<(), String> {
     if typeable {
         return Err("needs cmd or super, or shift with ctrl or alt".to_string());
     }
-    if TAKEN_KEYS.contains(&keys) {
-        return Err("herdr-gpui already uses it".to_string());
+    Ok(())
+}
+
+/// The client drawing a layout. Each has parts the other lacks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Client {
+    /// herdr-gpui.
+    Window,
+    /// The terminal client.
+    Terminal,
+}
+
+impl BuiltinView {
+    /// Whether `client` has this part to draw.
+    pub fn drawn_by(self, client: Client) -> bool {
+        !matches!(
+            (self, client),
+            (BuiltinView::Agents | BuiltinView::Sidebar, Client::Window)
+                | (BuiltinView::TitleBar, Client::Terminal)
+        )
+    }
+}
+
+impl Layout {
+    /// The layout as `client` draws it: a slot for a part the client lacks
+    /// is hidden, so it takes no room.
+    pub fn for_client(mut self, client: Client) -> Layout {
+        fn walk(node: &mut Node, client: Client) {
+            if let NodeKind::Slot(ViewRef::Builtin(view), _) = &node.kind {
+                if !view.drawn_by(client) {
+                    node.hidden = true;
+                }
+            }
+            if let NodeKind::Split { children, .. } | NodeKind::Stack { children, .. } =
+                &mut node.kind
+            {
+                children.iter_mut().for_each(|child| walk(child, client));
+            }
+        }
+        walk(&mut self.root, client);
+        for overlay in &mut self.overlays {
+            walk(&mut overlay.root, client);
+        }
+        self
+    }
+
+    /// The built-in views of this layout `client` leaves out, as the layout
+    /// names them. Why not `prefix_keys` in a window: they are the
+    /// terminal's way to the commands `keys` give the window.
+    pub fn left_out(&self, client: Client) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for node in self.every_node() {
+            if let NodeKind::Slot(view @ ViewRef::Builtin(builtin), _) = &node.kind {
+                let name = view.name();
+                if !builtin.drawn_by(client) && !out.contains(&name) {
+                    out.push(name);
+                }
+            }
+        }
+        out
+    }
+
+    /// Refuses a layout key the client already binds.
+    pub fn check_taken_keys(&self, taken: &[&str]) -> Result<(), String> {
+        match self
+            .keys
+            .iter()
+            .find(|binding| taken.contains(&binding.keys.as_str()))
+        {
+            Some(binding) => Err(format!(
+                "keys.\"{}\": the client already uses it",
+                binding.keys
+            )),
+            None => Ok(()),
+        }
+    }
+}
+
+/// A key after the prefix: any key a terminal sends, so no cmd or super.
+/// Why plain keys are fine: after the prefix the shell does not read them.
+fn check_prefix_keys(keys: &str) -> Result<(), String> {
+    let parts: Vec<&str> = keys.split('-').collect();
+    let Some((key, modifiers)) = parts.split_last() else {
+        return Err("no key".to_string());
+    };
+    if key.is_empty() {
+        return Err("no key".to_string());
+    }
+    for modifier in modifiers {
+        if !matches!(*modifier, "ctrl" | "alt" | "shift") {
+            return Err(format!(
+                "`{modifier}` does not reach a terminal; use ctrl, alt or shift"
+            ));
+        }
     }
     Ok(())
 }
@@ -895,7 +1099,6 @@ pub struct Showing<'a> {
 
 impl Showing<'_> {
     /// Each stack on its first child, nothing folded, no overlay open.
-    #[cfg(test)]
     pub const PLAIN: Showing<'static> = Showing {
         stack: &|_| None,
         folded: &|_| false,

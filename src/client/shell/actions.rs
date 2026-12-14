@@ -369,6 +369,7 @@ impl ClientShellState {
                 | ClientEndpointNoticeKind::Uploaded
                 | ClientEndpointNoticeKind::UploadFailed
                 | ClientEndpointNoticeKind::Recording
+                | ClientEndpointNoticeKind::Written
         ) {
             if self
                 .visible_endpoint_notice
