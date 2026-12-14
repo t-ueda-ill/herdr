@@ -37,7 +37,12 @@ impl ClientShellState {
             section: ClientSettingsSection::Theme,
             selected: theme_index(&self.config.theme_name),
             original_theme_name: self.config.theme_name.clone(),
-            original_palette: self.config.palette.clone(),
+            // Why the base: the shown palette carries a layout's colours,
+            // which go back over whichever theme stays.
+            original_palette: self
+                .layout_base_palette
+                .clone()
+                .unwrap_or_else(|| self.config.palette.clone()),
             theme_preview: None,
             integrations: Vec::new(),
             integration_messages: Vec::new(),
@@ -159,11 +164,12 @@ impl ClientShellState {
         };
         settings.theme_preview = Some((*name).to_owned());
         self.config.theme_name = (*name).to_owned();
-        self.config.palette = crate::app::client_palette_for_theme(
+        let palette = crate::app::client_palette_for_theme(
             &self.config.theme_runtime,
             name,
             &self.host_theme,
         );
+        self.set_theme_palette(palette);
     }
 
     pub(super) fn cancel_settings_overlay(&mut self) {
@@ -171,7 +177,7 @@ impl ClientShellState {
             return;
         };
         self.config.theme_name = settings.original_theme_name;
-        self.config.palette = settings.original_palette;
+        self.set_theme_palette(settings.original_palette);
     }
 
     fn save_settings_edit(

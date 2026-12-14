@@ -76,7 +76,15 @@ impl ClientShellState {
                 .max(shown),
             _ => max,
         };
-        let width = column.saturating_add(1).clamp(min, max.max(min));
+        // Why from the sidebar's own left edge: a layout can place it
+        // anywhere along the row.
+        let left = self
+            .last_composed_size
+            .map_or(0, |(cols, rows)| self.layout(cols, rows).sidebar.x);
+        let width = column
+            .saturating_add(1)
+            .saturating_sub(left)
+            .clamp(min, max.max(min));
         if width == shown {
             return false;
         }
@@ -541,6 +549,22 @@ impl ClientShellState {
             .collect::<Vec<_>>();
         let (first_index, first_rect) = *visible.first()?;
         let (last_index, last_rect) = *visible.last()?;
+        if last_rect.y > first_rect.y {
+            // Why by row: a layout stood the tabs in a column, one a row.
+            if point.0 < first_rect.x || point.0 >= first_rect.right() {
+                return None;
+            }
+            return Some(if point.1 < first_rect.y {
+                first_index
+            } else if point.1 > last_rect.y {
+                tabs.len()
+            } else {
+                visible
+                    .iter()
+                    .find(|(_, rect)| rect.y == point.1)
+                    .map_or(tabs.len(), |(index, _)| *index)
+            });
+        }
         let on_tab_row = point.1 == first_rect.y;
         if !on_tab_row {
             return None;
@@ -882,6 +906,9 @@ impl ClientShellState {
         // Why before the handler: hiding the workbench makes Help stop passing
         // input through, so the decision cannot be read again afterwards.
         let help_passthrough = self.overlay.is_some() && self.help_mouse_passes_to_workbench(mouse);
+        if self.overlay.is_none() && self.handle_layout_mouse(mouse, outcome) {
+            return;
+        }
         if self.overlay.is_none() || help_passthrough {
             if self.handle_files_divider_mouse(mouse, outcome) {
                 return;
@@ -1252,6 +1279,10 @@ impl ClientShellState {
                 }
                 // Moved by `handle_files_divider_mouse` before any other handler.
                 Some(ClientChromeDrag::FilesDivider) => return,
+                // Why nothing: `handle_layout_mouse` moves these first.
+                Some(ClientChromeDrag::LayoutDivider(_) | ClientChromeDrag::LayoutItem { .. }) => {
+                    return
+                }
                 Some(ClientChromeDrag::SidebarSection) => {
                     self.set_sidebar_section_from_row(mouse.row, outcome);
                     return;
@@ -1585,7 +1616,9 @@ impl ClientShellState {
                     }
                     ClientChromeDrag::SidebarWidth
                     | ClientChromeDrag::SidebarSection
-                    | ClientChromeDrag::FilesDivider => {
+                    | ClientChromeDrag::FilesDivider
+                    | ClientChromeDrag::LayoutDivider(_)
+                    | ClientChromeDrag::LayoutItem { .. } => {
                         self.persist_chrome_preferences(outcome);
                     }
                     ClientChromeDrag::WorkspaceScrollbar { .. }

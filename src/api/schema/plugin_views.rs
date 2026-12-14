@@ -110,13 +110,18 @@ pub struct PluginViewBadge {
     pub tone: Option<PluginViewTone>,
 }
 
-/// One picture: SVG text, or PNG bytes in base64.
+/// One picture: SVG text, or PNG bytes in base64, and the same picture as
+/// lines of text for a terminal.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PluginViewFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub svg: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub png: Option<String>,
+    /// The picture drawn in characters, lines split by `\n`; the terminal
+    /// client shows it in place of the picture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(

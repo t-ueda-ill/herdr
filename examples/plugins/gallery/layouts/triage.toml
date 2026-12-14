@@ -11,6 +11,12 @@ title = "Gallery: triage board"
 "alt-shift-s" = "stack:left/spaces"
 "alt-shift-f" = "stack:left/files"
 
+# In a terminal, after the prefix key.
+[prefix_keys]
+"Q" = "stack:left/queue"
+"S" = "stack:left/spaces"
+"F" = "stack:left/files"
+
 [root]
 type = "column"
 

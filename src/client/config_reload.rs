@@ -55,9 +55,11 @@ pub(super) fn apply_reload(
     let pixel_mouse_available = state.pixel_mouse_available();
     let (frame, resize) = if let Some(shell) = state.shell.as_mut() {
         let previous_size = shell.surface_size(state.reported_size.0, state.reported_size.1);
-        shell.reload_client_config();
+        let moved = shell.reload_client_config();
         let next_size = shell.surface_size(state.reported_size.0, state.reported_size.1);
-        let resize = (previous_size != next_size).then(|| {
+        // Why `moved` too: a layout can move the terminals without resizing
+        // them, and the dropped frame needs a new surface all the same.
+        let resize = (previous_size != next_size || moved).then(|| {
             shell.invalidate_pane_surface();
             client_shell_resize_message(
                 shell,

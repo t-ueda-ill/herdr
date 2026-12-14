@@ -771,6 +771,14 @@ impl ClientShellState {
         if matches!(key.code, KeyCode::Modifier(_)) {
             return None;
         }
+        // Why before the files keys: a layout menu or overlay is modal, so
+        // it takes the keys before whatever lies under it.
+        if self.mode == ClientShellMode::Terminal
+            && self.overlay.is_none()
+            && self.handle_layout_key(key, outcome)
+        {
+            return None;
+        }
         // Why not in the navigate and resize modes: their keys move the
         // focus or a size, which includes the files region.
         if self.files_has_focus()
@@ -834,6 +842,12 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return None;
                 }
+                // Why after the prefix: a layout key on the prefix chord
+                // would shut every prefixed shortcut away.
+                if let Some(command) = self.layout_direct_key(key) {
+                    self.run_layout_command(&command, outcome);
+                    return None;
+                }
                 if self.files_has_focus() {
                     self.route_investigation_key(key, outcome);
                     return None;
@@ -867,6 +881,11 @@ impl ClientShellState {
                     self.mode = return_mode;
                     outcome.repaint = true;
                     self.record_binding(binding, outcome);
+                    return None;
+                }
+                if let Some(command) = self.layout_prefixed_key(key) {
+                    self.mode = return_mode;
+                    self.run_layout_command(&command, outcome);
                     return None;
                 }
                 self.mode = return_mode;

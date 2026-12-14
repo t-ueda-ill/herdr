@@ -16,6 +16,11 @@ pub(super) enum EndpointQueryKind {
     Preview(super::goto_preview::GotoPreviewRead),
     /// The full view of one pane.
     FullView(super::goto_preview::GotoPreviewRead),
+    /// The active server's plugin layouts.
+    PluginLayoutList,
+    PluginLayout,
+    /// A plugin view the layout shows, by `<plugin.id>.<view.id>`.
+    PluginView(String),
 }
 
 #[derive(Debug)]
@@ -120,6 +125,19 @@ impl ClientShellState {
             result
         };
         let endpoint_id = &endpoint_id;
+        let plugin_reply = matches!(
+            query.kind,
+            EndpointQueryKind::PluginLayoutList
+                | EndpointQueryKind::PluginLayout
+                | EndpointQueryKind::PluginView(_)
+        );
+        // Why dropped: the plugin cache holds one server's answers, and
+        // an answer from the server shown before would land in it.
+        if plugin_reply
+            && self.layout_plugins_owner() != Some((endpoint_id, query.boot_id.as_str()))
+        {
+            return false;
+        }
         match query.kind {
             EndpointQueryKind::TaskList => self.receive_goto_tasks(endpoint_id, result),
             EndpointQueryKind::Preview(read) => {
@@ -128,6 +146,9 @@ impl ClientShellState {
             EndpointQueryKind::FullView(read) => {
                 self.receive_goto_result(endpoint_id, read, result)
             }
+            EndpointQueryKind::PluginLayoutList => self.receive_plugin_layout_list(result),
+            EndpointQueryKind::PluginLayout => self.receive_plugin_layout(result),
+            EndpointQueryKind::PluginView(view) => self.receive_plugin_view(&view, result),
         }
     }
 

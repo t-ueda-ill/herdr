@@ -2817,6 +2817,7 @@ async fn run_client_loop(
                             outcome.actions.extend(actions);
                         }
                         shell.tick_investigation(now, &mut outcome);
+                        shell.tick_layouts(now, &mut outcome);
                         shell.sync_goto_preview(now, &mut outcome);
                         shell.request_resize_if_surface_changed(surface_before, &mut outcome);
                         let (effects, notification_repaint) = shell.tick_notifications(now);

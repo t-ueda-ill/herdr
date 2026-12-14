@@ -71,9 +71,9 @@ pub(super) fn render_notice(
             ClientEndpointNoticeKind::Unsupported
             | ClientEndpointNoticeKind::Rejected
             | ClientEndpointNoticeKind::UploadFailed => palette.red,
-            ClientEndpointNoticeKind::Uploaded | ClientEndpointNoticeKind::Recording => {
-                palette.green
-            }
+            ClientEndpointNoticeKind::Uploaded
+            | ClientEndpointNoticeKind::Recording
+            | ClientEndpointNoticeKind::Written => palette.green,
             ClientEndpointNoticeKind::Timeout | ClientEndpointNoticeKind::Unavailable => {
                 palette.yellow
             }

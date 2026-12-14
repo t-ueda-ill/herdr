@@ -37,11 +37,24 @@ impl ClientShellState {
         } else {
             effective
         };
-        if self.config.palette == palette {
+        // Why against the base: the shown palette carries the layout's
+        // colours, and the host's change goes under them.
+        let base = self
+            .layout_base_palette
+            .as_ref()
+            .unwrap_or(&self.config.palette);
+        if *base == palette {
             return false;
         }
-        self.config.palette = palette;
+        self.set_theme_palette(palette);
         true
+    }
+
+    /// Shows a theme's palette with the chosen layout's colours over it.
+    pub(super) fn set_theme_palette(&mut self, palette: crate::app::state::Palette) {
+        self.layout_base_palette = None;
+        self.config.palette = palette;
+        self.apply_layout_colors();
     }
 
     pub(super) fn set_local_config_diagnostic(&mut self, diagnostic: Option<String>) {
@@ -122,9 +135,13 @@ impl ClientShellState {
         }
     }
 
-    pub(crate) fn reload_client_config(&mut self) {
+    /// Reads the config again. True when the chosen layout moved the
+    /// terminals, which then need a new surface even at the same size.
+    pub(crate) fn reload_client_config(&mut self) -> bool {
+        let mut moved = false;
         match crate::config::load_live_config() {
             Ok(loaded) => {
+                let chosen_layout = self.config.layout.clone();
                 let agent_panel_sort = self.config.agent_panel_sort;
                 let agent_usage_style = self.config.agent_usage_style;
                 let diagnostics = self.config.apply_live_config(
@@ -133,6 +150,9 @@ impl ClientShellState {
                     &loaded.invalid_sections,
                 );
                 self.refresh_help_files();
+                // Why forgotten here: the reload put the theme's palette
+                // back, so the base saved under the layout's colours is old.
+                self.layout_base_palette = None;
                 self.refresh_host_palette();
                 if !self.sidebar_width_manual {
                     self.sidebar_width = self.config.sidebar_width;
@@ -144,6 +164,18 @@ impl ClientShellState {
                     self.config.agent_usage_style = agent_usage_style;
                 }
                 self.set_local_config_diagnostic(self.config.local_config_diagnostic(&diagnostics));
+                // Why again: the reload put the theme's palette back, and
+                // may have bound a layout key or chosen another layout.
+                // Why a changed `[ui] layout` wins over a command's pick:
+                // the user just wrote which layout they want.
+                if self.config.layout != chosen_layout {
+                    self.layout_override = None;
+                }
+                self.apply_layout_colors();
+                let mut outcome = ClientShellInput::default();
+                self.apply_layout(&mut outcome);
+                moved = outcome.resize;
+                self.bind_layout_keys(&mut outcome);
                 if let Some(snapshot) = self.snapshot.as_deref() {
                     let profile = snapshot.server_keybindings_toml.clone();
                     let commands = snapshot.commands.clone();
@@ -160,6 +192,7 @@ impl ClientShellState {
             }
         }
         self.reconcile_input_source();
+        moved
     }
 }
 
@@ -175,6 +208,7 @@ impl ClientShellConfig {
             mobile_width_threshold: config.ui.mobile_width_threshold,
             tab_bar_position: config.ui.tab_bar_position,
             hide_tab_bar_when_single_tab: config.ui.hide_tab_bar_when_single_tab,
+            layout: config.ui.layout.clone(),
             spaces: config.ui.sidebar.spaces.clone(),
             agents: config.ui.sidebar.agents.clone(),
             agent_panel_sort: config.ui.agent_panel_sort,
@@ -409,6 +443,7 @@ impl ClientShellConfig {
                 self.mobile_width_threshold = ui.mobile_width_threshold;
                 self.tab_bar_position = ui.tab_bar_position;
                 self.hide_tab_bar_when_single_tab = ui.hide_tab_bar_when_single_tab;
+                self.layout = ui.layout.clone();
                 self.spaces = ui.sidebar.spaces.clone();
                 self.agents = ui.sidebar.agents.clone();
                 self.agent_panel_sort = ui.agent_panel_sort;
@@ -464,6 +499,36 @@ impl ClientShellConfig {
             .max(spaces_width.clamp(min, max))
     }
 
+    /// The columns the sidebar takes in a window `cols` wide.
+    pub(super) fn sidebar_cells(
+        &self,
+        cols: u16,
+        sidebar_collapsed: bool,
+        sidebar_width: u16,
+        sidebar_max: Option<u16>,
+    ) -> u16 {
+        if sidebar_collapsed {
+            match self.sidebar_collapsed_mode {
+                SidebarCollapsedModeConfig::Compact => 4,
+                SidebarCollapsedModeConfig::Hidden => 0,
+            }
+        } else {
+            let (min, max) = crate::config::validated_sidebar_bounds(
+                self.sidebar_min_width,
+                self.sidebar_max_width,
+            )
+            .unwrap_or((18, 36));
+            sidebar_width.clamp(min, sidebar_max.unwrap_or(max).max(min))
+        }
+        .min(cols.saturating_sub(1))
+    }
+
+    /// The rows the tab bar takes: none in a one-row window or when the
+    /// lone tab hides it.
+    pub(super) fn tab_bar_height(&self, rows: u16, tab_count: usize) -> u16 {
+        u16::from(rows > 1 && !(self.hide_tab_bar_when_single_tab && tab_count == 1))
+    }
+
     pub(super) fn layout(
         &self,
         cols: u16,
@@ -485,23 +550,9 @@ impl ClientShellConfig {
             };
         }
 
-        let sidebar_width = if sidebar_collapsed {
-            match self.sidebar_collapsed_mode {
-                SidebarCollapsedModeConfig::Compact => 4,
-                SidebarCollapsedModeConfig::Hidden => 0,
-            }
-        } else {
-            let (min, max) = crate::config::validated_sidebar_bounds(
-                self.sidebar_min_width,
-                self.sidebar_max_width,
-            )
-            .unwrap_or((18, 36));
-            sidebar_width.clamp(min, sidebar_max.unwrap_or(max).max(min))
-        }
-        .min(cols.saturating_sub(1));
+        let sidebar_width = self.sidebar_cells(cols, sidebar_collapsed, sidebar_width, sidebar_max);
         let main = Rect::new(sidebar_width, 0, cols.saturating_sub(sidebar_width), rows);
-        let show_tab_bar = rows > 1 && !(self.hide_tab_bar_when_single_tab && tab_count == 1);
-        let tab_height = u16::from(show_tab_bar);
+        let tab_height = self.tab_bar_height(rows, tab_count);
         let (tab_bar, pane_surface) = match self.tab_bar_position {
             TabBarPositionConfig::Top => (
                 Rect::new(main.x, 0, main.width, tab_height),

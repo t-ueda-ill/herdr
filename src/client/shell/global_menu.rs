@@ -11,6 +11,7 @@ pub(super) enum ClientGlobalMenuAction {
     Binding(crate::input::KeybindAction),
     WhatsNew,
     Previews,
+    Layouts,
 }
 
 pub(super) fn global_menu_attention(snapshot: &ClientShellSnapshot) -> bool {
@@ -55,6 +56,7 @@ pub(super) fn global_menu_items(
     }
     // Why not first: settings, keybinds, reload config and what's new keep
     // their positions, and detach stays last.
+    items.push(("layouts", ClientGlobalMenuAction::Layouts));
     items.push((
         "open files",
         ClientGlobalMenuAction::Binding(crate::input::KeybindAction::OpenFiles),
@@ -122,6 +124,13 @@ impl ClientShellState {
         {
             return;
         }
+        // Why the menu's own row: the layout list opens where it was.
+        let at = self
+            .hits
+            .global_menu_rows
+            .iter()
+            .find(|(_, row)| *row == index)
+            .map(|(rect, _)| (rect.x, rect.y));
         self.overlay = None;
         match action {
             ClientGlobalMenuAction::Binding(binding) => {
@@ -129,6 +138,7 @@ impl ClientShellState {
             }
             ClientGlobalMenuAction::WhatsNew => self.open_release_notes(),
             ClientGlobalMenuAction::Previews => self.open_previews(outcome),
+            ClientGlobalMenuAction::Layouts => self.open_layout_list(at.unwrap_or_default()),
         }
         outcome.repaint = true;
     }

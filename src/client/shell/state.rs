@@ -21,6 +21,8 @@ pub(crate) struct ClientShellConfig {
     pub(super) mobile_width_threshold: u16,
     pub(super) tab_bar_position: TabBarPositionConfig,
     pub(super) hide_tab_bar_when_single_tab: bool,
+    /// `[ui] layout`: the screen layout to draw, if any.
+    pub(super) layout: Option<String>,
     pub(super) spaces: SpacesSidebarConfig,
     pub(super) agents: crate::config::AgentsSidebarConfig,
     pub(super) agent_panel_sort: crate::config::AgentPanelSortConfig,
@@ -244,6 +246,16 @@ pub(super) struct StalePaneFrame {
 }
 
 pub(super) enum ClientChromeDrag {
+    /// Moving a boundary of a layout's resizable row or column.
+    LayoutDivider(crate::screen_layout::resolve::DividerRegion),
+    /// Holding a plugin item that can be dropped onto another.
+    LayoutItem {
+        view: String,
+        item_id: String,
+        /// The view's revision at the press; a newer one may reuse the id
+        /// for another item.
+        revision: u64,
+    },
     SidebarWidth,
     SidebarSection,
     /// Moving the line between the docked files region and the terminals.
@@ -1234,6 +1246,8 @@ pub(super) enum ClientEndpointNoticeKind {
     UploadFailed,
     /// A pane started recording from the shortcut.
     Recording,
+    /// A file the client wrote for the user, such as a layout copy.
+    Written,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1428,6 +1442,31 @@ pub(crate) struct ClientShellState {
     /// The sidebar width while it shows the files, dragged apart from the
     /// space list's; `None` until dragged, so the two start equal.
     pub(super) files_sidebar_width: Option<u16>,
+    /// The chosen screen layout; `None` keeps the shell's own arrangement.
+    pub(super) screen_layout: Option<super::shell_layout::ShellScreenLayout>,
+    /// The layouts to choose from: the files in `layouts/` and the active
+    /// server's plugin layouts.
+    pub(super) layout_store: crate::screen_layout::store::LayoutStore,
+    pub(super) layout_plugins: super::layout_runtime::LayoutPlugins,
+    pub(super) layouts_scanned_at: Option<std::time::Instant>,
+    /// A layout a command chose this session, over `[ui] layout`.
+    pub(super) layout_override: Option<String>,
+    /// The layout overlay open, by id.
+    pub(super) layout_overlay: Option<String>,
+    /// The open overlay's cut the last frame drew.
+    pub(super) layout_overlay_hits: Option<std::sync::Arc<crate::screen_layout::resolve::Resolved>>,
+    /// The theme's palette while a layout's colours replace some of it.
+    pub(super) layout_base_palette: Option<crate::app::state::Palette>,
+    /// What the user changed in each plugin view: scroll, folds, highlight.
+    pub(super) layout_view_uis: super::layout_views::ViewUis,
+    /// Presses in the plugin views the last frame drew.
+    pub(super) layout_view_hits: Vec<super::layout_views::ViewHit>,
+    /// A plugin item's menu, open over everything else.
+    pub(super) layout_menu: Option<super::layout_mouse::LayoutMenu>,
+    /// When the shell started, to turn picture frames.
+    pub(super) layout_clock: std::time::Instant,
+    /// Milliseconds on `layout_clock` at the last tick.
+    pub(super) layout_frame_clock: u128,
     pub(super) sidebar_section_split: f32,
     pub(super) sidebar_section_split_manual: bool,
     pub(super) agent_panel_sort_manual: bool,
@@ -1463,6 +1502,9 @@ pub(crate) struct ClientShellState {
     /// Epoch seconds up to which passed usage resets were redrawn.
     pub(super) usage_resets_drawn_until: i64,
     pub(super) hits: ShellHitMap,
+    /// The chosen layout's cut the last frame drew, for presses on its
+    /// tabs, boundaries and views.
+    pub(super) layout_hits: Option<std::sync::Arc<crate::screen_layout::resolve::Resolved>>,
     pub(super) endpoints: Vec<ClientShellEndpoint>,
     pub(super) active_endpoint_id: ClientEndpointId,
     pub(super) collapsed_endpoints: HashSet<ClientEndpointId>,
@@ -1592,6 +1634,7 @@ pub(super) struct WorkspaceEntry {
 
 impl ClientShellState {
     pub(crate) fn new(mut config: ClientShellConfig) -> Self {
+        let tab_bar_position = config.tab_bar_position;
         let preferences = config.preferences.clone();
         let saved_investigations = preferences.investigations.clone();
         let local_config_diagnostic = config.startup_config_diagnostic.take();
@@ -1654,6 +1697,28 @@ impl ClientShellState {
             files_sidebar_width: preferences
                 .files_sidebar_width
                 .map(|width| width.max(min_width)),
+            screen_layout: None,
+            // Why by the tab bar's side: the built-in text is where a copy
+            // starts, and it should match the screen it copies.
+            layout_store: crate::screen_layout::store::LayoutStore::new(
+                match tab_bar_position {
+                    TabBarPositionConfig::Top => super::shell_layout::DEFAULT_TOP,
+                    TabBarPositionConfig::Bottom => super::shell_layout::DEFAULT_BOTTOM,
+                },
+                crate::screen_layout::model::Client::Terminal,
+                &[],
+            ),
+            layout_plugins: Default::default(),
+            layouts_scanned_at: None,
+            layout_override: None,
+            layout_overlay: None,
+            layout_overlay_hits: None,
+            layout_base_palette: None,
+            layout_view_uis: Default::default(),
+            layout_view_hits: Vec::new(),
+            layout_menu: None,
+            layout_clock: std::time::Instant::now(),
+            layout_frame_clock: 0,
             sidebar_section_split,
             sidebar_section_split_manual: preferences.sidebar_section_split.is_some(),
             agent_panel_sort_manual: preferences.agent_panel_sort.is_some(),
@@ -1682,6 +1747,7 @@ impl ClientShellState {
             selection_repaint_deadline: None,
             usage_resets_drawn_until: 0,
             hits: ShellHitMap::default(),
+            layout_hits: None,
             endpoints: vec![local_endpoint()],
             active_endpoint_id: ClientEndpointId::Local,
             collapsed_endpoints: HashSet::new(),
@@ -1893,30 +1959,79 @@ impl ClientShellState {
     }
 
     fn undocked_layout_for(&self, cols: u16, rows: u16, files_layer: bool) -> ClientShellLayout {
+        if let Some(resolved) = self.layout_cut(cols, rows) {
+            return super::shell_layout::shell_regions(&resolved);
+        }
+        let (sidebar_width, sidebar_max) = self.sidebar_width_for_frame(cols, files_layer);
+        self.config.layout(
+            cols,
+            rows,
+            self.sidebar_collapsed,
+            self.shown_tab_count(),
+            sidebar_width,
+            sidebar_max,
+        )
+    }
+
+    /// The tabs the tab bar lists: the focused space's and its files tabs.
+    fn shown_tab_count(&self) -> usize {
         // Why `as_deref` rather than cloning the id: this runs for every
         // surface-size query and frame, and must not allocate.
         let focused_workspace = self
             .snapshot
             .as_deref()
             .and_then(|s| s.focused_workspace_id.as_deref());
-        let (sidebar_width, sidebar_max) = self.sidebar_width_for_frame(cols, files_layer);
-        self.config.layout(
-            cols,
-            rows,
-            self.sidebar_collapsed,
-            self.focused_tab_count()
-                + self
-                    .workbench
-                    .tabs
-                    .iter()
-                    .filter(|t| {
-                        t.endpoint == self.active_endpoint_id
-                            && t.browser.workspace_id.as_deref() == focused_workspace
-                    })
-                    .count(),
-            sidebar_width,
-            sidebar_max,
-        )
+        self.focused_tab_count()
+            + self
+                .workbench
+                .tabs
+                .iter()
+                .filter(|t| {
+                    t.endpoint == self.active_endpoint_id
+                        && t.browser.workspace_id.as_deref() == focused_workspace
+                })
+                .count()
+    }
+
+    /// Whether the files take the place of the spaces in a chosen layout.
+    /// Why not `files_layer_wanted`: a folded sidebar does not hide a
+    /// layout's own files part.
+    pub(super) fn layout_files_layer(&self) -> bool {
+        self.workbench.placement.presentation == investigation::FilesPresentation::Split
+            && self.workbench.placement.dock == investigation::FilesDock::Sidebar
+            && self.investigation_active()
+    }
+
+    /// The chosen layout cut for a `cols` × `rows` window, or `None` for the
+    /// shell's own arrangement and for the phone layout.
+    pub(super) fn layout_cut(
+        &self,
+        cols: u16,
+        rows: u16,
+    ) -> Option<std::sync::Arc<crate::screen_layout::resolve::Resolved>> {
+        let chosen = self.screen_layout.as_ref()?;
+        if cols <= self.config.mobile_width_threshold {
+            return None;
+        }
+        let (sidebar_width, sidebar_max) =
+            self.sidebar_width_for_frame(cols, self.files_layer_wanted());
+        let usage = self.snapshot.as_deref().map_or(0, |snapshot| {
+            super::agent_usage_rows::line_count(&snapshot.agent_usage)
+        });
+        Some(chosen.cut(
+            Rect::new(0, 0, cols, rows),
+            super::shell_layout::Parts {
+                sidebar: self.config.sidebar_cells(
+                    cols,
+                    self.sidebar_collapsed,
+                    sidebar_width,
+                    sidebar_max,
+                ),
+                tab_bar: self.config.tab_bar_height(rows, self.shown_tab_count()),
+                usage,
+                files_layer: self.layout_files_layer(),
+            },
+        ))
     }
 
     /// Records, for the frame about to be composed, whether its pane surface
@@ -1941,7 +2056,18 @@ impl ClientShellState {
             // query, filters and match lines do not fit the sidebar's width.
             // Why not the split instead: it would resize the panes the
             // sidebar dock exists to leave alone, for a short-lived view.
-            if let Some(region) = self.sidebar_files_region(&layout) {
+            // Why the layout's own files part first: it is where the
+            // layout asked for the files.
+            let own_files = self
+                .layout_cut(cols, rows)
+                .and_then(|resolved| {
+                    resolved.builtin(crate::screen_layout::model::BuiltinView::Files)
+                })
+                .filter(|region| {
+                    self.workbench.placement.dock == investigation::FilesDock::Sidebar
+                        && !region.is_empty()
+                });
+            if let Some(region) = own_files.or_else(|| self.sidebar_files_region(&layout)) {
                 if self.investigation().is_some_and(|tab| tab.content_search) {
                     return layout;
                 }
@@ -1978,8 +2104,13 @@ impl ClientShellState {
     /// Whether `layout` draws the files in the sidebar, in place of the
     /// space list.
     pub(super) fn files_in_sidebar(&self, layout: &ClientShellLayout) -> bool {
+        // Why both axes: a layout can put its files part below the space
+        // list in the same column, beside it rather than over it.
         layout.files_region.is_some_and(|region| {
-            region.x >= layout.sidebar.x && region.right() <= layout.sidebar.right()
+            region.x >= layout.sidebar.x
+                && region.right() <= layout.sidebar.right()
+                && region.y >= layout.sidebar.y
+                && region.bottom() <= layout.sidebar.bottom()
         }) && layout.sidebar.width > 0
     }
 
@@ -2110,6 +2241,18 @@ impl ClientShellState {
             })
         {
             return;
+        }
+        // Why here: every move to another server or boot comes through,
+        // and a frame of it can be drawn and pressed before the next poll.
+        if self
+            .layout_plugins
+            .owner
+            .as_ref()
+            .is_some_and(|(endpoint, boot)| {
+                *endpoint != self.active_endpoint_id || *boot != snapshot.boot_id
+            })
+        {
+            self.forget_layout_plugins();
         }
         // Screen revisions restart per connection. Keep the displayed surface for selection
         // content comparisons, but retire speculative frames from the old connection.

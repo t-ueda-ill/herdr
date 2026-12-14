@@ -929,9 +929,11 @@ fn mobile_items(
     }
 
     items.push(MobileItem::section("menu", palette));
+    // Why without the layouts: the compact arrangement draws no layout.
     for (index, (label, _)) in super::global_menu::global_menu_items(snapshot)
         .into_iter()
         .enumerate()
+        .filter(|(_, (_, action))| *action != super::global_menu::ClientGlobalMenuAction::Layouts)
     {
         items.push(MobileItem {
             lines: vec![Line::from(Span::styled(
@@ -1077,9 +1079,12 @@ impl ClientShellState {
                 let actionable = self.snapshot.as_deref().is_some_and(|snapshot| {
                     super::global_menu::global_menu_items(snapshot)
                         .get(index)
-                        .is_some_and(|(_, action)| {
-                            *action != super::global_menu::ClientGlobalMenuAction::WhatsNew
-                                || snapshot.release_notes.is_some()
+                        .is_some_and(|(_, action)| match action {
+                            super::global_menu::ClientGlobalMenuAction::WhatsNew => {
+                                snapshot.release_notes.is_some()
+                            }
+                            super::global_menu::ClientGlobalMenuAction::Layouts => false,
+                            _ => true,
                         })
                 });
                 if actionable {

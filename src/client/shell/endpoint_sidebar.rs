@@ -250,13 +250,17 @@ pub(super) fn render_expanded(
         Rect::new(area.right().saturating_sub(1), area.y, 1, area.height)
     };
     let nested = config.agents.layout == crate::config::AgentsSidebarLayout::Nested
-        && active_snapshot.is_none_or(|snapshot| snapshot.agent_view_label.is_none());
-    let (workspace_area, detail_area) = if nested {
+        && active_snapshot.is_none_or(|snapshot| snapshot.agent_view_label.is_none())
+        && !state.agents_elsewhere;
+    // The spaces take the whole sidebar: the agents sit under them, or a
+    // layout lists the agents elsewhere.
+    let whole = nested || state.agents_elsewhere;
+    let (workspace_area, detail_area) = if whole {
         (super::sidebar::nested_sidebar_area(area), Rect::default())
     } else {
         crate::ui::expanded_sidebar_sections(area, state.sidebar_section_split)
     };
-    hits.sidebar_section_divider = if nested {
+    hits.sidebar_section_divider = if whole {
         Rect::default()
     } else {
         crate::ui::sidebar_section_divider_rect(area, state.sidebar_section_split)
@@ -351,13 +355,15 @@ pub(super) fn render_expanded(
     // Why the active machine's usage only: each machine reads its own
     // agents, so two machines can list the same account.
     let body = match active_snapshot {
-        Some(snapshot) if nested => super::agent_usage_rows::render_above_footer(
-            buffer,
-            body,
-            &snapshot.agent_usage,
-            config,
-            hits,
-        ),
+        Some(snapshot) if whole && !state.usage_elsewhere => {
+            super::agent_usage_rows::render_above_footer(
+                buffer,
+                body,
+                &snapshot.agent_usage,
+                config,
+                hits,
+            )
+        }
         _ => body,
     };
     hits.workspace_body = body;
@@ -737,7 +743,7 @@ pub(super) fn render_expanded(
     }
 
     let footer_y = workspace_area.bottom().saturating_sub(1);
-    let footer_area = super::sidebar::nested_footer_area(workspace_area, nested);
+    let footer_area = super::sidebar::nested_footer_area(workspace_area, whole);
     if config.mouse_capture {
         let label = format!(" new · {}", active_endpoint_label(state));
         hits.new_workspace = Rect::new(
@@ -774,12 +780,14 @@ pub(super) fn render_expanded(
             }),
         );
     }
-    if !nested {
+    if !whole {
         super::endpoint_agents::render_expanded(
             buffer,
             detail_area,
             active_snapshot.and_then(|snapshot| snapshot.agent_view_label.as_deref()),
-            active_snapshot.map_or(&[], |snapshot| snapshot.agent_usage.as_slice()),
+            active_snapshot
+                .filter(|_| !state.usage_elsewhere)
+                .map_or(&[], |snapshot| snapshot.agent_usage.as_slice()),
             state.endpoints,
             state.active_endpoint_id,
             config,
