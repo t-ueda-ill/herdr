@@ -30,8 +30,11 @@ function Invoke-CargoWithZigCacheRecovery {
 }
 
 Invoke-Checked cargo @("fmt", "--check")
+# --workspace also lints herdr-gpui, which default-members leaves out because
+# its Linux build needs system libraries; Windows builds it with nothing extra.
 Invoke-CargoWithZigCacheRecovery @(
     "clippy",
+    "--workspace",
     "--all-targets",
     "--locked",
     "--",
