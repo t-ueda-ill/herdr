@@ -3093,6 +3093,7 @@ dependencies = [
  "serde",
  "serde_json",
  "smol",
+ "toml 0.8.23",
  "unicode-width",
 ]
 

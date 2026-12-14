@@ -1,0 +1,39 @@
+# A sample plugin that turns herdr's own state into views: every agent with
+# its status (click one to focus it), and the recent commits of the focused
+# pane's folder. Its layout moves the spaces to the right and draws the
+# terminal as a card. Needs `jq`. Link it with
+# `herdr plugin link examples/plugins/agent-desk`, then choose
+# "Layout: Agent desk" in herdr-gpui's command palette.
+id = "example.agent-desk"
+name = "Agent desk"
+version = "0.1.0"
+min_herdr_version = "0.9.0"
+description = "Agents and recent commits as herdr-gpui views"
+platforms = ["linux", "macos"]
+
+[[actions]]
+id = "focus"
+title = "Focus agent"
+command = ["sh", "focus.sh"]
+
+[[views]]
+id = "agents"
+title = "Agents"
+command = ["sh", "agents.sh"]
+# The events keep it current; the interval catches what they miss.
+events = ["pane.agent_status_changed", "pane.agent_detected", "pane.closed", "workspace.renamed"]
+interval_seconds = 30
+on_select = "focus"
+
+[[views]]
+id = "commits"
+title = "Recent commits"
+kind = "markdown"
+command = ["sh", "commits.sh"]
+events = ["pane.focused", "workspace.focused"]
+interval_seconds = 20
+
+[[layouts]]
+id = "desk"
+title = "Agent desk"
+file = "layouts/desk.toml"

@@ -334,6 +334,111 @@ Windows では、ビルドコマンド、アクションコマンド、イベン
 `PATHEXT` shim を解決します。ペインコマンドは Herdr の通常の Windows ペイン
 ランチャーを使うため、引き続き有効な Windows の argv コマンドでなければなりません。
 
+## ビューとレイアウト
+
+デスクトップクライアントの herdr-gpui は、ウィンドウをレイアウトから描きます。
+プラグインは、レイアウトに置くビューと、それを置いたレイアウトを追加できます。
+ターミナルのクライアントはどちらも使いません。
+
+```toml
+[[views]]
+id = "prs"
+title = "Pull requests"
+kind = "list"              # または "markdown"
+command = ["sh", "prs.sh"]
+interval_seconds = 60      # 省略可。5 以上
+events = ["worktree.created"]
+on_select = "open"         # 省略可。アクション id
+
+[[layouts]]
+id = "review"
+title = "Review"
+file = "layouts/review.toml"
+```
+
+ビューのコマンドは、標準出力に JSON を 1 つ出します。
+
+```json
+{"schema": 1, "kind": "list", "items": [
+  {"id": "158", "label": "#158 layouts", "detail": "issue/157", "badge": "CI ok", "tone": "ok"}
+]}
+```
+
+`kind` は `list` か `markdown`（`text` フィールドを持つ）です。項目の `id` は
+重複させません。`tone` は `ok`、
+`warn`、`bad`、`dim` のいずれかです。Herdr がビューのコマンドを動かすのは、
+クライアントがそのビューを表示している間だけです。表示が始まったときに 1 回、
+その後は `interval_seconds` ごとと、`events` のイベントのたびに動かします。
+1 つのビューで同時に動くコマンドは 1 つで、30 秒で止め、出力は 1 MiB まで
+受け取ります。失敗したときは直前の内容を残してエラーを表示し、プラグインの
+ログに記録します。成功した実行はログに残しません。
+
+`on_select` にアクションを書くと、項目のクリックでそのアクションが動きます。
+アクションは `HERDR_PLUGIN_VIEW_ID`（`plugin.id.view`）と
+`HERDR_PLUGIN_VIEW_ITEM_JSON`（出力した項目そのまま）を受け取ります。ビューの
+コマンドも `HERDR_PLUGIN_VIEW_ID` を受け取ります。
+
+レイアウトの `file` はプラグインのフォルダーの中に置きます。herdr-gpui は、
+表示しているマシンのビューとレイアウトを読みます。クライアントは
+`plugin.view.read`、`plugin.view.select`、`plugin.layout.list`、
+`plugin.layout.read` のソケットメソッドを使います。Herdr のリポジトリには
+サンプルのプラグインが 2 つあります。`examples/plugins/board-views` は 2 種類の
+ビューとレイアウトの例です。`examples/plugins/agent-desk` は、herdr のエージェント
+一覧（クリックでフォーカス）とフォーカス中のペインの最近のコミットを、スペースを
+右に置いたレイアウトで表示します。
+
+### レイアウトファイル
+
+レイアウトはノードを木にした TOML です。`view` を持つノードはスロットです。
+それ以外のノードは `row`、`column`、`stack` のいずれかで、`stack` は子を 1 つずつ
+表示し、`tabs` で切り替えのタブを出せます。
+
+```toml
+title = "Review"
+
+[root]
+type = "column"
+children = [
+  { view = "builtin:title_bar" },
+  { type = "row", resizable = true, children = [
+    { type = "column", id = "rail", size = { px = 260 }, background = "rail", children = [
+      { view = "builtin:layer_switch" },
+      { type = "stack", id = "layer", children = [
+        { type = "column", id = "spaces", children = [{ view = "builtin:spaces" }, { view = "builtin:usage" }] },
+        { id = "files", view = "builtin:files" },
+      ] },
+    ] },
+    { type = "column", children = [{ view = "builtin:tabs" }, { view = "builtin:main" }] },
+    { type = "stack", id = "board", tabs = true, size = { px = 300 }, children = [
+      { id = "prs", title = "PRs", view = "example.board.prs" },
+      { id = "notes", title = "Notes", view = "example.board.notes" },
+    ] },
+  ] },
+  { view = "builtin:status" },
+]
+```
+
+組み込みのビューは `title_bar`、`layer_switch`、`spaces`、`files`、`usage`、
+`tabs`、`main`、`status` です。`builtin:main` はちょうど 1 回、ほかの組み込み
+ビューは 1 回まで置けます。プラグインのビューは `plugin.id.view` と書きます。
+
+ノードには `id`、`title`、`size`（`{ px = n }` か `{ weight = n }`）、`min`、
+`max`、`hidden`、`background`、`border`（`width`、`color`、`edges`）、`radius`、
+`padding` を書けます。row と column は `gap` と `resizable` を持てます。
+`resizable` の子の大きさは `px` で書き、ドラッグした大きさは herdr-gpui が
+レイアウトごとに覚えます。stack には `id` が必要で、`active` と `tabs` を持てます。
+`hidden` の子は表示しません。スペースとファイルのキー操作は、
+`focus_group = "rail"` を書いたノード、なければ両方を含む最も近いノードが
+受けます。そのノードに `builtin:main` を含めることはできません。色はトークン（`bg`、`rail`、`panel`、`border`、`text`、`muted`、
+`accent`、`selected`、`hover`）か `#rrggbb` で、最上位の `[colors]` テーブルで
+ウィンドウ全体のトークンの色を変えられます。
+
+自分のレイアウトは、herdr-gpui の `settings.json` と同じ場所の
+`herdr-gpui/layouts/<name>.toml` に置きます。コマンドパレットの **Layout:** で
+選ぶか、Ctrl+Alt+L で順に切り替えます。**Copy this layout to edit** は、表示中の
+レイアウトをそのフォルダーに書き出します。ファイルが変わると herdr-gpui は
+読み直し、読めないときは直前のレイアウトのまま理由を知らせます。
+
 ## キーバインド
 
 インストール済みプラグインのアクションにキーを割り当てます:

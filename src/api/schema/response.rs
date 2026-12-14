@@ -398,6 +398,19 @@ pub enum ResponseResult {
     PreviewStopped {
         preview_id: String,
     },
+    PluginView {
+        view: super::plugin_views::PluginViewSnapshot,
+    },
+    PluginViewSelected {
+        log: PluginCommandLogInfo,
+    },
+    PluginLayoutList {
+        layouts: Vec<super::plugin_views::PluginLayoutInfo>,
+    },
+    PluginLayout {
+        layout: super::plugin_views::PluginLayoutInfo,
+        text: String,
+    },
     AssistProducts {
         products: Vec<super::assist::AssistProductInfo>,
     },

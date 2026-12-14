@@ -176,6 +176,9 @@ pub(crate) fn api_refs(method: &Method) -> Vec<ApiRef<'_>> {
         | Method::AssistList(_)
         | Method::PreviewList(_)
         | Method::PreviewStop(_)
+        | Method::PluginViewRead(_)
+        | Method::PluginLayoutList(_)
+        | Method::PluginLayoutRead(_)
         | Method::ContainerList(_)
         | Method::SshHosts(_)
         | Method::WorktreeList(_)
@@ -253,6 +256,9 @@ pub(crate) fn api_refs(method: &Method) -> Vec<ApiRef<'_>> {
                     .map_or(ActiveWorkspace, Workspace),
             ]
         }
+        // The action runs with the context of the focused pane, as an
+        // action invoked without a context does.
+        Method::PluginViewSelect(_) => vec![FocusedPane, ActiveTab, ActiveWorkspace],
         // Without ids the placement resolves inside the active workspace.
         Method::PluginPaneOpen(params) => match (
             params.target_pane_id.as_deref(),

@@ -113,6 +113,10 @@ impl HerdrApp {
             &machines,
             self.active,
         ));
+        entries.extend(crate::model::layout_palette_entries(
+            &self.layouts.store.choices(),
+            &self.layouts.chosen,
+        ));
         crate::model::palette_filter(&query, &entries)
             .into_iter()
             .cloned()
@@ -299,6 +303,12 @@ impl HerdrApp {
             C::Help => self.open_help(&OpenHelp, window, cx),
             C::OpenMemo => self.open_memo(window, cx),
             C::CopyMemo => self.copy_memo(cx),
+            C::NextLayout => {
+                let next = self.layouts.store.next_after(&self.layouts.chosen);
+                self.choose_layout(&next, cx);
+            }
+            C::ChooseLayout(name) => self.choose_layout(&name, cx),
+            C::CopyLayout => self.copy_layout(cx),
             C::Integrations => self.open_integrations(cx),
             C::WhatsNew => self.open_release_notes(cx),
             C::FindInPane => {

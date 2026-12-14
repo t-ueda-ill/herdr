@@ -176,6 +176,7 @@ impl App {
             self.task_save.deadline,
             self.next_tab_bar_status_deadline(),
             self.next_agent_usage_deadline(),
+            self.next_plugin_view_deadline(),
             render_deadline,
         ]
         .into_iter()

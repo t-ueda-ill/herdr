@@ -540,6 +540,28 @@ mod tests {
         }
         assert_eq!(recording_actual, recording, "recording method shapes");
 
+        let plugin_views: BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-method-shapes-plugin-views.json"
+        )))
+        .expect("plugin view endpoint method shape fixture");
+        let mut plugin_views_actual = BTreeMap::new();
+        for method in [
+            "plugin.layout.list",
+            "plugin.layout.read",
+            "plugin.view.read",
+            "plugin.view.select",
+        ] {
+            plugin_views_actual.insert(
+                method.to_owned(),
+                actual.remove(method).expect("plugin view method"),
+            );
+        }
+        assert_eq!(
+            plugin_views_actual, plugin_views,
+            "plugin view method shapes"
+        );
+
         let mut added = BTreeMap::new();
         for method in [
             "file.read",

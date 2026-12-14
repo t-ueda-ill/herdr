@@ -5019,6 +5019,18 @@
           },
           "type": "object"
         },
+        "PluginLayoutReadParams": {
+          "description": "`layout` is `<plugin.id>.<layout.id>`.",
+          "properties": {
+            "layout": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "layout"
+          ],
+          "type": "object"
+        },
         "PluginLinkParams": {
           "properties": {
             "enabled": {
@@ -5268,6 +5280,51 @@
           },
           "required": [
             "plugin_id"
+          ],
+          "type": "object"
+        },
+        "PluginViewReadParams": {
+          "description": "`view` is `<plugin.id>.<view.id>`.",
+          "properties": {
+            "since_revision": {
+              "description": "The revision the client has; the content is left out while it is\nstill the latest.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "view"
+          ],
+          "type": "object"
+        },
+        "PluginViewSelectParams": {
+          "properties": {
+            "item_id": {
+              "type": "string"
+            },
+            "revision": {
+              "description": "The revision the user chose from; a newer one refuses the choice.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "view",
+            "item_id"
           ],
           "type": "object"
         },
@@ -9004,6 +9061,70 @@
         {
           "properties": {
             "method": {
+              "const": "plugin.view.read",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PluginViewReadParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "plugin.view.select",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PluginViewSelectParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "plugin.layout.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "plugin.layout.read",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/PluginLayoutReadParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
               "const": "assist.products",
               "type": "string"
             },
@@ -10842,6 +10963,12 @@
               },
               "type": "array"
             },
+            "layouts": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/PluginManifestLayout"
+              },
+              "type": "array"
+            },
             "link_handlers": {
               "items": {
                 "$ref": "#/schemas/success_response/$defs/PluginManifestLinkHandler"
@@ -10893,6 +11020,12 @@
             },
             "version": {
               "type": "string"
+            },
+            "views": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/PluginManifestView"
+              },
+              "type": "array"
             },
             "warnings": {
               "description": "Warnings collected at link time or on registry load (e.g. unknown event names,\nmissing manifest file). Non-fatal — the entry is kept and surfaced by plugin.list.",
@@ -12764,6 +12897,25 @@
           },
           "type": "object"
         },
+        "PluginLayoutInfo": {
+          "properties": {
+            "layout": {
+              "type": "string"
+            },
+            "plugin_id": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "layout",
+            "plugin_id",
+            "title"
+          ],
+          "type": "object"
+        },
         "PluginManifestAction": {
           "properties": {
             "command": {
@@ -12854,6 +13006,27 @@
           "required": [
             "on",
             "command"
+          ],
+          "type": "object"
+        },
+        "PluginManifestLayout": {
+          "description": "A layout file inside the plugin's folder.",
+          "properties": {
+            "file": {
+              "description": "Relative to the plugin's root.",
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "file"
           ],
           "type": "object"
         },
@@ -12973,6 +13146,65 @@
           ],
           "type": "object"
         },
+        "PluginManifestView": {
+          "description": "A view a client can place in a layout; its command prints the content.",
+          "properties": {
+            "command": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "events": {
+              "description": "Events that run the command again while the view is read.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "id": {
+              "type": "string"
+            },
+            "interval_seconds": {
+              "description": "Seconds between runs while a client reads the view; none runs it\nonce per read spell and on its events.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "kind": {
+              "$ref": "#/schemas/success_response/$defs/PluginViewKind",
+              "default": "list"
+            },
+            "on_select": {
+              "description": "The plugin action choosing an item runs.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "platforms": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/PluginPlatform"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "title",
+            "command"
+          ],
+          "type": "object"
+        },
         "PluginPaneInfo": {
           "properties": {
             "entrypoint": {
@@ -13067,6 +13299,204 @@
           "enum": [
             "local",
             "github"
+          ],
+          "type": "string"
+        },
+        "PluginViewContent": {
+          "description": "What a view shows, as its command printed it with `\"schema\": 1`.",
+          "oneOf": [
+            {
+              "properties": {
+                "items": {
+                  "default": [],
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PluginViewItem"
+                  },
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "list",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "kind": {
+                  "const": "markdown",
+                  "type": "string"
+                },
+                "text": {
+                  "default": "",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A kind a newer plugin printed; a client says it cannot draw it.",
+              "properties": {
+                "kind": {
+                  "const": "unknown",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            }
+          ]
+        },
+        "PluginViewItem": {
+          "properties": {
+            "badge": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "detail": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Names the item to `plugin.view.select`; unique in the view.",
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            },
+            "tone": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/PluginViewTone"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "label"
+          ],
+          "type": "object"
+        },
+        "PluginViewKind": {
+          "oneOf": [
+            {
+              "enum": [
+                "list",
+                "markdown"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "unknown",
+              "description": "A kind a newer server knows; an older client shows it cannot draw it.",
+              "type": "string"
+            }
+          ]
+        },
+        "PluginViewSnapshot": {
+          "properties": {
+            "content": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/PluginViewContent"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "$ref": "#/schemas/success_response/$defs/PluginViewKind"
+            },
+            "refreshed_unix_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "revision": {
+              "description": "Goes up each time the content or the error changes.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "selectable": {
+              "default": false,
+              "description": "Whether choosing an item runs an action.",
+              "type": "boolean"
+            },
+            "state": {
+              "$ref": "#/schemas/success_response/$defs/PluginViewState"
+            },
+            "title": {
+              "type": "string"
+            },
+            "view": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "view",
+            "title",
+            "kind",
+            "revision",
+            "state"
+          ],
+          "type": "object"
+        },
+        "PluginViewState": {
+          "oneOf": [
+            {
+              "enum": [
+                "running",
+                "ready",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "idle",
+              "description": "Nobody read it lately; its command does not run.",
+              "type": "string"
+            },
+            {
+              "const": "failed",
+              "description": "The last run failed; the content before it stays.",
+              "type": "string"
+            }
+          ]
+        },
+        "PluginViewTone": {
+          "enum": [
+            "ok",
+            "warn",
+            "bad",
+            "dim",
+            "unknown"
           ],
           "type": "string"
         },
@@ -15000,6 +15430,77 @@
               "required": [
                 "type",
                 "preview_id"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "plugin_view",
+                  "type": "string"
+                },
+                "view": {
+                  "$ref": "#/schemas/success_response/$defs/PluginViewSnapshot"
+                }
+              },
+              "required": [
+                "type",
+                "view"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "log": {
+                  "$ref": "#/schemas/success_response/$defs/PluginCommandLogInfo"
+                },
+                "type": {
+                  "const": "plugin_view_selected",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "log"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "layouts": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PluginLayoutInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "plugin_layout_list",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "layouts"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "layout": {
+                  "$ref": "#/schemas/success_response/$defs/PluginLayoutInfo"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "plugin_layout",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "layout",
+                "text"
               ],
               "type": "object"
             },

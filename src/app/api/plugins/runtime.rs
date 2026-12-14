@@ -13,29 +13,20 @@ pub(super) const MAX_PLUGIN_COMMANDS_IN_FLIGHT: usize = 32;
 const PLUGIN_COMMAND_LOG_LIMIT: usize = 200;
 
 impl App {
-    pub(super) fn start_plugin_command(
-        &mut self,
+    /// What every plugin command gets: the plugin's folders, the socket,
+    /// the context and, when given, the action or event it runs for.
+    pub(super) fn plugin_command_env(
+        &self,
         plugin: &InstalledPluginInfo,
-        action_id: Option<String>,
-        event: Option<String>,
-        command: Vec<String>,
+        action_id: Option<&String>,
+        event: Option<&String>,
         context: &PluginInvocationContext,
         event_json: Option<String>,
-    ) -> Result<PluginCommandLogInfo, (&'static str, String)> {
-        let Some(program) = command.first().cloned() else {
-            return Err((
-                "invalid_plugin_command",
-                "command must not be empty".to_string(),
-            ));
-        };
-        let args = command.iter().skip(1).cloned().collect::<Vec<_>>();
+    ) -> Result<Vec<(String, String)>, (&'static str, String)> {
         let context_json = serde_json::to_string(context)
             .map_err(|err| ("invalid_plugin_context", err.to_string()))?;
         super::env::ensure_plugin_user_dirs(plugin)
             .map_err(|err| ("plugin_user_dir_create_failed", err.to_string()))?;
-        let log_id = format!("plugin-log-{}", self.state.next_plugin_command_log_id);
-        self.state.next_plugin_command_log_id += 1;
-        let started_unix_ms = current_unix_ms();
         let mut env = super::env::plugin_path_env(plugin);
         env.extend([
             (
@@ -53,10 +44,10 @@ impl App {
             ));
         }
         if let Some(action_id) = action_id.as_ref() {
-            env.push(("HERDR_PLUGIN_ACTION_ID".to_string(), action_id.clone()));
+            env.push(("HERDR_PLUGIN_ACTION_ID".to_string(), action_id.to_string()));
         }
         if let Some(event) = event.as_ref() {
-            env.push(("HERDR_PLUGIN_EVENT".to_string(), event.clone()));
+            env.push(("HERDR_PLUGIN_EVENT".to_string(), event.to_string()));
         }
         if let Some(event_json) = event_json {
             env.push(("HERDR_PLUGIN_EVENT_JSON".to_string(), event_json));
@@ -79,6 +70,38 @@ impl App {
                 link_handler_id.clone(),
             ));
         }
+        Ok(env)
+    }
+
+    #[allow(clippy::too_many_arguments)] // Why: each argument is one part of the run's environment.
+    pub(super) fn start_plugin_command(
+        &mut self,
+        plugin: &InstalledPluginInfo,
+        action_id: Option<String>,
+        event: Option<String>,
+        command: Vec<String>,
+        context: &PluginInvocationContext,
+        event_json: Option<String>,
+        extra_env: Vec<(String, String)>,
+    ) -> Result<PluginCommandLogInfo, (&'static str, String)> {
+        let Some(program) = command.first().cloned() else {
+            return Err((
+                "invalid_plugin_command",
+                "command must not be empty".to_string(),
+            ));
+        };
+        let args = command.iter().skip(1).cloned().collect::<Vec<_>>();
+        let mut env = self.plugin_command_env(
+            plugin,
+            action_id.as_ref(),
+            event.as_ref(),
+            context,
+            event_json,
+        )?;
+        env.extend(extra_env);
+        let log_id = format!("plugin-log-{}", self.state.next_plugin_command_log_id);
+        self.state.next_plugin_command_log_id += 1;
+        let started_unix_ms = current_unix_ms();
         if self.state.plugin_commands_in_flight >= MAX_PLUGIN_COMMANDS_IN_FLIGHT {
             let message = format!(
                 "maximum concurrent plugin commands reached ({MAX_PLUGIN_COMMANDS_IN_FLIGHT})"
@@ -195,6 +218,7 @@ impl App {
                     startup.command,
                     &context,
                     None,
+                    Vec::new(),
                 );
             }
         }
@@ -205,6 +229,7 @@ impl App {
         if !crate::api::schema::PLUGIN_HOOK_EVENT_KINDS.contains(&event.event) {
             return;
         }
+        self.mark_plugin_views_due(event_name);
         if let Err(err) = self.refresh_installed_plugins() {
             tracing::warn!(err = %err, "failed to refresh plugin registry before event hooks");
             return;
@@ -245,12 +270,13 @@ impl App {
                     hook.command.clone(),
                     &context,
                     event_json.clone(),
+                    Vec::new(),
                 );
             }
         }
     }
 
-    fn push_plugin_command_log(&mut self, log: PluginCommandLogInfo) {
+    pub(super) fn push_plugin_command_log(&mut self, log: PluginCommandLogInfo) {
         self.state.plugin_command_logs.push(log);
         if self.state.plugin_command_logs.len() > PLUGIN_COMMAND_LOG_LIMIT {
             let extra = self.state.plugin_command_logs.len() - PLUGIN_COMMAND_LOG_LIMIT;
@@ -327,7 +353,7 @@ fn spawn_plugin_output_readers(
     Ok((stdout, stderr))
 }
 
-fn current_unix_ms() -> u64 {
+pub(super) fn current_unix_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis().min(u128::from(u64::MAX)) as u64)
