@@ -352,11 +352,13 @@ client ignores both.
 [[views]]
 id = "prs"
 title = "Pull requests"
-kind = "list"              # or "markdown"
+kind = "list"              # list, markdown, tree, buttons, or image
 command = ["sh", "prs.sh"]
 interval_seconds = 60      # optional, at least 5
 events = ["worktree.created"]
 on_select = "open"         # optional action id
+menu = ["open", "close"]   # optional, right-click actions
+on_move = "reorder"        # optional, makes items draggable
 
 [[layouts]]
 id = "review"
@@ -372,8 +374,27 @@ A view command prints one JSON document to stdout:
 ]}
 ```
 
-`kind` is `list` or `markdown` (with a `text` field). Item ids must be unique.
-`tone` is `ok`, `warn`, `bad`, or `dim`. Herdr runs a view command only while a client shows the view:
+`kind` is `list`, `markdown` (with a `text` field), `tree`, `buttons`, or
+`image`. Item ids must be unique, children included. `tone` is `ok`, `warn`,
+`bad`, or `dim`. An item can also set `badges` (a list of `{text, tone}`),
+`section` (a heading drawn above the first item of each run), `icon` (a short
+text such as an emoji), `color` (`#rrggbb`, drawn as a dot), `action` (an action
+from `on_select` or `menu` to run instead of `on_select`), and `client` (a
+layout command, below, that herdr-gpui runs itself instead of asking the
+plugin).
+
+- `tree` items can hold `children` and start folded with `collapsed = true`. Give an empty group `collapsed = false` so drops land in it.
+  herdr-gpui keeps what the user opens or folds across reads.
+- `buttons` draws its items as a row of buttons; `detail` becomes the tooltip.
+- `image` prints `frames`, each `{"svg": "<svg …>"}` or `{"png": "<base64>"}`,
+  and optionally `frame_ms` (at least 100) to show them in turn, `fit`
+  (`contain`, `cover`, or `fill`), and `hotspots`. A hotspot is
+  `{id, label, x, y, w, h}` in fractions of the view, from its top left; a click
+  on one selects it like an item. With `fit = "fill"` the fractions are the
+  picture's too. The desktop client shows at most 24 frames and about 24
+  million pixels across them; it leaves out the frames past that.
+
+Herdr runs a view command only while a client shows the view:
 once when the client starts to read it, every `interval_seconds` after that,
 and on each event in `events`. Herdr runs one command per view at a time, stops
 it after 30 seconds, and keeps 1 MiB of its output. When a run fails, the view
@@ -382,15 +403,23 @@ failure. Successful runs are not logged.
 
 When `on_select` names an action, a click on an item runs that action with
 `HERDR_PLUGIN_VIEW_ID` (`plugin.id.view`) and `HERDR_PLUGIN_VIEW_ITEM_JSON`
-(the item as printed). View commands also receive `HERDR_PLUGIN_VIEW_ID`.
+(the item as printed, without its `children`). View commands also receive `HERDR_PLUGIN_VIEW_ID`.
+`menu` lists the actions a right-click on an item offers, titled by the
+actions' titles. With `on_move`, items can be dragged onto other items of the
+same view; the action also receives `HERDR_PLUGIN_VIEW_MOVE_JSON`, which is
+`{"parent_id": "…"}` for a drop on a tree item with children and
+`{"before_id": "…"}` otherwise. Herdr runs only the actions a view declares.
 
 A layout `file` must be inside the plugin folder. herdr-gpui reads the views and
 layouts of the machine it shows. Clients use the `plugin.view.read`,
 `plugin.view.select`, `plugin.layout.list`, and `plugin.layout.read` socket
-methods. The Herdr repository has two sample plugins: `examples/plugins/board-views`
-shows both kinds of view and a layout, and `examples/plugins/agent-desk` lists
+methods. The Herdr repository has three sample plugins: `examples/plugins/board-views`
+shows a list and a markdown view in a layout, `examples/plugins/agent-desk` lists
 herdr's agents (a click focuses one) and the focused pane's recent commits in a
-layout with the spaces on the right.
+layout with the spaces on the right, and `examples/plugins/gallery` has five
+layouts after entries of the [herdr gallery](https://herdr.dev/gallery/): a card
+table, a triage board, a pull request desk with a full-window page, a fish tank
+of agents, and smoked glass. Its `outputs/` folder holds what each view prints.
 
 ### Layout files
 
@@ -437,6 +466,52 @@ to the nearest node that holds both; that node must not hold `builtin:main`. Col
 (`bg`, `rail`, `panel`, `border`, `text`, `muted`, `accent`, `selected`,
 `hover`) or `#rrggbb`; a top-level `[colors]` table changes a token for the
 whole window.
+
+A layout can also set these top-level parts:
+
+```toml
+[fonts]
+ui = "IBM Plex Mono"   # the window's text; terminals keep their own font
+size = 14              # pixels text and spacing scale from, 8 to 32; 16 by default
+
+[window]
+background = "blurred" # opaque, transparent, or blurred
+opacity = 0.75         # how much backgrounds cover, 0.2 to 1
+backdrop = "example.gallery.backdrop"   # a plugin view drawn behind the window
+
+[keys]
+"alt-shift-g" = "overlay:prs-page"
+"alt-shift-b" = "collapse:side"
+
+[[overlays]]
+id = "prs-page"
+title = "Pull requests"
+width = 96             # percent of the window
+height = 94
+root = { view = "example.gallery.prs" }
+```
+
+A layout command is `layout:<name>`, `layout:next`, `overlay:<id>` (opens or
+closes it), `stack:<stack>/<child>`, or `collapse:<stack>`. Keys run them and so
+do items with `client`. A key needs Cmd or Super, or Shift with Ctrl or Alt,
+so that it leaves the keys a shell reads to the terminal, and it must not be
+one of herdr-gpui's own keys. A key
+bound to a server command in herdr's configuration wins. An overlay holds plugin
+views only; Escape or a click outside closes it. `background` other than
+`opaque` makes the window see-through on Windows only; elsewhere the window
+stays opaque. `opacity` sets how much the panels cover what is behind them: the
+`backdrop` on any system, and the desktop on Windows. Terminals stay opaque.
+
+A stack can set `tab_style = "icons"` (each child then sets `icon`, and its title
+becomes the tooltip), `tab_side` (`top`, `left`, `right`, or `bottom`), and
+`collapsible = true`, which folds the stack to its tabs when the shown tab is
+clicked again. A collapsible stack needs `tabs` and must not be inside a
+resizable row or column. A stack holding the spaces, the files, and another
+child first starts on that child.
+
+A slot can set `options`: `builtin:spaces` takes `numbers` and `colors` (a list
+of `#rrggbb`, one per space in turn, drawn as a stripe), and `builtin:tabs`
+takes `numbers` and `vertical`, which draws the tabs as a column.
 
 Your own layouts go in `herdr-gpui/layouts/<name>.toml` beside herdr-gpui's
 `settings.json`. Choose a layout from the command palette (**Layout:**), or

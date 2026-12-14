@@ -66,7 +66,11 @@ impl HerdrApp {
             )
     }
 
-    pub(super) fn render_spaces(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_spaces(
+        &self,
+        options: &crate::layouts::model::SlotOptions,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let multi = self.links.len() > 1;
         if !multi && self.model.snapshot.is_none() {
             return div()
@@ -108,6 +112,23 @@ impl HerdrApp {
             }
         }
         let active = self.active;
+        // Each space's place among its machine's spaces, from 0, for the
+        // numbers and colours a layout asks for.
+        let mut places = Vec::with_capacity(rows.len());
+        let mut counted: Option<usize> = None;
+        let mut next = 0usize;
+        for (machine, row) in &rows {
+            if counted != Some(*machine) {
+                counted = Some(*machine);
+                next = 0;
+            }
+            if matches!(row, Some(SpaceRow::Space { .. })) {
+                places.push(Some(next));
+                next += 1;
+            } else {
+                places.push(None);
+            }
+        }
         div()
             .id("spaces")
             .flex()
@@ -205,6 +226,7 @@ impl HerdrApp {
                         .into_any_element();
                 };
                 let shown = machine == active;
+                let place = places.get(index).copied().flatten();
                 match row {
                     SpaceRow::View { label } => div()
                         .id(("view", index))
@@ -272,6 +294,14 @@ impl HerdrApp {
                             .cursor_pointer()
                             .when(focused && shown, |this| this.bg(rgb(color::selected())))
                             .hover(|this| this.bg(rgb(color::hover())))
+                            .when_some(
+                                place.filter(|_| !options.colors.is_empty()),
+                                |this, place| {
+                                    this.border_l_2().border_color(rgb(
+                                        options.colors[place % options.colors.len()]
+                                    ))
+                                },
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -308,7 +338,10 @@ impl HerdrApp {
                                             .flex_1()
                                             .text_color(rgb(color::text()))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .child(label),
+                                            .child(match place.filter(|_| options.numbers) {
+                                                Some(place) => format!("{} {label}", place + 1),
+                                                None => label,
+                                            }),
                                     )
                                     .when(shown, |this| {
                                         this.child(action(("rename-space", index), "✎").on_click(
@@ -522,8 +555,13 @@ impl HerdrApp {
         )
     }
 
-    pub(super) fn render_tabs(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_tabs(
+        &self,
+        options: &crate::layouts::model::SlotOptions,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let main = self.model.main_tab();
+        let vertical = options.vertical;
         let tab = |id: SharedString, label: String, active: bool, dirty: bool| {
             div()
                 .id(id)
@@ -533,7 +571,13 @@ impl HerdrApp {
                 .gap_1()
                 .px_3()
                 .py_1()
-                .rounded_t_md()
+                .map(|this| {
+                    if vertical {
+                        this.rounded_md()
+                    } else {
+                        this.rounded_t_md()
+                    }
+                })
                 .cursor_pointer()
                 .text_sm()
                 .text_color(rgb(if active {
@@ -563,7 +607,15 @@ impl HerdrApp {
                 tabs.push(
                     tab(
                         format!("tab-{index}").into(),
-                        format!("▸ {}", terminal_tab.label),
+                        // Why not when the label is the number: an unnamed
+                        // tab is labelled by its number already.
+                        if options.numbers && terminal_tab.label != (index + 1).to_string() {
+                            format!("{} {}", index + 1, terminal_tab.label)
+                        } else if options.numbers {
+                            terminal_tab.label.clone()
+                        } else {
+                            format!("▸ {}", terminal_tab.label)
+                        },
                         active,
                         false,
                     )
@@ -750,7 +802,21 @@ impl HerdrApp {
                 .into_any_element(),
             );
         }
+        if vertical {
+            // Why no status segments: they read along a bar and a column
+            // has no room for them.
+            return div()
+                .id("tabs-column")
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .size_full()
+                .overflow_y_scroll()
+                .children(tabs);
+        }
         div()
+            .id("tabs-row")
             .flex()
             .flex_row()
             .items_end()
@@ -760,7 +826,7 @@ impl HerdrApp {
             .h(px(34.))
             .border_b_1()
             .border_color(rgb(color::border()))
-            .bg(rgb(color::bg()))
+            .bg(layout_view::fill(color::bg(), self.see_through()))
             .children(tabs)
             .child(div().flex_1())
             .children(self.render_tab_status())
@@ -808,7 +874,7 @@ impl HerdrApp {
     /// one piece with the sidebar under it.
     pub(super) fn render_title_bar(&self) -> impl IntoElement {
         gpui_component::TitleBar::new()
-            .bg(rgb(color::rail()))
+            .bg(layout_view::fill(color::rail(), self.see_through()))
             .border_color(rgb(color::border()))
             .child(
                 div()
@@ -834,7 +900,7 @@ impl HerdrApp {
             .h(px(24.))
             .text_xs()
             .text_color(rgb(color::muted()))
-            .bg(rgb(color::rail()))
+            .bg(layout_view::fill(color::rail(), self.see_through()))
             .border_t_1()
             .border_color(rgb(color::border()))
             .child(
@@ -1039,6 +1105,7 @@ impl Render for HerdrApp {
             .track_focus(&self.focus)
             .key_context("Herdr")
             .capture_key_down(cx.listener(Self::custom_key))
+            .capture_key_down(cx.listener(Self::layout_key))
             .on_action(cx.listener(Self::toggle_layer))
             .on_action(cx.listener(Self::focus_search))
             .on_action(cx.listener(Self::close_tab))
@@ -1089,10 +1156,25 @@ impl Render for HerdrApp {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(color::bg()))
+            .bg(layout_view::fill(color::bg(), self.window_see_through()))
             .text_color(rgb(color::text()))
             .child({
                 self.layouts.scale = window.scale_factor();
+                self.apply_window_backdrop(window);
+                // Why here: a layout change closes its overlays without a
+                // window at hand, and the keys must go back all the same.
+                if self.layouts.overlays_open.is_empty() {
+                    if let Some(before) = self.focus_before_overlay.take() {
+                        window.focus(&before, cx);
+                    }
+                }
+                // Why the rem and not the text size: the window's parts set
+                // their own text sizes in rems, and spacing follows them. The
+                // root resets it from the theme each frame, and terminals size
+                // their text in pixels of their own.
+                if let Some(size) = self.layouts.shown.fonts.size {
+                    window.set_rem_size(px(size));
+                }
                 self.render_layout(main, cx)
             })
             .children(self.render_toasts(cx))

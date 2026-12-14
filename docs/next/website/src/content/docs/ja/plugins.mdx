@@ -344,11 +344,13 @@ Windows では、ビルドコマンド、アクションコマンド、イベン
 [[views]]
 id = "prs"
 title = "Pull requests"
-kind = "list"              # または "markdown"
+kind = "list"              # list、markdown、tree、buttons、image のいずれか
 command = ["sh", "prs.sh"]
 interval_seconds = 60      # 省略可。5 以上
 events = ["worktree.created"]
 on_select = "open"         # 省略可。アクション id
+menu = ["open", "close"]   # 省略可。右クリックで出すアクション
+on_move = "reorder"        # 省略可。書くと項目をドラッグできる
 
 [[layouts]]
 id = "review"
@@ -364,9 +366,26 @@ file = "layouts/review.toml"
 ]}
 ```
 
-`kind` は `list` か `markdown`（`text` フィールドを持つ）です。項目の `id` は
-重複させません。`tone` は `ok`、
-`warn`、`bad`、`dim` のいずれかです。Herdr がビューのコマンドを動かすのは、
+`kind` は `list`、`markdown`（`text` フィールドを持つ）、`tree`、`buttons`、
+`image` のいずれかです。項目の `id` は子も含めて重複させません。`tone` は `ok`、
+`warn`、`bad`、`dim` のいずれかです。項目にはほかに、`badges`（`{text, tone}` の
+リスト）、`section`（同じ値が続く最初の項目の上に出す見出し）、`icon`（絵文字など
+短い文字）、`color`（`#rrggbb`。点で描く）、`action`（`on_select` の代わりに動かす
+アクション。`on_select` か `menu` にあるもの）、`client`（後述のレイアウトコマンド。
+プラグインに頼まず herdr-gpui が自分で実行する）を書けます。
+
+- `tree` の項目は `children` を持てて、`collapsed = true` で畳んだ状態から始まります。空のグループにも `collapsed = false` を付けると、ドロップがその中に入ります。
+  利用者が開いたり畳んだりした状態は、読み直しても herdr-gpui が保ちます。
+- `buttons` は項目をボタンの列で描きます。`detail` はツールチップになります。
+- `image` は `frames` を出します。各フレームは `{"svg": "<svg …>"}` か
+  `{"png": "<base64>"}` です。ほかに、フレームを順に見せる `frame_ms`（100 以上）、
+  `fit`（`contain`、`cover`、`fill`）、`hotspots` を書けます。ホットスポットは
+  `{id, label, x, y, w, h}` で、ビューの左上からの割合で書きます。クリックすると
+  項目と同じように選ばれます。`fit = "fill"` なら、この割合は絵の割合と同じです。
+  デスクトップクライアントが表示するのは 24 フレーム、合わせて約 2400 万ピクセル
+  までで、それを超えたフレームは表示しません。
+
+Herdr がビューのコマンドを動かすのは、
 クライアントがそのビューを表示している間だけです。表示が始まったときに 1 回、
 その後は `interval_seconds` ごとと、`events` のイベントのたびに動かします。
 1 つのビューで同時に動くコマンドは 1 つで、30 秒で止め、出力は 1 MiB まで
@@ -375,17 +394,26 @@ file = "layouts/review.toml"
 
 `on_select` にアクションを書くと、項目のクリックでそのアクションが動きます。
 アクションは `HERDR_PLUGIN_VIEW_ID`（`plugin.id.view`）と
-`HERDR_PLUGIN_VIEW_ITEM_JSON`（出力した項目そのまま）を受け取ります。ビューの
-コマンドも `HERDR_PLUGIN_VIEW_ID` を受け取ります。
+`HERDR_PLUGIN_VIEW_ITEM_JSON`（出力した項目。`children` は除く）を受け取ります。ビューの
+コマンドも `HERDR_PLUGIN_VIEW_ID` を受け取ります。`menu` には、項目の右クリックで
+出すアクションを並べます。メニューの文言はアクションの `title` です。`on_move` を
+書くと、項目を同じビューのほかの項目へドラッグできます。そのアクションは
+`HERDR_PLUGIN_VIEW_MOVE_JSON` も受け取ります。子を持つ tree の項目に落としたときは
+`{"parent_id": "…"}`、それ以外は `{"before_id": "…"}` です。Herdr は、ビューが
+宣言したアクションしか動かしません。
 
 レイアウトの `file` はプラグインのフォルダーの中に置きます。herdr-gpui は、
 表示しているマシンのビューとレイアウトを読みます。クライアントは
 `plugin.view.read`、`plugin.view.select`、`plugin.layout.list`、
 `plugin.layout.read` のソケットメソッドを使います。Herdr のリポジトリには
-サンプルのプラグインが 2 つあります。`examples/plugins/board-views` は 2 種類の
-ビューとレイアウトの例です。`examples/plugins/agent-desk` は、herdr のエージェント
-一覧（クリックでフォーカス）とフォーカス中のペインの最近のコミットを、スペースを
-右に置いたレイアウトで表示します。
+サンプルのプラグインが 3 つあります。`examples/plugins/board-views` は list と
+markdown のビューとレイアウトの例です。`examples/plugins/agent-desk` は、herdr の
+エージェント一覧（クリックでフォーカス）とフォーカス中のペインの最近のコミットを、
+スペースを右に置いたレイアウトで表示します。`examples/plugins/gallery` は
+[herdr のギャラリー](https://herdr.dev/gallery/)の作品にならった 5 つのレイアウト
+（カードテーブル、トリアージボード、ウィンドウ全体のページを持つプルリクエスト
+デスク、エージェントが泳ぐ水槽、スモークガラス）です。各ビューの出力例は
+`outputs/` フォルダーにあります。
 
 ### レイアウトファイル
 
@@ -432,6 +460,53 @@ children = [
 受けます。そのノードに `builtin:main` を含めることはできません。色はトークン（`bg`、`rail`、`panel`、`border`、`text`、`muted`、
 `accent`、`selected`、`hover`）か `#rrggbb` で、最上位の `[colors]` テーブルで
 ウィンドウ全体のトークンの色を変えられます。
+
+レイアウトの最上位には、ほかに次のものを書けます。
+
+```toml
+[fonts]
+ui = "IBM Plex Mono"   # ウィンドウの文字。ターミナルは自分のフォントのまま
+size = 14              # 文字と余白の基準のピクセル数。8 から 32。既定は 16
+
+[window]
+background = "blurred" # opaque、transparent、blurred のいずれか
+opacity = 0.75         # 背景の濃さ。0.2 から 1
+backdrop = "example.gallery.backdrop"   # ウィンドウの後ろに描くプラグインのビュー
+
+[keys]
+"alt-shift-g" = "overlay:prs-page"
+"alt-shift-b" = "collapse:side"
+
+[[overlays]]
+id = "prs-page"
+title = "Pull requests"
+width = 96             # ウィンドウに対する %
+height = 94
+root = { view = "example.gallery.prs" }
+```
+
+レイアウトコマンドは `layout:<name>`、`layout:next`、`overlay:<id>`（開閉）、
+`stack:<stack>/<child>`、`collapse:<stack>` のいずれかです。キーと、`client` を
+持つ項目がこれを実行します。キーには Cmd か Super、または Shift と Ctrl か Alt の
+組み合わせが必要です。シェルが読むキーをターミナルから奪わないためです。herdr-gpui
+自身のキーとも重ねられません。herdr の
+設定でサーバーのコマンドに割り当てたキーが優先されます。重ね表示にはプラグインの
+ビューだけを置けて、Escape か外側のクリックで閉じます。`background` を `opaque`
+以外にすると、Windows でだけウィンドウが透けます。ほかの OS ではウィンドウは
+不透明のままです。`opacity` は、パネルが後ろのものをどれだけ隠すかを決めます。
+後ろにあるのは、どの OS でも `backdrop`、Windows ではデスクトップもです。
+ターミナルは不透明のままです。
+
+stack には `tab_style = "icons"`（各子に `icon` を書き、`title` はツールチップに
+なる）、`tab_side`（`top`、`left`、`right`、`bottom`）、`collapsible = true` を
+書けます。`collapsible` の stack は、表示中のタブをもう一度クリックするとタブだけに
+畳みます。`collapsible` には `tabs` が必要で、`resizable` の row や column の中には
+置けません。スペースとファイルとほかの子を持ち、ほかの子が先頭の stack は、その子を
+表示して始まります。
+
+スロットには `options` を書けます。`builtin:spaces` は `numbers` と `colors`
+（`#rrggbb` のリスト。スペースに順に割り当てて帯で描く）、`builtin:tabs` は
+`numbers` と `vertical`（タブを縦の列で描く）を受け付けます。
 
 自分のレイアウトは、herdr-gpui の `settings.json` と同じ場所の
 `herdr-gpui/layouts/<name>.toml` に置きます。コマンドパレットの **Layout:** で

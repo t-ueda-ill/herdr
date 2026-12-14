@@ -314,6 +314,12 @@ pub struct PluginManifestView {
     /// The plugin action choosing an item runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_select: Option<String>,
+    /// Plugin actions a right click on an item offers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub menu: Vec<String>,
+    /// The plugin action a drag and drop of an item runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_move: Option<String>,
 }
 
 /// A layout file inside the plugin's folder.

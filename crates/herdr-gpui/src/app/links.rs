@@ -496,6 +496,7 @@ impl HerdrApp {
                     // Why: the reads cleared above get no answer, and a
                     // restarted server counts its revisions from zero again.
                     self.plugins.forget_views();
+                    self.forget_plugin_pictures(cx);
                 }
             }
         }

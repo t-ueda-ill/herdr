@@ -1,0 +1,99 @@
+# Five layouts after entries of the herdr gallery (https://herdr.dev/gallery/),
+# drawn with this plugin's own views and pictures. Each layout file names the
+# entry it follows. Needs `jq`; the pull request views also use `gh`.
+# Link it with `herdr plugin link examples/plugins/gallery`, then choose a
+# "Layout: Gallery …" entry in herdr-gpui's command palette.
+#
+# `outputs/` holds what each view prints, so the views can be read without
+# running them; herdr's tests read them too.
+id = "example.gallery"
+name = "Gallery layouts"
+version = "0.1.0"
+min_herdr_version = "0.9.0"
+description = "Layouts after the herdr gallery, with their views"
+platforms = ["linux", "macos"]
+
+[[actions]]
+id = "focus"
+title = "Focus agent"
+command = ["sh", "focus.sh"]
+
+[[actions]]
+id = "own-space"
+title = "Move to a new space"
+command = ["sh", "own-space.sh"]
+
+[[actions]]
+id = "regroup"
+title = "Move to space"
+command = ["sh", "regroup.sh"]
+
+[[actions]]
+id = "open-pr"
+title = "Open in the browser"
+command = ["sh", "open-pr.sh"]
+
+[[views]]
+id = "queue"
+title = "Queue"
+kind = "tree"
+command = ["sh", "queue.sh"]
+events = ["pane.agent_status_changed", "pane.agent_detected", "pane.closed", "pane.moved", "workspace.created", "workspace.closed", "workspace.renamed"]
+interval_seconds = 30
+on_select = "focus"
+menu = ["focus", "own-space"]
+on_move = "regroup"
+
+[[views]]
+id = "prs"
+title = "Pull requests"
+command = ["sh", "prs.sh"]
+events = ["workspace.focused"]
+interval_seconds = 120
+on_select = "open-pr"
+
+[[views]]
+id = "tank"
+title = "Tank"
+kind = "image"
+command = ["sh", "tank.sh"]
+events = ["pane.agent_status_changed", "pane.agent_detected", "pane.closed"]
+interval_seconds = 30
+on_select = "focus"
+
+[[views]]
+id = "toolbar"
+title = "Toolbar"
+kind = "buttons"
+command = ["cat", "outputs/toolbar.json"]
+
+[[views]]
+id = "backdrop"
+title = "Backdrop"
+kind = "image"
+command = ["cat", "outputs/backdrop.json"]
+
+[[layouts]]
+id = "card-table"
+title = "Gallery: card table"
+file = "layouts/card-table.toml"
+
+[[layouts]]
+id = "triage"
+title = "Gallery: triage board"
+file = "layouts/triage.toml"
+
+[[layouts]]
+id = "pr-desk"
+title = "Gallery: pull request desk"
+file = "layouts/pr-desk.toml"
+
+[[layouts]]
+id = "fish-tank"
+title = "Gallery: fish tank"
+file = "layouts/fish-tank.toml"
+
+[[layouts]]
+id = "smoked-glass"
+title = "Gallery: smoked glass"
+file = "layouts/smoked-glass.toml"

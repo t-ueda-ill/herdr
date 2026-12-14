@@ -5,9 +5,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
 use herdr::api::schema::{
-    EmptyParams, PluginLayoutInfo, PluginLayoutReadParams, PluginViewContent, PluginViewItem,
-    PluginViewReadParams, PluginViewSelectParams, PluginViewSnapshot, PluginViewState,
-    PluginViewTone,
+    EmptyParams, PluginLayoutInfo, PluginLayoutReadParams, PluginViewContent, PluginViewReadParams,
+    PluginViewSnapshot, PluginViewState,
 };
 
 use super::*;
@@ -77,6 +76,8 @@ impl PluginCache {
                 error: None,
                 refreshed_unix_ms: None,
                 selectable: false,
+                menu: Vec::new(),
+                movable: false,
             });
         held.error = Some(error);
     }
@@ -144,9 +145,18 @@ impl PluginCache {
 impl HerdrApp {
     /// The views the shown layout draws now, by `<plugin.id>.<view.id>`.
     fn shown_plugin_view_names(&self) -> Vec<String> {
+        let folded = |node: &crate::layouts::model::Node| {
+            node.id
+                .as_ref()
+                .is_some_and(|id| self.layouts.folded.contains(id))
+        };
         self.layouts
             .shown
-            .shown_plugin_views(&|node| self.stack_choice(node))
+            .shown_plugin_views(&crate::layouts::model::Showing {
+                stack: &|node| self.stack_choice(node),
+                folded: &folded,
+                overlays: &self.layouts.overlays_open,
+            })
             .into_iter()
             .map(|(plugin, view)| format!("{plugin}.{view}"))
             .collect()
@@ -173,6 +183,7 @@ impl HerdrApp {
     /// Forgets the last machine's plugins; the next poll asks this one.
     pub(super) fn reset_plugins(&mut self, cx: &mut Context<Self>) {
         self.plugins = PluginCache::default();
+        self.forget_plugin_pictures(cx);
         self.layouts.store.set_plugin_layouts(Vec::new());
         self.apply_layout(cx);
     }
@@ -213,8 +224,45 @@ impl HerdrApp {
         }
     }
 
+    /// Lets go of every decoded picture. Why with the views: a restarted
+    /// server counts revisions from zero again, and a picture kept by its
+    /// revision would stay when the view changed.
+    pub(super) fn forget_plugin_pictures(&mut self, cx: &mut Context<Self>) {
+        for frame in self.plugin_ui.forget() {
+            cx.drop_image(frame, None);
+        }
+    }
+
     pub(super) fn on_plugin_view(&mut self, view: PluginViewSnapshot, cx: &mut Context<Self>) {
+        let name = view.view.clone();
         self.plugins.take_view(view);
+        if let Some(held) = self.plugins.views.get(&name) {
+            if let Some(PluginViewContent::Image { frames, .. }) = &held.content {
+                let revision = held.revision;
+                if self.plugin_ui.wants_frames(&name, revision) {
+                    let frames = frames.clone();
+                    let svg = cx.svg_renderer();
+                    // Why off the window's thread: a large picture takes long
+                    // to rasterize, and the window would stop answering.
+                    let decoding = cx.background_spawn(async move {
+                        super::plugin_items::decode_frames(&frames, &svg)
+                    });
+                    cx.spawn(async move |this, cx| {
+                        let decoded = decoding.await;
+                        let _ = this.update(cx, |this, cx| {
+                            // Why let go: each revision paints new textures,
+                            // and a tank redrawn on every status change would
+                            // fill the atlas.
+                            for frame in this.plugin_ui.store_frames(&name, revision, decoded) {
+                                cx.drop_image(frame, None);
+                            }
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -228,18 +276,6 @@ impl HerdrApp {
         cx.notify();
     }
 
-    fn select_plugin_item(&mut self, view: String, item_id: String) {
-        let revision = self.plugins.views.get(&view).map(|held| held.revision);
-        self.request(
-            Method::PluginViewSelect(PluginViewSelectParams {
-                view,
-                item_id,
-                revision,
-            }),
-            Pending::Ignore,
-        );
-    }
-
     pub(super) fn render_plugin_view(
         &self,
         plugin_id: &str,
@@ -248,19 +284,45 @@ impl HerdrApp {
     ) -> AnyElement {
         let name = format!("{plugin_id}.{view_id}");
         let held = self.plugins.views.get(&name);
-        let body = match held.and_then(|view| view.content.as_ref()) {
-            Some(PluginViewContent::List { items }) => {
-                let selectable = held.is_some_and(|view| view.selectable);
-                self.render_plugin_list(&name, items, selectable, cx)
+        let body = match held.and_then(|view| view.content.as_ref().map(|content| (view, content)))
+        {
+            Some((view, PluginViewContent::List { items })) => {
+                self.render_plugin_items(&name, view, items, false, cx)
             }
-            Some(PluginViewContent::Markdown { text }) => div()
+            Some((view, PluginViewContent::Tree { items })) => {
+                self.render_plugin_items(&name, view, items, true, cx)
+            }
+            Some((view, PluginViewContent::Buttons { items })) => {
+                self.render_plugin_buttons(&name, view, items, cx)
+            }
+            Some((
+                _,
+                PluginViewContent::Image {
+                    frame_ms,
+                    fit,
+                    hotspots,
+                    ..
+                },
+            )) => {
+                // Why without the padding and scroll of the others: a
+                // picture fills its slot.
+                return self.render_plugin_image(
+                    &name,
+                    held.map_or(0, |view| view.revision),
+                    *frame_ms,
+                    *fit,
+                    hotspots,
+                    cx,
+                );
+            }
+            Some((_, PluginViewContent::Markdown { text })) => div()
                 .px_2()
                 .child(gpui_component::text::TextView::markdown(
                     SharedString::from(format!("plugin-view-text-{name}")),
                     SharedString::from(text.clone()),
                 ))
                 .into_any_element(),
-            Some(PluginViewContent::Unknown) => muted_line("this view needs a newer herdr"),
+            Some((_, PluginViewContent::Unknown)) => muted_line("this view needs a newer herdr"),
             None if !self.link().advertises("plugin.view.read") => {
                 muted_line("this machine's herdr has no plugin views")
             }
@@ -287,81 +349,28 @@ impl HerdrApp {
             .child(div().px_1().child(body))
             .into_any_element()
     }
-
-    fn render_plugin_list(
-        &self,
-        view: &str,
-        items: &[PluginViewItem],
-        selectable: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        div()
-            .flex()
-            .flex_col()
-            .children(items.iter().enumerate().map(|(index, item)| {
-                let tone = item.tone.map(tone_color);
-                let dim = item.tone == Some(PluginViewTone::Dim);
-                div()
-                    .id(SharedString::from(format!("plugin-item-{view}-{index}")))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .text_sm()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_color(rgb(if dim {
-                                        color::muted()
-                                    } else {
-                                        color::text()
-                                    }))
-                                    .child(item.label.clone()),
-                            )
-                            .children(item.detail.clone().map(|detail| {
-                                div()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(rgb(color::muted()))
-                                    .child(detail)
-                            })),
-                    )
-                    .children(item.badge.clone().map(|badge| {
-                        div()
-                            .flex_none()
-                            .text_xs()
-                            .text_color(rgb(tone.unwrap_or_else(color::muted)))
-                            .child(badge)
-                    }))
-                    .when(selectable, |this| {
-                        let view = view.to_string();
-                        let item_id = item.id.clone();
-                        this.cursor_pointer()
-                            .hover(|style| style.bg(rgb(color::hover())))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.select_plugin_item(view.clone(), item_id.clone());
-                                cx.notify();
-                            }))
-                    })
-            }))
-            .into_any_element()
-    }
 }
 
-fn tone_color(tone: PluginViewTone) -> u32 {
-    match tone {
-        PluginViewTone::Ok => color::done(),
-        PluginViewTone::Warn => color::working(),
-        PluginViewTone::Bad => color::blocked(),
-        PluginViewTone::Dim | PluginViewTone::Unknown => color::muted(),
+impl HerdrApp {
+    /// A plugin view drawn behind the window: its picture, or nothing.
+    pub(super) fn render_plugin_backdrop(
+        &self,
+        plugin_id: &str,
+        view_id: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let name = format!("{plugin_id}.{view_id}");
+        match self
+            .plugins
+            .views
+            .get(&name)
+            .and_then(|view| view.content.as_ref())
+        {
+            Some(PluginViewContent::Image { frame_ms, fit, .. }) => {
+                self.render_plugin_image(&name, 0, *frame_ms, *fit, &[], cx)
+            }
+            _ => div().into_any_element(),
+        }
     }
 }
 
@@ -389,6 +398,8 @@ mod tests {
             error: None,
             refreshed_unix_ms: None,
             selectable: false,
+            menu: Vec::new(),
+            movable: false,
         }
     }
 

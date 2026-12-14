@@ -57,6 +57,10 @@ struct RawPluginManifestView {
     events: Vec<String>,
     #[serde(default)]
     on_select: Option<String>,
+    #[serde(default)]
+    menu: Vec<String>,
+    #[serde(default)]
+    on_move: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -305,7 +309,7 @@ fn normalize_manifest_view(
     if view.kind == PluginViewKind::Unknown {
         return Err((
             "invalid_plugin_view_kind",
-            format!("view '{id}' kind must be list or markdown"),
+            format!("view '{id}' kind must be list, markdown, tree, buttons or image"),
         ));
     }
     let platforms = normalize_platforms(view.platforms)?;
@@ -327,16 +331,26 @@ fn normalize_manifest_view(
         .map(|event| event.trim().to_string())
         .filter(|event| !event.is_empty())
         .collect();
+    let action_id = |action: &str, what: &str| {
+        normalize_action_id(action).ok_or_else(|| {
+            (
+                "invalid_plugin_view_action",
+                format!("view '{id}' {what} is not an action id"),
+            )
+        })
+    };
     let on_select = view
         .on_select
-        .map(|action| {
-            normalize_action_id(&action).ok_or_else(|| {
-                (
-                    "invalid_plugin_view_action",
-                    format!("view '{id}' on_select is not an action id"),
-                )
-            })
-        })
+        .map(|action| action_id(&action, "on_select"))
+        .transpose()?;
+    let menu = view
+        .menu
+        .iter()
+        .map(|action| action_id(action, "menu entry"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let on_move = view
+        .on_move
+        .map(|action| action_id(&action, "on_move"))
         .transpose()?;
     Ok(PluginManifestView {
         id,
@@ -347,6 +361,8 @@ fn normalize_manifest_view(
         interval_seconds: view.interval_seconds,
         events,
         on_select,
+        menu,
+        on_move,
     })
 }
 
@@ -410,12 +426,18 @@ fn validate_view_actions(
     actions: &[PluginManifestAction],
 ) -> Result<(), (&'static str, String)> {
     for view in views {
-        if let Some(action) = &view.on_select {
+        let named = view
+            .on_select
+            .iter()
+            .map(|action| ("on_select", action))
+            .chain(view.menu.iter().map(|action| ("menu", action)))
+            .chain(view.on_move.iter().map(|action| ("on_move", action)));
+        for (what, action) in named {
             if !actions.iter().any(|known| &known.id == action) {
                 return Err((
                     "invalid_plugin_view_action",
                     format!(
-                        "view '{}' on_select references unknown action '{action}'",
+                        "view '{}' {what} references unknown action '{action}'",
                         view.id
                     ),
                 ));

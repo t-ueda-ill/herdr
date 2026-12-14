@@ -1,0 +1,51 @@
+# Triage board: a wide queue of every agent, grouped by space, with the ones
+# that wait for you on top. Right-click an agent for its actions, drag it onto
+# another space to move it there. alt-shift-q, alt-shift-s and alt-shift-f
+# switch the left panel to the queue, the spaces and the files.
+# After "Queue" by vib-z: https://herdr.dev/layouts/vib-z/herdr-layouts--queue/
+# and "Agent Columns" by elied-dev: https://herdr.dev/layouts/elied-dev/herdr-agent-columns/
+title = "Gallery: triage board"
+
+[keys]
+"alt-shift-q" = "stack:left/queue"
+"alt-shift-s" = "stack:left/spaces"
+"alt-shift-f" = "stack:left/files"
+
+[root]
+type = "column"
+
+[[root.children]]
+view = "builtin:title_bar"
+
+[[root.children]]
+type = "row"
+id = "board"
+resizable = true
+
+  [[root.children.children]]
+  type = "stack"
+  id = "left"
+  tabs = true
+  size = { px = 380 }
+  min = 260
+  background = "rail"
+  focus_group = "rail"
+  children = [
+    { id = "queue", title = "Queue", view = "example.gallery.queue" },
+    { type = "column", id = "spaces", title = "Spaces", children = [
+      { view = "builtin:spaces", options = { numbers = true } },
+      { view = "builtin:usage" },
+    ] },
+    { id = "files", title = "Files", view = "builtin:files" },
+  ]
+
+  [[root.children.children]]
+  type = "column"
+  id = "work"
+  children = [
+    { view = "builtin:tabs", options = { numbers = true } },
+    { view = "builtin:main" },
+  ]
+
+[[root.children]]
+view = "builtin:status"

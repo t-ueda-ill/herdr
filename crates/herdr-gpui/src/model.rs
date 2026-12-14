@@ -946,6 +946,14 @@ pub enum PaletteCommand {
     NextLayout,
     /// Draws the named layout.
     ChooseLayout(String),
+    /// Runs a plugin view's menu action on one of its items.
+    PluginViewAction {
+        view: String,
+        item_id: String,
+        /// The view's revision when the menu opened.
+        revision: u64,
+        action: String,
+    },
     /// Writes the shown layout to a file of the user's and draws that.
     CopyLayout,
     OpenSsh,
