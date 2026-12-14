@@ -361,6 +361,14 @@ impl ClientShellState {
                 self.layout_store.scan(dir);
                 let name = self.layout_store.free_copy_name(&shown);
                 let file = dir.join(format!("{name}.toml"));
+                // Why checked as well: the copy must land in the folder
+                // whatever the name held.
+                if file.parent() != Some(dir) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("{name} is not a file name"),
+                    ));
+                }
                 match std::fs::OpenOptions::new()
                     .write(true)
                     .create_new(true)
