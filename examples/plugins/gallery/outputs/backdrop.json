@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "kind": "image",
+  "fit": "cover",
+  "frames": [
+    {
+      "svg": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 800 500\" preserveAspectRatio=\"xMidYMid slice\"><defs><radialGradient id=\"a\"><stop offset=\"0\" stop-color=\"#3d5a80\" stop-opacity=\"0.9\"/><stop offset=\"1\" stop-color=\"#3d5a80\" stop-opacity=\"0\"/></radialGradient><radialGradient id=\"b\"><stop offset=\"0\" stop-color=\"#8e5572\" stop-opacity=\"0.8\"/><stop offset=\"1\" stop-color=\"#8e5572\" stop-opacity=\"0\"/></radialGradient><radialGradient id=\"c\"><stop offset=\"0\" stop-color=\"#2a9d8f\" stop-opacity=\"0.6\"/><stop offset=\"1\" stop-color=\"#2a9d8f\" stop-opacity=\"0\"/></radialGradient></defs><circle cx=\"150\" cy=\"125\" r=\"210\" fill=\"url(#a)\"/><circle cx=\"625\" cy=\"150\" r=\"190\" fill=\"url(#b)\"/><circle cx=\"450\" cy=\"425\" r=\"230\" fill=\"url(#c)\"/></svg>"
+    }
+  ]
+}

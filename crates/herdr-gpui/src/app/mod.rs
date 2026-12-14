@@ -42,6 +42,7 @@ mod overlay;
 mod palette;
 mod panes;
 mod pickers;
+mod plugin_items;
 mod plugin_views;
 mod preview;
 mod render;
@@ -599,6 +600,11 @@ pub struct HerdrApp {
     startup: Option<Startup>,
     focus: FocusHandle,
     rail_focus: FocusHandle,
+    /// Takes the keys while a layout overlay is open, so they do not reach
+    /// the terminal under it.
+    overlay_focus: FocusHandle,
+    /// What had the keys before the first overlay opened.
+    focus_before_overlay: Option<FocusHandle>,
     _subscriptions: Vec<Subscription>,
     vim: crate::vim::Vim,
     /// The document the vim state belongs to.
@@ -609,6 +615,7 @@ pub struct HerdrApp {
     /// The layouts to choose from and the one drawn.
     layouts: layout_view::LayoutState,
     plugins: plugin_views::PluginCache,
+    plugin_ui: plugin_items::PluginUi,
 }
 
 impl HerdrApp {
@@ -787,6 +794,7 @@ impl HerdrApp {
             next_copy: 0,
             layouts: layout_view::LayoutState::new(settings.layout.clone()),
             plugins: plugin_views::PluginCache::default(),
+            plugin_ui: plugin_items::PluginUi::default(),
             settings,
             usage_drawn_until: 0,
             font_overrides,
@@ -808,6 +816,8 @@ impl HerdrApp {
             startup: None,
             focus: cx.focus_handle(),
             rail_focus: cx.focus_handle(),
+            overlay_focus: cx.focus_handle(),
+            focus_before_overlay: None,
             _subscriptions: subscriptions,
             vim: Default::default(),
             vim_path: None,

@@ -1,0 +1,59 @@
+# Fish tank: every agent swims as a fish above the terminal, coloured by its
+# status; click one to focus it. The tabs stand in a numbered column and the
+# spaces carry colours.
+# After "Aquarium" by ZaneH: https://herdr.dev/layouts/ZaneH/herdr-aquarium-theme/
+# and "Herdr Zoo" by mysteriousHerb: https://herdr.dev/layouts/mysteriousHerb/herdr-zoo/
+title = "Gallery: fish tank"
+
+[colors]
+bg = "#0e1f2b"
+rail = "#10293a"
+panel = "#133246"
+border = "#1f4a63"
+text = "#d8e6ec"
+muted = "#7fa3b5"
+accent = "#4fc3f7"
+selected = "#1b4560"
+hover = "#173a52"
+
+[root]
+type = "column"
+
+[[root.children]]
+view = "builtin:title_bar"
+
+[[root.children]]
+type = "row"
+id = "reef"
+
+  [[root.children.children]]
+  type = "column"
+  id = "rail"
+  size = { px = 240 }
+  background = "rail"
+  focus_group = "rail"
+  border = { width = 1, color = "border", edges = ["right"] }
+  children = [
+    { view = "builtin:layer_switch" },
+    { type = "stack", id = "layer", children = [
+      { type = "column", id = "spaces", children = [
+        { view = "builtin:spaces", options = { colors = ["#4fc3f7", "#e5c07b", "#98c379", "#e06c75", "#c678dd"] } },
+        { view = "builtin:usage" },
+      ] },
+      { id = "files", view = "builtin:files" },
+    ] },
+  ]
+
+  [[root.children.children]]
+  type = "column"
+  id = "water"
+  children = [
+    { view = "example.gallery.tank", size = { px = 200 }, border = { width = 1, color = "border", edges = ["bottom"] } },
+    { type = "row", id = "work", children = [
+      { view = "builtin:tabs", size = { px = 180 }, options = { vertical = true, numbers = true }, background = "panel", border = { width = 1, color = "border", edges = ["right"] } },
+      { view = "builtin:main" },
+    ] },
+  ]
+
+[[root.children]]
+view = "builtin:status"

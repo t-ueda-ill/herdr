@@ -308,6 +308,12 @@ impl HerdrApp {
                 self.choose_layout(&next, cx);
             }
             C::ChooseLayout(name) => self.choose_layout(&name, cx),
+            C::PluginViewAction {
+                view,
+                item_id,
+                revision,
+                action,
+            } => self.choose_plugin_item(view, item_id, Some(revision), Some(action), None),
             C::CopyLayout => self.copy_layout(cx),
             C::Integrations => self.open_integrations(cx),
             C::WhatsNew => self.open_release_notes(cx),

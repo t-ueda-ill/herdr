@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "kind": "buttons",
+  "items": [
+    { "id": "prs", "label": "Pull requests", "icon": "⇅", "detail": "alt-shift-g", "client": "overlay:prs-page" },
+    { "id": "side", "label": "Side bar", "icon": "◧", "detail": "alt-shift-b", "client": "collapse:side" },
+    { "id": "next", "label": "Next layout", "icon": "↻", "detail": "ctrl-alt-l", "client": "layout:next" }
+  ]
+}

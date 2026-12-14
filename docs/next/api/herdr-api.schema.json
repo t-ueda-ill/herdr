@@ -5283,6 +5283,24 @@
           ],
           "type": "object"
         },
+        "PluginViewMoveTarget": {
+          "description": "Where a dragged item was dropped: before `before_id`, or last under\n`parent_id`, or last at the top.",
+          "properties": {
+            "before_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "parent_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "PluginViewReadParams": {
           "description": "`view` is `<plugin.id>.<view.id>`.",
           "properties": {
@@ -5306,8 +5324,26 @@
         },
         "PluginViewSelectParams": {
           "properties": {
+            "action": {
+              "description": "A `menu` action to run instead of the item's own.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "item_id": {
               "type": "string"
+            },
+            "move_to": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/PluginViewMoveTarget"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Set when the item was dragged; runs `on_move`."
             },
             "revision": {
               "description": "The revision the user chose from; a newer one refuses the choice.",
@@ -13178,6 +13214,20 @@
               "$ref": "#/schemas/success_response/$defs/PluginViewKind",
               "default": "list"
             },
+            "menu": {
+              "description": "Plugin actions a right click on an item offers.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "on_move": {
+              "description": "The plugin action a drag and drop of an item runs.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "on_select": {
               "description": "The plugin action choosing an item runs.",
               "type": [
@@ -13302,6 +13352,27 @@
           ],
           "type": "string"
         },
+        "PluginViewBadge": {
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "tone": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/PluginViewTone"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        },
         "PluginViewContent": {
           "description": "What a view shows, as its command printed it with `\"schema\": 1`.",
           "oneOf": [
@@ -13341,6 +13412,83 @@
               "type": "object"
             },
             {
+              "properties": {
+                "items": {
+                  "default": [],
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PluginViewItem"
+                  },
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "tree",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "items": {
+                  "default": [],
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PluginViewItem"
+                  },
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "buttons",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "fit": {
+                  "$ref": "#/schemas/success_response/$defs/PluginViewFit",
+                  "default": "contain"
+                },
+                "frame_ms": {
+                  "description": "Milliseconds each frame shows; frames do not turn without it.",
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "frames": {
+                  "default": [],
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PluginViewFrame"
+                  },
+                  "type": "array"
+                },
+                "hotspots": {
+                  "description": "Parts of the picture a click chooses, like items of a list.",
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PluginViewHotspot"
+                  },
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "image",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
               "description": "A kind a newer plugin printed; a client says it cannot draw it.",
               "properties": {
                 "kind": {
@@ -13355,9 +13503,130 @@
             }
           ]
         },
+        "PluginViewFit": {
+          "oneOf": [
+            {
+              "enum": [
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "contain",
+              "description": "The whole picture shows, with bands where the shapes differ.",
+              "type": "string"
+            },
+            {
+              "const": "cover",
+              "description": "The picture fills the view and its edges are cut.",
+              "type": "string"
+            },
+            {
+              "const": "fill",
+              "description": "The picture is stretched to the view, so hotspots land where they\nwere drawn.",
+              "type": "string"
+            }
+          ]
+        },
+        "PluginViewFrame": {
+          "description": "One picture: SVG text, or PNG bytes in base64.",
+          "properties": {
+            "png": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "svg": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "PluginViewHotspot": {
+          "description": "A part of the view a click chooses, in fractions of the view's width and\nheight from its top left, so it holds at any size. With `fit = \"fill\"`\nthese are the picture's own fractions too.",
+          "properties": {
+            "h": {
+              "format": "float",
+              "type": "number"
+            },
+            "id": {
+              "type": "string"
+            },
+            "label": {
+              "default": "",
+              "type": "string"
+            },
+            "w": {
+              "format": "float",
+              "type": "number"
+            },
+            "x": {
+              "format": "float",
+              "type": "number"
+            },
+            "y": {
+              "format": "float",
+              "type": "number"
+            }
+          },
+          "required": [
+            "id",
+            "x",
+            "y",
+            "w",
+            "h"
+          ],
+          "type": "object"
+        },
         "PluginViewItem": {
           "properties": {
+            "action": {
+              "description": "The action a choice runs instead of `on_select`; it must be\n`on_select` or one of the view's `menu` actions.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "badge": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "badges": {
+              "description": "More badges after `badge`, each with its own tone.",
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/PluginViewBadge"
+              },
+              "type": "array"
+            },
+            "children": {
+              "description": "Items under this one in a tree.",
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/PluginViewItem"
+              },
+              "type": "array"
+            },
+            "client": {
+              "description": "A command the client runs itself instead of asking the server, such\nas `layout:<name>` or `overlay:<id>`; the server never reads it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "collapsed": {
+              "description": "Whether a tree shows the children folded until the user opens them.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "color": {
+              "description": "`#rrggbb` for the item's mark.",
               "type": [
                 "string",
                 "null"
@@ -13369,12 +13638,26 @@
                 "null"
               ]
             },
+            "icon": {
+              "description": "A short glyph drawn before the label.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "id": {
-              "description": "Names the item to `plugin.view.select`; unique in the view.",
+              "description": "Names the item to `plugin.view.select`; unique in the view, children\nincluded.",
               "type": "string"
             },
             "label": {
               "type": "string"
+            },
+            "section": {
+              "description": "A heading drawn above the item when it differs from the one before.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "tone": {
               "anyOf": [
@@ -13403,11 +13686,41 @@
               "type": "string"
             },
             {
+              "const": "tree",
+              "description": "A list whose items nest under others and fold.",
+              "type": "string"
+            },
+            {
+              "const": "buttons",
+              "description": "A row of buttons.",
+              "type": "string"
+            },
+            {
+              "const": "image",
+              "description": "One picture, or frames shown in turn.",
+              "type": "string"
+            },
+            {
               "const": "unknown",
               "description": "A kind a newer server knows; an older client shows it cannot draw it.",
               "type": "string"
             }
           ]
+        },
+        "PluginViewMenuEntry": {
+          "properties": {
+            "action": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "title"
+          ],
+          "type": "object"
         },
         "PluginViewSnapshot": {
           "properties": {
@@ -13429,6 +13742,18 @@
             },
             "kind": {
               "$ref": "#/schemas/success_response/$defs/PluginViewKind"
+            },
+            "menu": {
+              "description": "Actions a right click offers on an item.",
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/PluginViewMenuEntry"
+              },
+              "type": "array"
+            },
+            "movable": {
+              "default": false,
+              "description": "Whether an item can be dragged onto another; the drop runs `on_move`.",
+              "type": "boolean"
             },
             "refreshed_unix_ms": {
               "format": "uint64",

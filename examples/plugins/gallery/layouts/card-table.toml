@@ -1,0 +1,72 @@
+# Card table: the panels lie as cards on green felt. The queue card on the
+# left puts the agents that wait for you first; the spaces on the right are
+# numbered and coloured.
+# After "Felt" by Dacello: https://herdr.dev/layouts/Dacello/herdr-felt/
+title = "Gallery: card table"
+
+[colors]
+bg = "#24533f"
+rail = "#1c2541"
+panel = "#2b3a52"
+border = "#3d6b55"
+text = "#eef2e6"
+muted = "#a9b8ae"
+accent = "#e9c46a"
+selected = "#34496b"
+hover = "#2f4561"
+
+[root]
+type = "column"
+
+[[root.children]]
+view = "builtin:title_bar"
+
+[[root.children]]
+type = "row"
+id = "table"
+gap = 12
+padding = 12
+
+  [[root.children.children]]
+  type = "stack"
+  id = "queue-card"
+  tabs = true
+  size = { px = 320 }
+  background = "panel"
+  radius = 12
+  border = { width = 1, color = "border" }
+  children = [
+    { id = "queue", title = "Queue", view = "example.gallery.queue" },
+  ]
+
+  [[root.children.children]]
+  type = "column"
+  id = "work"
+  radius = 12
+  border = { width = 1, color = "border" }
+  children = [
+    { view = "builtin:tabs", options = { numbers = true } },
+    { view = "builtin:main" },
+  ]
+
+  [[root.children.children]]
+  type = "column"
+  id = "rail"
+  size = { px = 250 }
+  background = "rail"
+  radius = 12
+  border = { width = 1, color = "border" }
+  focus_group = "rail"
+  children = [
+    { view = "builtin:layer_switch" },
+    { type = "stack", id = "layer", children = [
+      { type = "column", id = "spaces", children = [
+        { view = "builtin:spaces", options = { numbers = true, colors = ["#e06c75", "#e9c46a", "#98c379", "#56b6c2", "#c678dd"] } },
+        { view = "builtin:usage" },
+      ] },
+      { id = "files", view = "builtin:files" },
+    ] },
+  ]
+
+[[root.children]]
+view = "builtin:status"

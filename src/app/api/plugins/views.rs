@@ -12,8 +12,8 @@ use super::runtime::current_unix_ms;
 use crate::api::schema::{
     parse_plugin_view_output, InstalledPluginInfo, PluginCommandLogInfo, PluginCommandStatus,
     PluginLayoutInfo, PluginLayoutReadParams, PluginManifestView, PluginViewContent,
-    PluginViewReadParams, PluginViewSelectParams, PluginViewSnapshot, PluginViewState,
-    ResponseResult,
+    PluginViewItem, PluginViewMenuEntry, PluginViewReadParams, PluginViewSelectParams,
+    PluginViewSnapshot, PluginViewState, ResponseResult,
 };
 use crate::app::App;
 
@@ -173,6 +173,7 @@ impl App {
     fn plugin_view_snapshot(
         &self,
         qualified: &str,
+        plugin: &InstalledPluginInfo,
         view: &PluginManifestView,
         since_revision: Option<u64>,
         now: Instant,
@@ -191,6 +192,19 @@ impl App {
             error: runtime.and_then(|runtime| runtime.error.clone()),
             refreshed_unix_ms: runtime.and_then(|runtime| runtime.refreshed_unix_ms),
             selectable: view.on_select.is_some(),
+            menu: view
+                .menu
+                .iter()
+                .map(|action| PluginViewMenuEntry {
+                    action: action.clone(),
+                    title: plugin
+                        .actions
+                        .iter()
+                        .find(|known| &known.id == action)
+                        .map_or_else(|| action.clone(), |known| known.title.clone()),
+                })
+                .collect(),
+            movable: view.on_move.is_some(),
         }
     }
 
@@ -226,7 +240,8 @@ impl App {
         }
         runtime.last_read = Some(now);
         self.handle_plugin_view_tasks(now);
-        let snapshot = self.plugin_view_snapshot(&params.view, &view, params.since_revision, now);
+        let snapshot =
+            self.plugin_view_snapshot(&params.view, &plugin, &view, params.since_revision, now);
         encode_success(id, ResponseResult::PluginView { view: snapshot })
     }
 
@@ -239,22 +254,11 @@ impl App {
             Ok(found) => found,
             Err((code, message)) => return encode_error(id, code, message),
         };
-        let Some(action_id) = view.on_select.clone() else {
-            return encode_error(
-                id,
-                "plugin_view_not_selectable",
-                format!("view {} has no on_select action", params.view),
-            );
-        };
         let item = self
             .plugin_views
             .get(&params.view)
-            .and_then(|runtime| match &runtime.content {
-                Some(PluginViewContent::List { items }) => {
-                    items.iter().find(|item| item.id == params.item_id).cloned()
-                }
-                _ => None,
-            });
+            .and_then(|runtime| runtime.content.as_ref())
+            .and_then(|content| content.choice(&params.item_id));
         let current = self
             .plugin_views
             .get(&params.view)
@@ -274,6 +278,21 @@ impl App {
                 "plugin_view_item_not_found",
                 format!("view {} has no item {}", params.view, params.item_id),
             );
+        };
+        let action_id = match choose_view_action(&view, &item, &params) {
+            Ok(action) => action,
+            Err((code, message)) => {
+                return encode_error(id, code, format!("view {}: {message}", params.view))
+            }
+        };
+        let move_json = match params
+            .move_to
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+        {
+            Ok(json) => json,
+            Err(err) => return encode_error(id, "invalid_plugin_view_move", err.to_string()),
         };
         let (plugin, action) = match self.find_plugin_action(Some(&plugin.plugin_id), &action_id) {
             Ok(found) => found,
@@ -297,10 +316,13 @@ impl App {
             action.command.clone(),
             &context,
             None,
-            vec![
+            [
                 ("HERDR_PLUGIN_VIEW_ID".to_string(), params.view.clone()),
                 ("HERDR_PLUGIN_VIEW_ITEM_JSON".to_string(), item_json),
-            ],
+            ]
+            .into_iter()
+            .chain(move_json.map(|json| ("HERDR_PLUGIN_VIEW_MOVE_JSON".to_string(), json)))
+            .collect(),
         ) {
             Ok(log) => encode_success(id, ResponseResult::PluginViewSelected { log }),
             Err((code, message)) => encode_error(id, code, message),
@@ -664,19 +686,58 @@ async fn run_view_command(
 
 pub(crate) type PluginViews = HashMap<String, PluginViewRuntime>;
 
+/// The action a choice runs. Why each must be declared in the manifest: the
+/// item and the request come from a view command's output and a client, and
+/// neither may run an action the plugin did not offer for this view.
+fn choose_view_action(
+    view: &PluginManifestView,
+    item: &PluginViewItem,
+    params: &PluginViewSelectParams,
+) -> Result<String, (&'static str, String)> {
+    if params.move_to.is_some() {
+        return view.on_move.clone().ok_or((
+            "plugin_view_not_movable",
+            "has no on_move action".to_string(),
+        ));
+    }
+    let offered =
+        |action: &String| view.on_select.as_ref() == Some(action) || view.menu.contains(action);
+    if let Some(action) = &params.action {
+        return if view.menu.contains(action) {
+            Ok(action.clone())
+        } else {
+            Err((
+                "plugin_view_action_not_offered",
+                format!("action {action} is not in its menu"),
+            ))
+        };
+    }
+    if let Some(action) = &item.action {
+        return if offered(action) {
+            Ok(action.clone())
+        } else {
+            Err((
+                "plugin_view_action_not_offered",
+                format!("item action {action} is neither on_select nor in its menu"),
+            ))
+        };
+    }
+    view.on_select.clone().ok_or((
+        "plugin_view_not_selectable",
+        "has no on_select action".to_string(),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::schema::PluginViewItem;
 
     fn list(label: &str) -> PluginViewContent {
         PluginViewContent::List {
             items: vec![PluginViewItem {
                 id: "a".into(),
                 label: label.into(),
-                detail: None,
-                badge: None,
-                tone: None,
+                ..PluginViewItem::default()
             }],
         }
     }
@@ -756,6 +817,8 @@ mod tests {
             interval_seconds: None,
             events: Vec::new(),
             on_select: None,
+            menu: Vec::new(),
+            on_move: None,
         }
     }
 

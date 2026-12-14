@@ -1,13 +1,16 @@
 //! The window drawn from its layout: each node becomes a row, column, stack
 //! or slot, and each slot draws one view.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui::{Entity, WeakEntity};
 use gpui_component::resizable::{v_resizable, ResizableState};
 
 use super::*;
-use crate::layouts::model::{Axis, BuiltinView, Flex, Layout, Look, Node, NodeKind, ViewRef};
+use crate::layouts::model::{
+    Axis, Backdrop, BuiltinView, Command, Flex, Layout, Look, Node, NodeKind, Side, SlotOptions,
+    TabStyle, ViewRef,
+};
 use crate::layouts::store::{LayoutStore, DEFAULT_NAME};
 
 /// Which layout is chosen and which is drawn.
@@ -27,9 +30,30 @@ pub(super) struct LayoutState {
     told: Option<String>,
     /// Device pixels per layout pixel, taken from the window each frame.
     pub scale: f32,
+    /// The overlays open, in the order they opened; the last is on top.
+    pub overlays_open: Vec<String>,
+    /// Collapsible stacks folded to their tab strip, by id.
+    pub folded: HashSet<String>,
+    /// The window background last asked of the system.
+    pub backdrop_applied: Option<Backdrop>,
+    /// The layout whose stacks were last set to their first children.
+    pub opened: Option<String>,
 }
 
 impl LayoutState {
+    /// Marks the shown layout as opened; true when it was not. Why folds
+    /// and overlays go: another layout may use the same ids for its own
+    /// stacks and overlays, which the user never folded or opened there.
+    pub fn enter_shown(&mut self) -> bool {
+        if self.opened.as_deref() == Some(self.shown_name.as_str()) {
+            return false;
+        }
+        self.opened = Some(self.shown_name.clone());
+        self.folded.clear();
+        self.overlays_open.clear();
+        true
+    }
+
     pub fn new(chosen: Option<String>) -> Self {
         let store = LayoutStore::default();
         Self {
@@ -41,6 +65,10 @@ impl LayoutState {
             layer_pick: HashMap::new(),
             told: None,
             scale: 1.,
+            overlays_open: Vec::new(),
+            folded: HashSet::new(),
+            backdrop_applied: None,
+            opened: None,
         }
     }
 
@@ -63,6 +91,12 @@ impl LayoutState {
                 None
             }
         };
+        // Why forget them: another layout may reuse the ids for other
+        // things, and an overlay left open would cover its window.
+        let shown = &self.shown;
+        self.overlays_open
+            .retain(|id| shown.overlays.iter().any(|overlay| &overlay.id == id));
+        self.folded.retain(|id| shown.find_anywhere(id).is_some());
         if problem == self.told {
             return None;
         }
@@ -86,14 +120,252 @@ impl HerdrApp {
         let layout = &self.layouts.shown;
         let rail = layout.rail_path();
         let mut main = Some(main);
-        self.render_node(
+        let tree = self.render_node(
             &layout.root,
             &mut Vec::new(),
             rail.as_deref(),
             Fill::Whole,
             &mut main,
             cx,
-        )
+        );
+        let plain = layout.window.backdrop.is_none()
+            && self.layouts.overlays_open.is_empty()
+            && layout.fonts == Default::default();
+        // Why the bare tree when nothing is added: the default layout must
+        // draw as it did before layouts had these parts.
+        if plain {
+            return tree;
+        }
+        let mut root = div().relative().size_full();
+        if let Some(family) = &layout.fonts.ui {
+            root = root.font_family(SharedString::from(family.clone()));
+        }
+        if let Some(ViewRef::Plugin { plugin_id, view_id }) = &layout.window.backdrop {
+            root = root.child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(self.render_plugin_backdrop(plugin_id, view_id, cx)),
+            );
+        }
+        root = root.child(div().absolute().inset_0().child(tree));
+        for id in &self.layouts.overlays_open {
+            if let Some(overlay) = layout.overlays.iter().find(|overlay| &overlay.id == id) {
+                root = root.child(self.render_layout_overlay(overlay, cx));
+            }
+        }
+        root.into_any_element()
+    }
+
+    fn render_layout_overlay(
+        &self,
+        overlay: &crate::layouts::model::Overlay,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let id = overlay.id.clone();
+        let mut none = None;
+        let body = self.render_node(
+            &overlay.root,
+            &mut Vec::new(),
+            None,
+            Fill::Whole,
+            &mut none,
+            cx,
+        );
+        let close = id.clone();
+        div()
+            .id(SharedString::from(format!("overlay-{id}")))
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::rgba(0x0000_0066))
+            .on_mouse_down(
+                gpui::MouseButton::Left,
+                cx.listener(move |this, _, window, cx| {
+                    this.close_layout_overlay(&close, window, cx);
+                }),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("overlay-card-{id}")))
+                    .w(gpui::relative(overlay.width / 100.))
+                    .h(gpui::relative(overlay.height / 100.))
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(rgb(color::border()))
+                    .bg(rgb(color::panel()))
+                    .overflow_hidden()
+                    .track_focus(&self.overlay_focus)
+                    .occlude()
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(overlay.title.clone().map(|title| {
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .px_3()
+                            .py_2()
+                            .border_b_1()
+                            .border_color(rgb(color::border()))
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(title)
+                    }))
+                    .child(div().flex_1().min_h_0().child(body)),
+            )
+            .into_any_element()
+    }
+
+    /// Runs a layout command from a layout key or a plugin button.
+    pub(super) fn run_layout_command(
+        &mut self,
+        command: &Command,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let checked = match command {
+            Command::Layout(_) | Command::NextLayout => Ok(()),
+            other => self.layouts.shown.check_command(other),
+        };
+        if let Err(error) = checked {
+            self.model.status = format!("{}: {error}", self.layouts.shown_name);
+            cx.notify();
+            return;
+        }
+        match command {
+            Command::Layout(name) => self.choose_layout(name, cx),
+            Command::NextLayout => {
+                let next = self.layouts.store.next_after(&self.layouts.chosen);
+                self.choose_layout(&next, cx);
+            }
+            Command::Overlay(id) => {
+                if self.layouts.overlays_open.contains(id) {
+                    self.close_layout_overlay(id, window, cx);
+                } else {
+                    self.open_layout_overlay(id, window, cx);
+                }
+            }
+            Command::Stack { stack, child } => {
+                self.layouts.folded.remove(stack);
+                self.show_stack_child(stack, child);
+            }
+            Command::Collapse(id) => {
+                if !self.layouts.folded.remove(id) {
+                    self.layouts.folded.insert(id.clone());
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Closes the top overlay on Escape, else runs the layout key pressed,
+    /// if the layout binds it. Why after the server's own keys: a key the
+    /// user bound to a command there wins.
+    pub(super) fn layout_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.key == "escape"
+            && event.keystroke.modifiers == gpui::Modifiers::default()
+        {
+            if let Some(top) = self.layouts.overlays_open.last().cloned() {
+                cx.stop_propagation();
+                self.close_layout_overlay(&top, window, cx);
+                return;
+            }
+        }
+        if event.is_held || self.layouts.shown.keys.is_empty() {
+            return;
+        }
+        let pressed = &event.keystroke;
+        let mut command = None;
+        for binding in &self.layouts.shown.keys {
+            if keys_match(&binding.keys, pressed) {
+                command = Some(binding.command.clone());
+                break;
+            }
+        }
+        let Some(command) = command else {
+            return;
+        };
+        if self
+            .model
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| crate::model::custom_command_for(snapshot, &event.keystroke))
+            .is_some()
+        {
+            return;
+        }
+        cx.stop_propagation();
+        self.run_layout_command(&command, window, cx);
+    }
+
+    /// Opens an overlay and gives it the keys, keeping what had them.
+    fn open_layout_overlay(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.layouts.overlays_open.is_empty() {
+            self.focus_before_overlay = window.focused(cx);
+        }
+        self.layouts.overlays_open.push(id.to_string());
+        window.focus(&self.overlay_focus, cx);
+        cx.notify();
+    }
+
+    /// Closes an overlay; the last one closed gives the keys back.
+    pub(super) fn close_layout_overlay(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.layouts.overlays_open.retain(|open| open != id);
+        if self.layouts.overlays_open.is_empty() {
+            if let Some(before) = self.focus_before_overlay.take() {
+                window.focus(&before, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// How much the layout's surfaces cover: less than all when something
+    /// shows behind them, a backdrop or, on Windows, the desktop.
+    pub(super) fn see_through(&self) -> Option<f32> {
+        let look = &self.layouts.shown.window;
+        (look.backdrop.is_some() || self.window_see_through().is_some()).then_some(look.opacity)
+    }
+
+    /// How much the window's own background covers, when the window is
+    /// see-through. Why only Windows: elsewhere a see-through window needs
+    /// a compositor setting herdr cannot see, and an opaque window shows
+    /// black through a translucent background.
+    pub(super) fn window_see_through(&self) -> Option<f32> {
+        let look = &self.layouts.shown.window;
+        (cfg!(windows) && look.background != Backdrop::Opaque).then_some(look.opacity)
+    }
+
+    /// Asks the system for the layout's window background. Why only on
+    /// Windows: elsewhere a see-through window needs a compositor setting
+    /// herdr cannot see, so the window stays opaque there.
+    pub(super) fn apply_window_backdrop(&mut self, window: &mut Window) {
+        let wanted = self.layouts.shown.window.background;
+        if self.layouts.backdrop_applied == Some(wanted) {
+            return;
+        }
+        self.layouts.backdrop_applied = Some(wanted);
+        #[cfg(windows)]
+        window.set_background_appearance(match wanted {
+            Backdrop::Opaque => gpui::WindowBackgroundAppearance::Opaque,
+            Backdrop::Transparent => gpui::WindowBackgroundAppearance::Transparent,
+            Backdrop::Blurred => gpui::WindowBackgroundAppearance::Blurred,
+        });
+        #[cfg(not(windows))]
+        let _ = window;
     }
 
     fn render_node(
@@ -111,18 +383,36 @@ impl HerdrApp {
             .min_w_0()
             .min_h_0()
             .overflow_hidden();
+        let folded = node
+            .id
+            .as_ref()
+            .is_some_and(|id| self.layouts.folded.contains(id));
         el = match fill {
             Fill::Whole => el.size_full(),
+            // Why its own size: a folded stack is its strip and nothing
+            // more, whatever size the layout gave it open.
+            Fill::In(axis, _) if folded => sized(el, axis, Flex::Auto, node, self.layouts.scale),
             Fill::In(axis, flex) => sized(el, axis, flex, node, self.layouts.scale),
         };
-        el = paint(el, &node.look, self.layouts.scale);
+        el = paint(el, &node.look, self.layouts.scale, self.see_through());
         let el = match &node.kind {
-            NodeKind::Slot(view) => el.child(self.render_view(view, main, cx)),
-            NodeKind::Stack { children, tabs, .. } => {
+            NodeKind::Slot(view, options) => el.child(self.render_view(view, options, main, cx)),
+            NodeKind::Stack {
+                children,
+                tabs,
+                tab_side,
+                ..
+            } => {
                 let choice = self.stack_choice(node);
                 let shown = node.stack_child(choice.as_deref());
-                let strip = tabs.then(|| self.render_stack_tabs(node, children, shown, cx));
-                let body = shown.map(|child| {
+                let strip = tabs.then(|| self.render_stack_tabs(node, children, shown, folded, cx));
+                // Why the axis follows the strip: beside a side strip the body
+                // shares a row, and takes the width the strip leaves.
+                let body_axis = match tab_side {
+                    Side::Left | Side::Right => Axis::Row,
+                    Side::Top | Side::Bottom => Axis::Column,
+                };
+                let body = shown.filter(|_| !folded).map(|child| {
                     let index = children
                         .iter()
                         .position(|other| std::ptr::eq(other, child))
@@ -132,14 +422,19 @@ impl HerdrApp {
                         child,
                         path,
                         rail,
-                        Fill::In(Axis::Column, Flex::Grow(1.)),
+                        Fill::In(body_axis, Flex::Grow(1.)),
                         main,
                         cx,
                     );
                     path.pop();
                     drawn
                 });
-                el.children(strip).children(body)
+                match tab_side {
+                    Side::Top => el.children(strip).children(body),
+                    Side::Bottom => el.children(body).children(strip),
+                    Side::Left => el.flex_row().children(strip).children(body),
+                    Side::Right => el.flex_row().children(body).children(strip),
+                }
             }
             NodeKind::Split {
                 axis,
@@ -289,17 +584,37 @@ impl HerdrApp {
         node: &Node,
         children: &[Node],
         shown: Option<&Node>,
+        folded: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let stack_id = node.id.clone().unwrap_or_default();
+        let (style, side, collapsible) = match &node.kind {
+            NodeKind::Stack {
+                tab_style,
+                tab_side,
+                collapsible,
+                ..
+            } => (*tab_style, *tab_side, *collapsible),
+            _ => (TabStyle::Titles, Side::Top, false),
+        };
+        let column = matches!(side, Side::Left | Side::Right);
         div()
             .flex()
-            .flex_row()
             .flex_none()
             .gap_1()
-            .px_2()
-            .py_1()
-            .border_b_1()
+            .map(|this| {
+                if column {
+                    this.flex_col().px_1().py_2()
+                } else {
+                    this.flex_row().px_2().py_1()
+                }
+            })
+            .map(|this| match side {
+                Side::Top => this.border_b_1(),
+                Side::Bottom => this.border_t_1(),
+                Side::Left => this.border_r_1(),
+                Side::Right => this.border_l_1(),
+            })
             .border_color(rgb(color::border()))
             .children(
                 children
@@ -307,16 +622,33 @@ impl HerdrApp {
                     .filter(|child| !child.hidden)
                     .filter_map(|child| {
                         let child_id = child.id.clone()?;
-                        let active = shown.is_some_and(|shown| std::ptr::eq(shown, child));
-                        let label = child.title.clone().unwrap_or_else(|| child_id.clone());
+                        let active =
+                            !folded && shown.is_some_and(|shown| std::ptr::eq(shown, child));
+                        let title = child.title.clone().unwrap_or_else(|| child_id.clone());
+                        let label = match (style, &child.icon) {
+                            (TabStyle::Icons, Some(icon)) => icon.clone(),
+                            _ => title.clone(),
+                        };
                         let stack_id = stack_id.clone();
                         Some(
                             div()
                                 .id(SharedString::from(format!("stack:{stack_id}:{child_id}")))
-                                .px_2()
-                                .py_0p5()
+                                .map(|this| {
+                                    if style == TabStyle::Icons {
+                                        this.flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .size(px(28.))
+                                            .text_base()
+                                            .tooltip(move |window, cx| {
+                                                gpui_component::tooltip::Tooltip::new(title.clone())
+                                                    .build(window, cx)
+                                            })
+                                    } else {
+                                        this.px_2().py_0p5().text_xs()
+                                    }
+                                })
                                 .rounded_md()
-                                .text_xs()
                                 .cursor_pointer()
                                 .text_color(rgb(if active {
                                     color::text()
@@ -327,7 +659,14 @@ impl HerdrApp {
                                 .hover(|this| this.bg(rgb(color::hover())))
                                 .child(label)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.show_stack_child(&stack_id, &child_id);
+                                    // Why the shown tab folds: an icon strip
+                                    // is how a side bar is put away.
+                                    if collapsible && active {
+                                        this.layouts.folded.insert(stack_id.clone());
+                                    } else {
+                                        this.layouts.folded.remove(&stack_id);
+                                        this.show_stack_child(&stack_id, &child_id);
+                                    }
                                     cx.notify();
                                 })),
                         )
@@ -354,7 +693,7 @@ impl HerdrApp {
     }
 
     fn show_stack_child(&mut self, stack_id: &str, child_id: &str) {
-        if let Some(stack) = self.layouts.shown.find(stack_id) {
+        if let Some(stack) = self.layouts.shown.find_anywhere(stack_id) {
             if let Some((spaces, files)) = layer_children(stack) {
                 self.layouts.layer_pick.remove(stack_id);
                 if child_id == spaces {
@@ -377,6 +716,7 @@ impl HerdrApp {
     fn render_view(
         &self,
         view: &ViewRef,
+        options: &SlotOptions,
         main: &mut Option<AnyElement>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -384,12 +724,12 @@ impl HerdrApp {
             ViewRef::Builtin(view) => match view {
                 BuiltinView::TitleBar => self.render_title_bar().into_any_element(),
                 BuiltinView::LayerSwitch => self.render_layer_switch(cx).into_any_element(),
-                BuiltinView::Spaces => self.render_spaces(cx),
+                BuiltinView::Spaces => self.render_spaces(options, cx),
                 BuiltinView::Files => self.render_files(cx),
                 BuiltinView::Usage => self
                     .render_agent_usage(cx)
                     .unwrap_or_else(|| div().into_any_element()),
-                BuiltinView::Tabs => self.render_tabs(cx).into_any_element(),
+                BuiltinView::Tabs => self.render_tabs(options, cx).into_any_element(),
                 BuiltinView::Main => main.take().unwrap_or_else(|| div().into_any_element()),
                 BuiltinView::Status => self.render_status(cx).into_any_element(),
             },
@@ -457,6 +797,12 @@ impl HerdrApp {
             });
         }
         color::set_overrides(&self.layouts.shown.colors);
+        if self.layouts.enter_shown() {
+            let layer = self.model.layer;
+            for (stack, first) in first_children_before_layers(&self.layouts.shown) {
+                self.layouts.layer_pick.insert(stack, (first, layer));
+            }
+        }
         cx.notify();
     }
 }
@@ -495,6 +841,22 @@ fn layer_children(stack: &Node) -> Option<(String, String)> {
     (spaces != files).then_some((spaces, files))
 }
 
+/// Stacks that hold the spaces and the files and something else first,
+/// with that first child. Why it shows first: a layout puts first what it
+/// is about, and the spaces and files come back when the layer switches.
+fn first_children_before_layers(layout: &Layout) -> Vec<(String, String)> {
+    layout
+        .every_node()
+        .into_iter()
+        .filter_map(|node| {
+            let (spaces, files) = layer_children(node)?;
+            let first = node.children().first()?.id.clone()?;
+            let stack = node.id.clone()?;
+            (first != spaces && first != files).then_some((stack, first))
+        })
+        .collect()
+}
+
 fn remember_sizes(
     weak: &WeakEntity<HerdrApp>,
     layout: &str,
@@ -527,6 +889,33 @@ fn remember_sizes(
             this.save_settings();
         }
     });
+}
+
+/// Whether a pressed key is the one a layout wrote, such as `alt-shift-g`.
+/// Why not GPUI's parser: it keeps the text for the program's life, and a
+/// layout is reread whenever its file changes.
+fn keys_match(written: &str, pressed: &gpui::Keystroke) -> bool {
+    let mut parts: Vec<&str> = written.split('-').collect();
+    let Some(key) = parts.pop() else {
+        return false;
+    };
+    let has = |name: &str| parts.contains(&name);
+    let modifiers = &pressed.modifiers;
+    modifiers.control == has("ctrl")
+        && modifiers.alt == has("alt")
+        && modifiers.shift == has("shift")
+        && modifiers.platform == (has("cmd") || has("super"))
+        && pressed.key.eq_ignore_ascii_case(key)
+}
+
+/// A background colour, let through as much as a see-through window asks.
+pub(super) fn fill(rgb_value: u32, see_through: Option<f32>) -> gpui::Rgba {
+    match see_through {
+        Some(opacity) => {
+            gpui::rgba((rgb_value << 8) | ((opacity.clamp(0., 1.) * 255.).round() as u32))
+        }
+        None => rgb(rgb_value),
+    }
 }
 
 /// Rounds a length to whole device pixels. Why: a terminal that starts
@@ -584,9 +973,9 @@ fn sized(el: gpui::Div, axis: Axis, flex: Flex, node: &Node, scale: f32) -> gpui
     }
 }
 
-fn paint(mut el: gpui::Div, look: &Look, scale: f32) -> gpui::Div {
+fn paint(mut el: gpui::Div, look: &Look, scale: f32, see_through: Option<f32>) -> gpui::Div {
     if let Some(background) = look.background {
-        el = el.bg(rgb(color::paint(background)));
+        el = el.bg(fill(color::paint(background), see_through));
     }
     if let Some(border) = look.border {
         let width: gpui::AbsoluteLength = px(snap(border.width, scale)).into();
@@ -628,6 +1017,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_layer_stack_with_another_first_child_starts_on_it() {
+        let layout = crate::layouts::parse::parse_layout(
+            "[root]\ntype = \"row\"\nchildren = [\n  { type = \"stack\", id = \"side\", tabs = true, children = [\n    { id = \"board\", view = \"example.p.v\" },\n    { id = \"spaces\", view = \"builtin:spaces\" },\n    { id = \"files\", view = \"builtin:files\" },\n  ] },\n  { type = \"stack\", id = \"layer\", children = [\n    { id = \"s2\", view = \"builtin:usage\" },\n  ] },\n  { view = \"builtin:main\" },\n]\n",
+        )
+        .expect("layout");
+        assert_eq!(
+            first_children_before_layers(&layout),
+            vec![("side".to_string(), "board".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_layout_key_matches_its_modifiers_exactly() {
+        let pressed = |text: &'static str| gpui::Keystroke::parse(text).expect("keystroke");
+        assert!(keys_match("alt-shift-g", &pressed("alt-shift-g")));
+        assert!(keys_match("ctrl-shift-1", &pressed("ctrl-shift-1")));
+        assert!(!keys_match("alt-shift-g", &pressed("alt-g")));
+        assert!(!keys_match("alt-shift-g", &pressed("ctrl-alt-shift-g")));
+        assert!(keys_match("cmd-k", &pressed("cmd-k")));
+    }
+
+    #[test]
     fn lengths_land_on_whole_device_pixels() {
         assert_eq!(snap(317., 1.25), 316.8);
         assert_eq!(snap(280., 1.25), 280.);
@@ -655,6 +1066,20 @@ mod tests {
             |_| Ok(text.to_string()),
         );
         state
+    }
+
+    #[test]
+    fn another_layout_starts_without_the_last_ones_folds_and_overlays() {
+        let mut state = state_with("wide", WIDE);
+        state.resolve();
+        assert!(state.enter_shown());
+        state.folded.insert("side".into());
+        state.overlays_open.push("prs-page".into());
+        assert!(!state.enter_shown(), "the same layout keeps them");
+        assert!(state.folded.contains("side"));
+        state.shown_name = "other".into();
+        assert!(state.enter_shown());
+        assert!(state.folded.is_empty() && state.overlays_open.is_empty());
     }
 
     #[test]

@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use super::model::{
-    describe, Axis, Border, Edges, FocusGroup, Layout, Look, Node, NodeKind, Paint, Size, Token,
-    ViewRef,
+    describe_from, Axis, Backdrop, Border, Command, Edges, FocusGroup, Fonts, KeyBinding, Layout,
+    Look, Node, NodeKind, Overlay, Paint, Side, Size, SlotOptions, TabStyle, Token, ViewRef,
+    WindowLook,
 };
 
 /// The layout drawn when no other is chosen or the chosen one cannot be read.
@@ -43,6 +44,48 @@ struct RawLayout {
     #[serde(default)]
     colors: BTreeMap<String, String>,
     root: RawNode,
+    #[serde(default)]
+    overlays: Vec<RawOverlay>,
+    #[serde(default)]
+    keys: BTreeMap<String, String>,
+    fonts: Option<RawFonts>,
+    window: Option<RawWindow>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawOverlay {
+    id: String,
+    title: Option<String>,
+    width: Option<Num>,
+    height: Option<Num>,
+    root: RawNode,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawFonts {
+    ui: Option<String>,
+    size: Option<Num>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawWindow {
+    background: Option<String>,
+    opacity: Option<Num>,
+    backdrop: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawOptions {
+    #[serde(default)]
+    numbers: bool,
+    #[serde(default)]
+    vertical: bool,
+    #[serde(default)]
+    colors: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -70,6 +113,12 @@ struct RawNode {
     radius: Option<Num>,
     padding: Option<RawPadding>,
     focus_group: Option<String>,
+    icon: Option<String>,
+    tab_style: Option<String>,
+    tab_side: Option<String>,
+    #[serde(default)]
+    collapsible: bool,
+    options: Option<RawOptions>,
 }
 
 #[derive(Deserialize)]
@@ -104,18 +153,83 @@ pub fn parse_layout(text: &str) -> Result<Layout, String> {
             parse_rgb(value).ok_or_else(|| format!("colors.{name}: `{value}` is not #rrggbb"))?;
         colors.push((token, rgb));
     }
-    let root = node(raw.root, &mut Vec::new())?;
+    let root = node(raw.root, "root", &mut Vec::new())?;
+    let mut overlays = Vec::with_capacity(raw.overlays.len());
+    for (index, overlay) in raw.overlays.into_iter().enumerate() {
+        let at = format!("overlays[{index}]");
+        let percent = |value: Option<Num>, name: &str| -> Result<f32, String> {
+            match value.map(Num::get) {
+                None => Ok(80.),
+                Some(v) if (1. ..=100.).contains(&v) => Ok(v),
+                Some(_) => Err(format!("{at}: {name} is a percent of the window, 1 to 100")),
+            }
+        };
+        overlays.push(Overlay {
+            width: percent(overlay.width, "width")?,
+            height: percent(overlay.height, "height")?,
+            root: node(overlay.root, &format!("{at}.root"), &mut Vec::new())?,
+            id: overlay.id,
+            title: overlay.title,
+        });
+    }
+    let mut keys = Vec::with_capacity(raw.keys.len());
+    for (combo, command) in raw.keys {
+        keys.push(KeyBinding {
+            command: Command::parse(&command).map_err(|err| format!("keys.\"{combo}\": {err}"))?,
+            keys: combo,
+        });
+    }
+    let fonts = match raw.fonts {
+        None => Fonts::default(),
+        Some(fonts) => Fonts {
+            ui: fonts.ui.filter(|name| !name.trim().is_empty()),
+            size: match fonts.size.map(Num::get) {
+                None => None,
+                Some(size) if (8. ..=32.).contains(&size) => Some(size),
+                Some(_) => return Err("fonts.size must be 8 to 32".to_string()),
+            },
+        },
+    };
+    let window = match raw.window {
+        None => WindowLook::default(),
+        Some(window) => WindowLook {
+            background: match window.background.as_deref() {
+                None | Some("opaque") => Backdrop::Opaque,
+                Some("transparent") => Backdrop::Transparent,
+                Some("blurred") => Backdrop::Blurred,
+                Some(other) => {
+                    return Err(format!(
+                        "window.background `{other}` is opaque, transparent or blurred"
+                    ))
+                }
+            },
+            opacity: match window.opacity.map(Num::get) {
+                None => 1.,
+                Some(value) if (0.2..=1.).contains(&value) => value,
+                Some(_) => return Err("window.opacity must be 0.2 to 1".to_string()),
+            },
+            backdrop: window
+                .backdrop
+                .as_deref()
+                .map(|text| ViewRef::parse(text).map_err(|err| format!("window.backdrop: {err}")))
+                .transpose()?,
+        },
+    };
     let layout = Layout {
         title: raw.title,
         colors,
         root,
+        overlays,
+        keys,
+        fonts,
+        window,
     };
     layout.validate()?;
     Ok(layout)
 }
 
-fn node(raw: RawNode, path: &mut Vec<usize>) -> Result<Node, String> {
-    let at = describe(path);
+fn node(raw: RawNode, base: &str, path: &mut Vec<usize>) -> Result<Node, String> {
+    let at = describe_from(base, path);
     let positive = |value: Option<Num>, name: &str| -> Result<Option<f32>, String> {
         match value.map(Num::get) {
             Some(v) if v.is_nan() || v < 0. => Err(format!("{at}: {name} must not be negative")),
@@ -165,16 +279,61 @@ fn node(raw: RawNode, path: &mut Vec<usize>) -> Result<Node, String> {
     let mut children = Vec::with_capacity(raw.children.len());
     for (index, child) in raw.children.into_iter().enumerate() {
         path.push(index);
-        children.push(node(child, path)?);
+        children.push(node(child, base, path)?);
         path.pop();
     }
     let gap = positive(raw.gap, "gap")?.unwrap_or(0.);
+    let is_stack = raw.kind.as_deref() == Some("stack");
+    if !is_stack && (raw.tab_style.is_some() || raw.tab_side.is_some() || raw.collapsible) {
+        return Err(format!(
+            "{at}: tab_style, tab_side and collapsible suit a stack"
+        ));
+    }
+    let tab_style = match raw.tab_style.as_deref() {
+        None | Some("titles") => TabStyle::Titles,
+        Some("icons") => TabStyle::Icons,
+        Some(other) => return Err(format!("{at}: tab_style `{other}` is titles or icons")),
+    };
+    let tab_side = match raw.tab_side.as_deref() {
+        None | Some("top") => Side::Top,
+        Some("left") => Side::Left,
+        Some("right") => Side::Right,
+        Some("bottom") => Side::Bottom,
+        Some(other) => {
+            return Err(format!(
+                "{at}: tab_side `{other}` is top, left, right or bottom"
+            ))
+        }
+    };
+    let options = match raw.options {
+        None => SlotOptions::default(),
+        Some(options) => {
+            if raw.view.is_none() {
+                return Err(format!("{at}: options suit a view"));
+            }
+            let mut colors = Vec::with_capacity(options.colors.len());
+            for text in &options.colors {
+                colors.push(
+                    parse_rgb(text)
+                        .ok_or_else(|| format!("{at}: options colour `{text}` is not #rrggbb"))?,
+                );
+            }
+            SlotOptions {
+                numbers: options.numbers,
+                vertical: options.vertical,
+                colors,
+            }
+        }
+    };
     let kind = match (raw.kind.as_deref(), raw.view) {
         (None | Some("slot"), Some(view)) => {
             if !children.is_empty() {
                 return Err(format!("{at}: a view has no children"));
             }
-            NodeKind::Slot(ViewRef::parse(&view).map_err(|err| format!("{at}: {err}"))?)
+            NodeKind::Slot(
+                ViewRef::parse(&view).map_err(|err| format!("{at}: {err}"))?,
+                options,
+            )
         }
         (Some(kind @ ("row" | "column")), None) => NodeKind::Split {
             axis: if kind == "row" {
@@ -196,6 +355,9 @@ fn node(raw: RawNode, path: &mut Vec<usize>) -> Result<Node, String> {
             },
             children,
             tabs: raw.tabs,
+            tab_style,
+            tab_side,
+            collapsible: raw.collapsible,
         },
         (None, None) => return Err(format!("{at}: give `type` (row, column, stack) or `view`")),
         (Some(kind), None) => return Err(format!("{at}: unknown type `{kind}`")),
@@ -210,6 +372,7 @@ fn node(raw: RawNode, path: &mut Vec<usize>) -> Result<Node, String> {
         hidden: raw.hidden,
         look,
         focus_group,
+        icon: raw.icon.filter(|icon| !icon.trim().is_empty()),
         kind,
     })
 }
@@ -260,7 +423,7 @@ fn parse_rgb(text: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layouts::model::{BuiltinView, Flex};
+    use crate::layouts::model::{BuiltinView, Command, Flex, NodeKind, Showing, ViewRef};
 
     fn layout(body: &str) -> Result<Layout, String> {
         parse_layout(body)
@@ -305,7 +468,7 @@ children = [{ view = "builtin:main" }]
         assert!(matches!(
             &layout.root.kind,
             NodeKind::Split { axis: Axis::Column, children, resizable: false, .. }
-                if matches!(children[0].kind, NodeKind::Slot(ViewRef::Builtin(BuiltinView::Main)))
+                if matches!(children[0].kind, NodeKind::Slot(ViewRef::Builtin(BuiltinView::Main), _))
         ));
     }
 
@@ -437,14 +600,16 @@ children = [
 "#,
         )
         .expect("parses");
-        let none = |_: &Node| None;
         assert_eq!(
-            layout.shown_plugin_views(&none),
+            layout.shown_plugin_views(&Showing::PLAIN),
             vec![("a".to_string(), "two".to_string())]
         );
         let y = |_: &Node| Some("y".to_string());
         assert_eq!(
-            layout.shown_plugin_views(&y),
+            layout.shown_plugin_views(&Showing {
+                stack: &y,
+                ..Showing::PLAIN
+            }),
             vec![("b".to_string(), "three".to_string())]
         );
     }
@@ -467,7 +632,7 @@ children = [
             let end = start + section[start..].find("```").expect("block end");
             let layout = parse_layout(&section[start..end]).expect("the example reads");
             assert_eq!(
-                layout.shown_plugin_views(&|_| None),
+                layout.shown_plugin_views(&Showing::PLAIN),
                 vec![("example.board".to_string(), "prs".to_string())]
             );
         }
@@ -522,7 +687,7 @@ children = [
         ))
         .expect("the sample layout reads");
         assert_eq!(
-            layout.shown_plugin_views(&|_| None),
+            layout.shown_plugin_views(&Showing::PLAIN),
             vec![("example.board".to_string(), "prs".to_string())]
         );
         let desk = parse_layout(include_str!(
@@ -530,11 +695,237 @@ children = [
         ))
         .expect("the agent desk layout reads");
         assert_eq!(
-            desk.shown_plugin_views(&|_| None),
+            desk.shown_plugin_views(&Showing::PLAIN),
             vec![
                 ("example.agent-desk".to_string(), "agents".to_string()),
                 ("example.agent-desk".to_string(), "commits".to_string()),
             ]
         );
+    }
+
+    /// The gallery sample's layouts, by file name.
+    const GALLERY_SAMPLES: [(&str, &str); 5] = [
+        (
+            "card-table",
+            include_str!("../../../../examples/plugins/gallery/layouts/card-table.toml"),
+        ),
+        (
+            "triage",
+            include_str!("../../../../examples/plugins/gallery/layouts/triage.toml"),
+        ),
+        (
+            "pr-desk",
+            include_str!("../../../../examples/plugins/gallery/layouts/pr-desk.toml"),
+        ),
+        (
+            "fish-tank",
+            include_str!("../../../../examples/plugins/gallery/layouts/fish-tank.toml"),
+        ),
+        (
+            "smoked-glass",
+            include_str!("../../../../examples/plugins/gallery/layouts/smoked-glass.toml"),
+        ),
+    ];
+
+    #[test]
+    fn the_gallery_sample_layouts_read_and_name_only_views_their_plugin_has() {
+        let manifest: toml::Value = toml::from_str(include_str!(
+            "../../../../examples/plugins/gallery/herdr-plugin.toml"
+        ))
+        .expect("the manifest reads");
+        let views: Vec<&str> = manifest["views"]
+            .as_array()
+            .expect("views")
+            .iter()
+            .filter_map(|view| view["id"].as_str())
+            .collect();
+        let toolbar: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../examples/plugins/gallery/outputs/toolbar.json"
+        ))
+        .expect("the toolbar reads");
+        let commands: Vec<Command> = toolbar["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .filter_map(|item| item["client"].as_str())
+            .map(|text| Command::parse(text).expect("a toolbar command reads"))
+            .collect();
+        for (name, text) in GALLERY_SAMPLES {
+            let layout = parse_layout(text).unwrap_or_else(|err| panic!("{name}: {err}"));
+            let mut named = Vec::new();
+            for node in layout.every_node() {
+                if let NodeKind::Slot(ViewRef::Plugin { plugin_id, view_id }, _) = &node.kind {
+                    named.push((plugin_id.clone(), view_id.clone()));
+                }
+            }
+            if let Some(ViewRef::Plugin { plugin_id, view_id }) = &layout.window.backdrop {
+                named.push((plugin_id.clone(), view_id.clone()));
+            }
+            assert!(!named.is_empty(), "{name} shows a view of the plugin");
+            for (plugin_id, view_id) in &named {
+                assert_eq!(plugin_id, "example.gallery", "{name}");
+                assert!(views.contains(&view_id.as_str()), "{name}: {view_id}");
+            }
+            // Why every toolbar command must work where the toolbar shows:
+            // a button that only reports an error is a broken sample.
+            if named.iter().any(|(_, view)| view == "toolbar") {
+                for command in &commands {
+                    layout
+                        .check_command(command)
+                        .unwrap_or_else(|err| panic!("{name}: {err}"));
+                }
+            }
+            assert!(
+                text.contains("https://herdr.dev/layouts/"),
+                "{name} names the gallery entry it follows"
+            );
+        }
+    }
+
+    const GALLERY: &str = r##"
+title = "Gallery"
+
+[fonts]
+ui = "IBM Plex Mono"
+size = 11
+
+[window]
+background = "blurred"
+opacity = 0.8
+backdrop = "ex.tank"
+
+[keys]
+"alt-shift-g" = "overlay:prs"
+"alt-shift-n" = "stack:side/notes"
+"alt-shift-b" = "collapse:side"
+"cmd-n" = "layout:next"
+
+[root]
+type = "row"
+children = [
+  { view = "builtin:spaces", options = { numbers = true, colors = ["#ff8800", "#0088ff"] } },
+  { type = "column", children = [{ view = "builtin:tabs", options = { vertical = true } }, { view = "builtin:main" }] },
+  { type = "stack", id = "side", tabs = true, tab_style = "icons", tab_side = "right", collapsible = true, size = { px = 300 }, children = [
+      { id = "prs-list", icon = "◆", title = "PRs", view = "ex.prs" },
+      { id = "notes", icon = "✎", title = "Notes", view = "ex.notes" },
+  ] },
+]
+
+[[overlays]]
+id = "prs"
+title = "Pull requests"
+width = 96
+height = 94
+root = { view = "ex.page" }
+"##;
+
+    #[test]
+    fn a_gallery_layout_reads_its_overlays_keys_fonts_window_and_tab_styles() {
+        use crate::layouts::model::{Backdrop, Command, Side, TabStyle};
+        let layout = layout(GALLERY).expect("parses");
+        assert_eq!(layout.fonts.ui.as_deref(), Some("IBM Plex Mono"));
+        assert_eq!(layout.fonts.size, Some(11.));
+        assert_eq!(layout.window.background, Backdrop::Blurred);
+        assert_eq!(layout.window.opacity, 0.8);
+        assert_eq!(layout.overlays[0].width, 96.);
+        let commands: Vec<(&str, &Command)> = layout
+            .keys
+            .iter()
+            .map(|binding| (binding.keys.as_str(), &binding.command))
+            .collect();
+        assert!(commands.contains(&("alt-shift-g", &Command::Overlay("prs".into()))));
+        assert!(commands.contains(&("cmd-n", &Command::NextLayout)));
+        assert!(matches!(
+            layout.find("side").map(|node| &node.kind),
+            Some(NodeKind::Stack {
+                tab_style: TabStyle::Icons,
+                tab_side: Side::Right,
+                collapsible: true,
+                ..
+            })
+        ));
+        assert_eq!(
+            layout.find("notes").and_then(|node| node.icon.as_deref()),
+            Some("✎")
+        );
+    }
+
+    #[test]
+    fn shown_views_take_in_the_backdrop_and_open_overlays_and_skip_folded_stacks() {
+        let layout = layout(GALLERY).expect("parses");
+        let pairs = |list: Vec<(String, String)>| -> Vec<String> {
+            list.into_iter().map(|(_, view)| view).collect()
+        };
+        assert_eq!(
+            pairs(layout.shown_plugin_views(&Showing::PLAIN)),
+            vec!["tank", "prs"]
+        );
+        let open = ["prs".to_string()];
+        let folded = |node: &Node| node.id.as_deref() == Some("side");
+        assert_eq!(
+            pairs(layout.shown_plugin_views(&Showing {
+                folded: &folded,
+                overlays: &open,
+                ..Showing::PLAIN
+            })),
+            vec!["tank", "page"]
+        );
+    }
+
+    #[test]
+    fn layout_keys_must_not_be_typed_text_or_taken_and_must_name_what_exists() {
+        for (combo, command, want) in [
+            ("ctrl-g", "overlay:prs", "needs cmd"),
+            ("g", "overlay:prs", "needs cmd"),
+            ("alt-b", "overlay:prs", "needs cmd"),
+            ("ctrl-alt-q", "overlay:prs", "needs cmd"),
+            ("ctrl-shift-p", "overlay:prs", "already uses"),
+            ("alt-shift-q", "overlay:nope", "no overlay `nope`"),
+            ("alt-shift-q", "stack:side/nope", "has no child `nope`"),
+            ("alt-shift-q", "collapse:prs-list", "no collapsible stack"),
+            ("hyper-q", "overlay:prs", "unknown modifier"),
+        ] {
+            let text = GALLERY.replace(
+                "\"alt-shift-g\" = \"overlay:prs\"",
+                &format!("\"alt-shift-g\" = \"overlay:prs\"\n\"{combo}\" = \"{command}\""),
+            );
+            let err = layout(&text).expect_err(combo);
+            assert!(err.contains(want), "{combo} {command}: {err}");
+        }
+        let err = layout(&GALLERY.replace("overlay:prs\"", "open:prs\"")).expect_err("verb");
+        assert!(err.contains("unknown verb"), "{err}");
+    }
+
+    #[test]
+    fn an_overlay_holds_plugin_views_only_and_options_suit_their_view() {
+        let err = layout(&GALLERY.replace(
+            "root = { view = \"ex.page\" }",
+            "root = { view = \"builtin:files\" }",
+        ))
+        .expect_err("builtin in overlay");
+        assert!(err.contains("plugin views only"), "{err}");
+        let err = layout(&GALLERY.replace(
+            "options = { vertical = true }",
+            "options = { numbers = true, vertical = false, colors = [\"#000000\"] }",
+        ))
+        .expect_err("colors on tabs");
+        assert!(err.contains("colors suits builtin:spaces"), "{err}");
+        let err = layout(&GALLERY.replace("width = 96", "width = 120")).expect_err("width");
+        assert!(err.contains("1 to 100"), "{err}");
+        let err = layout(&GALLERY.replace("opacity = 0.8", "opacity = 0.1")).expect_err("opacity");
+        assert!(err.contains("0.2 to 1"), "{err}");
+    }
+
+    #[test]
+    fn a_collapsible_stack_needs_tabs_and_stays_out_of_resizable_groups() {
+        let err =
+            layout(&GALLERY.replace("tabs = true, tab_style", "tab_style")).expect_err("tabs");
+        assert!(err.contains("needs tabs = true"), "{err}");
+        let err = layout(&GALLERY.replace(
+            "type = \"row\"\nchildren",
+            "type = \"row\"\nresizable = true\nchildren",
+        ))
+        .expect_err("resizable");
+        assert!(err.contains("collapsible stack cannot be a panel"), "{err}");
     }
 }

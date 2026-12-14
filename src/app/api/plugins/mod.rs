@@ -2990,6 +2990,7 @@ file = "side.toml"
                 view: "example.prs.list".into(),
                 item_id: "158".into(),
                 revision: Some(0),
+                ..Default::default()
             }),
         });
         assert!(stale.contains("plugin_view_changed"), "{stale}");
@@ -3000,6 +3001,7 @@ file = "side.toml"
                 view: "example.prs.list".into(),
                 item_id: "158".into(),
                 revision: Some(1),
+                ..Default::default()
             }),
         });
         assert!(
@@ -3045,6 +3047,155 @@ file = "side.toml"
     // Why multi-threaded: the view command runs on the runtime while the
     // test waits on this thread.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_tree_runs_only_the_actions_its_view_offers() {
+        let mut app = test_app();
+        let root = unique_temp_path("plugin-view-tree");
+        let out = root.join("out");
+        std::fs::create_dir_all(&root).unwrap();
+        let record = |name: &str| {
+            format!(
+                "command = [\"sh\", \"-c\", \"printf '{name} %s %s\\\\n' \\\"$HERDR_PLUGIN_VIEW_ITEM_JSON\\\" \\\"$HERDR_PLUGIN_VIEW_MOVE_JSON\\\" >> '{}'\"]",
+                out.display()
+            )
+        };
+        write_manifest_content(
+            &root,
+            &format!(
+                r##"
+id = "example.queue"
+name = "Queue"
+version = "0.1.0"
+min_herdr_version = "0.6.10"
+platforms = ["linux", "macos"]
+
+[[actions]]
+id = "focus"
+title = "Focus"
+{}
+
+[[actions]]
+id = "snooze"
+title = "Snooze"
+{}
+
+[[actions]]
+id = "regroup"
+title = "Regroup"
+{}
+
+[[actions]]
+id = "secret"
+title = "Secret"
+{}
+
+[[views]]
+id = "agents"
+title = "Agents"
+kind = "tree"
+command = ["sh", "-c", "printf '%s' '{{\"schema\":1,\"kind\":\"tree\",\"items\":[{{\"id\":\"w\",\"label\":\"web\",\"children\":[{{\"id\":\"a\",\"label\":\"claude\"}},{{\"id\":\"b\",\"label\":\"codex\",\"action\":\"secret\"}}]}}]}}'"]
+on_select = "focus"
+menu = ["snooze"]
+on_move = "regroup"
+"##,
+                record("focus"),
+                record("snooze"),
+                record("regroup"),
+                record("secret"),
+            ),
+        );
+        link_manifest(&mut app, &root);
+
+        let view = wait_for_view(&mut app, "example.queue.agents", 0);
+        assert!(view.movable);
+        assert_eq!(
+            view.menu,
+            vec![crate::api::schema::PluginViewMenuEntry {
+                action: "snooze".into(),
+                title: "Snooze".into(),
+            }]
+        );
+        let mut select = |item: &str, params: crate::api::schema::PluginViewSelectParams| {
+            app.handle_api_request(Request {
+                id: "select".into(),
+                method: Method::PluginViewSelect(crate::api::schema::PluginViewSelectParams {
+                    view: "example.queue.agents".into(),
+                    item_id: item.into(),
+                    revision: Some(view.revision),
+                    ..params
+                }),
+            })
+        };
+        let refused = select(
+            "a",
+            crate::api::schema::PluginViewSelectParams {
+                action: Some("secret".into()),
+                ..Default::default()
+            },
+        );
+        assert!(
+            refused.contains("plugin_view_action_not_offered"),
+            "{refused}"
+        );
+        let refused = select("b", Default::default());
+        assert!(
+            refused.contains("plugin_view_action_not_offered"),
+            "{refused}"
+        );
+        for (item, params) in [
+            ("a", Default::default()),
+            (
+                "a",
+                crate::api::schema::PluginViewSelectParams {
+                    action: Some("snooze".into()),
+                    ..Default::default()
+                },
+            ),
+            (
+                "a",
+                crate::api::schema::PluginViewSelectParams {
+                    move_to: Some(crate::api::schema::PluginViewMoveTarget {
+                        parent_id: Some("w".into()),
+                        before_id: None,
+                    }),
+                    ..Default::default()
+                },
+            ),
+        ] {
+            let done = select(item, params);
+            assert!(
+                matches!(
+                    response_result(&done),
+                    ResponseResult::PluginViewSelected { .. }
+                ),
+                "{done}"
+            );
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let lines = loop {
+            app.drain_all_internal_events();
+            let text = std::fs::read_to_string(&out).unwrap_or_default();
+            if text.lines().count() >= 3 || std::time::Instant::now() > deadline {
+                break text;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        let mut lines: Vec<&str> = lines.lines().collect();
+        lines.sort_unstable();
+        assert_eq!(
+            lines,
+            vec![
+                r#"focus {"id":"a","label":"claude"} "#,
+                r#"regroup {"id":"a","label":"claude"} {"parent_id":"w"}"#,
+                r#"snooze {"id":"a","label":"claude"} "#,
+            ]
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(unix)]
+    // Why multi-threaded: the view command runs on the runtime while the
+    // test waits on this thread.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_failed_view_run_keeps_the_last_content_and_says_why() {
         let mut app = test_app();
         let root = unique_temp_path("plugin-view-fail");
@@ -3082,9 +3233,10 @@ command = ["sh", "-c", "echo nope >&2; exit 3"]
 
     #[test]
     fn the_sample_plugins_link_without_warnings() {
-        for (folder, layout) in [
-            ("board-views", "layouts/review.toml"),
-            ("agent-desk", "layouts/desk.toml"),
+        for (folder, views, layout) in [
+            ("board-views", 2, "layouts/review.toml"),
+            ("agent-desk", 2, "layouts/desk.toml"),
+            ("gallery", 5, "layouts/card-table.toml"),
         ] {
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("examples/plugins")
@@ -3092,8 +3244,85 @@ command = ["sh", "-c", "echo nope >&2; exit 3"]
             let plugin =
                 load_plugin_manifest(&root.display().to_string(), true).expect("sample links");
             assert_eq!(plugin.warnings, Vec::<String>::new(), "{folder}");
-            assert_eq!(plugin.views.len(), 2, "{folder}");
+            assert_eq!(plugin.views.len(), views, "{folder}");
             assert_eq!(plugin.layouts[0].file, layout);
+        }
+    }
+
+    fn gallery_root() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/plugins/gallery")
+    }
+
+    fn content_kind(
+        content: &crate::api::schema::PluginViewContent,
+    ) -> crate::api::schema::PluginViewKind {
+        use crate::api::schema::{PluginViewContent as C, PluginViewKind};
+        match content {
+            C::List { .. } => PluginViewKind::List,
+            C::Markdown { .. } => PluginViewKind::Markdown,
+            C::Tree { .. } => PluginViewKind::Tree,
+            C::Buttons { .. } => PluginViewKind::Buttons,
+            C::Image { .. } => PluginViewKind::Image,
+            C::Unknown => PluginViewKind::Unknown,
+        }
+    }
+
+    #[test]
+    fn every_gallery_view_has_a_sample_output_of_its_kind() {
+        let root = gallery_root();
+        let plugin =
+            load_plugin_manifest(&root.display().to_string(), true).expect("gallery links");
+        for view in &plugin.views {
+            let path = root.join("outputs").join(format!("{}.json", view.id));
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|err| panic!("{}: {err}", path.display()));
+            let content = crate::api::schema::parse_plugin_view_output(&text)
+                .unwrap_or_else(|err| panic!("{}: {err}", view.id));
+            assert_eq!(content_kind(&content), view.kind, "{}", view.id);
+            if view.on_select.is_some() {
+                assert!(
+                    !content.choices().is_empty(),
+                    "{} offers something to choose",
+                    view.id
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_gallery_scripts_print_their_sample_outputs_from_a_known_herdr() {
+        // Why skipped without jq: the scripts are written for it, and a
+        // machine without it cannot run them at all.
+        if std::process::Command::new("jq")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            return;
+        }
+        let root = gallery_root();
+        for view in ["queue", "tank"] {
+            let output = std::process::Command::new("sh")
+                .arg(format!("{view}.sh"))
+                .current_dir(&root)
+                .env("HERDR_BIN_PATH", root.join("tests/herdr"))
+                .env("HOME", "/nonexistent")
+                .output()
+                .expect("script runs");
+            assert!(
+                output.status.success(),
+                "{view}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let printed: serde_json::Value =
+                serde_json::from_slice(&output.stdout).expect("script prints JSON");
+            let sample: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(root.join("outputs").join(format!("{view}.json")))
+                    .expect("sample output"),
+            )
+            .expect("sample is JSON");
+            assert_eq!(printed, sample, "{view}");
         }
     }
 

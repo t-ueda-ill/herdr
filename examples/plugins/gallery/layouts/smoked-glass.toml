@@ -1,0 +1,90 @@
+# Smoked glass: the panels float on a picture, and on Windows the window
+# lets the desktop through, blurred. The side bar on the right switches by
+# icons and folds on alt-shift-b; alt-shift-g lays the pull requests over
+# the window.
+# Elsewhere the window stays opaque.
+# After "Glass" by MarcozVD: https://herdr.dev/layouts/MarcozVD/herdr-layout-glass/
+# and "Nocturne" by KiyarashFarahani: https://herdr.dev/layouts/KiyarashFarahani/herdr-nocturne/
+title = "Gallery: smoked glass"
+
+[colors]
+bg = "#10131c"
+rail = "#161b28"
+panel = "#1a2030"
+border = "#2c3550"
+text = "#e4e8f2"
+muted = "#8a93ab"
+accent = "#7aa2f7"
+selected = "#26304a"
+hover = "#20283d"
+
+[fonts]
+ui = "Consolas"
+size = 14
+
+[window]
+background = "blurred"
+opacity = 0.72
+backdrop = "example.gallery.backdrop"
+
+[keys]
+"alt-shift-g" = "overlay:prs-page"
+"alt-shift-b" = "collapse:side"
+
+[[overlays]]
+id = "prs-page"
+title = "Pull requests"
+width = 80
+height = 80
+root = { view = "example.gallery.prs" }
+
+[root]
+type = "column"
+
+[[root.children]]
+view = "builtin:title_bar"
+
+[[root.children]]
+view = "example.gallery.toolbar"
+size = { px = 40 }
+
+[[root.children]]
+type = "row"
+id = "glass"
+gap = 10
+padding = 10
+
+  [[root.children.children]]
+  type = "column"
+  id = "work"
+  radius = 10
+  border = { width = 1, color = "border" }
+  children = [
+    { view = "builtin:tabs" },
+    { view = "builtin:main" },
+  ]
+
+  [[root.children.children]]
+  type = "stack"
+  id = "side"
+  tabs = true
+  tab_style = "icons"
+  tab_side = "right"
+  collapsible = true
+  size = { px = 320 }
+  background = "panel"
+  radius = 10
+  border = { width = 1, color = "border" }
+  focus_group = "rail"
+  children = [
+    { id = "queue", title = "Queue", icon = "●", view = "example.gallery.queue" },
+    { id = "prs", title = "Pull requests", icon = "⇅", view = "example.gallery.prs" },
+    { type = "column", id = "spaces", title = "Spaces", icon = "◫", children = [
+      { view = "builtin:spaces", options = { numbers = true } },
+      { view = "builtin:usage" },
+    ] },
+    { id = "files", title = "Files", icon = "▤", view = "builtin:files" },
+  ]
+
+[[root.children]]
+view = "builtin:status"

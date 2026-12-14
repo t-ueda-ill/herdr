@@ -1,0 +1,21 @@
+#!/bin/sh
+# Stands in for herdr when the views are tried or tested without a server:
+# three spaces and four agents, one of them waiting.
+case "$1 $2" in
+"agent list") cat <<'JSON'
+{"result":{"agents":[
+{"agent":"claude","agent_status":"working","cwd":"/work/shop","pane_id":"w1:p1","workspace_id":"w1"},
+{"agent":"codex","agent_status":"blocked","cwd":"/work/shop","pane_id":"w1:p2","workspace_id":"w1"},
+{"agent":"claude","agent_status":"done","cwd":"/work/docs","pane_id":"w2:p1","workspace_id":"w2"},
+{"agent":"pi","agent_status":"idle","cwd":"/work/docs","pane_id":"w2:p3","workspace_id":"w2"}]}}
+JSON
+;;
+"workspace list") cat <<'JSON'
+{"result":{"workspaces":[
+{"workspace_id":"w1","label":"shop","active_tab_id":"w1:t1"},
+{"workspace_id":"w2","label":"docs","active_tab_id":"w2:t1"},
+{"workspace_id":"w3","label":"scratch","active_tab_id":"w3:t1"}]}}
+JSON
+;;
+*) exit 1 ;;
+esac

@@ -1,0 +1,65 @@
+# Pull request desk: the agents with the open pull requests under them, and
+# a page of every pull request over the window on alt-shift-g.
+# alt-shift-b folds the side bar to its icons.
+# After "Pull Requests" by PostHog: https://herdr.dev/layouts/PostHog/herdr--pull-requests/
+title = "Gallery: pull request desk"
+
+[keys]
+"alt-shift-g" = "overlay:prs-page"
+"alt-shift-b" = "collapse:side"
+
+[[overlays]]
+id = "prs-page"
+title = "Pull requests"
+width = 96
+height = 94
+root = { view = "example.gallery.prs" }
+
+[root]
+type = "column"
+
+[[root.children]]
+view = "builtin:title_bar"
+
+[[root.children]]
+view = "example.gallery.toolbar"
+size = { px = 40 }
+border = { width = 1, color = "border", edges = ["bottom"] }
+
+[[root.children]]
+type = "row"
+id = "desk"
+
+  [[root.children.children]]
+  type = "stack"
+  id = "side"
+  tabs = true
+  tab_style = "icons"
+  tab_side = "left"
+  collapsible = true
+  size = { px = 340 }
+  background = "rail"
+  focus_group = "rail"
+  children = [
+    { type = "column", id = "board", title = "Agents and pull requests", icon = "☰", children = [
+      { view = "example.gallery.queue" },
+      { view = "example.gallery.prs", size = { px = 260 }, border = { width = 1, color = "border", edges = ["top"] } },
+    ] },
+    { type = "column", id = "spaces", title = "Spaces", icon = "◫", children = [
+      { view = "builtin:spaces" },
+      { view = "builtin:usage" },
+    ] },
+    { id = "files", title = "Files", icon = "▤", view = "builtin:files" },
+  ]
+
+  [[root.children.children]]
+  type = "column"
+  id = "work"
+  border = { width = 1, color = "border", edges = ["left"] }
+  children = [
+    { view = "builtin:tabs" },
+    { view = "builtin:main" },
+  ]
+
+[[root.children]]
+view = "builtin:status"

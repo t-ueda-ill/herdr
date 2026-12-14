@@ -1,0 +1,101 @@
+{
+  "schema": 1,
+  "kind": "tree",
+  "items": [
+    {
+      "id": "need:w1:p2",
+      "label": "codex",
+      "detail": "/work/shop",
+      "badges": [
+        {
+          "text": "blocked",
+          "tone": "bad"
+        }
+      ],
+      "section": "Needs you"
+    },
+    {
+      "id": "w1",
+      "label": "shop",
+      "section": "Spaces",
+      "color": "#e06c75",
+      "badges": [
+        {
+          "text": "2",
+          "tone": "dim"
+        }
+      ],
+      "collapsed": false,
+      "children": [
+        {
+          "id": "w1:p2",
+          "label": "codex",
+          "detail": "/work/shop",
+          "badges": [
+            {
+              "text": "blocked",
+              "tone": "bad"
+            }
+          ]
+        },
+        {
+          "id": "w1:p1",
+          "label": "claude",
+          "detail": "/work/shop",
+          "badges": [
+            {
+              "text": "working",
+              "tone": "warn"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "w2",
+      "label": "docs",
+      "section": "Spaces",
+      "color": "#e5c07b",
+      "badges": [
+        {
+          "text": "2",
+          "tone": "dim"
+        }
+      ],
+      "collapsed": false,
+      "children": [
+        {
+          "id": "w2:p1",
+          "label": "claude",
+          "detail": "/work/docs",
+          "badges": [
+            {
+              "text": "done",
+              "tone": "ok"
+            }
+          ]
+        },
+        {
+          "id": "w2:p3",
+          "label": "pi",
+          "detail": "/work/docs",
+          "badges": [
+            {
+              "text": "idle",
+              "tone": "dim"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "w3",
+      "label": "scratch",
+      "section": "Spaces",
+      "color": "#98c379",
+      "badges": [],
+      "collapsed": true,
+      "children": []
+    }
+  ]
+}

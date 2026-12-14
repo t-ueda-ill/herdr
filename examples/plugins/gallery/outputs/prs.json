@@ -1,0 +1,54 @@
+{
+  "schema": 1,
+  "kind": "list",
+  "items": [
+    {
+      "id": "https://github.com/example/shop/pull/42",
+      "label": "#42 Add the price filter",
+      "detail": "feat/price-filter",
+      "badges": [
+        {
+          "text": "checks ok",
+          "tone": "ok"
+        },
+        {
+          "text": "approved",
+          "tone": "ok"
+        }
+      ]
+    },
+    {
+      "id": "https://github.com/example/shop/pull/41",
+      "label": "#41 Cache the search index",
+      "detail": "perf/search-cache",
+      "badges": [
+        {
+          "text": "running",
+          "tone": "warn"
+        }
+      ]
+    },
+    {
+      "id": "https://github.com/example/shop/pull/39",
+      "label": "#39 Fix the login redirect",
+      "detail": "fix/login-redirect",
+      "badges": [
+        {
+          "text": "failed",
+          "tone": "bad"
+        },
+        {
+          "text": "changes",
+          "tone": "bad"
+        }
+      ]
+    },
+    {
+      "id": "https://github.com/example/shop/pull/35",
+      "label": "#35 Try a new theme",
+      "detail": "spike/theme",
+      "tone": "dim",
+      "badges": []
+    }
+  ]
+}
