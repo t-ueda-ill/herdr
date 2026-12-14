@@ -183,7 +183,20 @@ impl LayoutStore {
 
     /// A file name for a copy of `name` that no layout uses yet.
     pub fn free_copy_name(&self, name: &str) -> String {
-        let base = format!("{}-copy", name.replace('.', "-"));
+        // Why every other character becomes `-`: the name comes from a
+        // plugin, and a `/`, `\` or `..` in it would write the copy
+        // outside the layouts folder.
+        let safe: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let base = format!("{safe}-copy");
         let taken = |candidate: &str| {
             candidate == DEFAULT_NAME
                 || self.files.contains_key(candidate)
@@ -369,6 +382,14 @@ mod tests {
             "example-prs-review-copy"
         );
         assert_eq!(store.source("example.prs.review"), Some(GOOD));
+        for hostile in ["../../etc/x", "/tmp/x", "a\\b", "c:x"] {
+            let name = store.free_copy_name(hostile);
+            assert!(
+                name.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'),
+                "{hostile} gave {name}"
+            );
+        }
         assert!(store
             .source(DEFAULT_NAME)
             .is_some_and(|text| text.contains("builtin:main")));
