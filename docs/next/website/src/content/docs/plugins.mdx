@@ -549,7 +549,8 @@ the client quits or `[ui] layout` changes. **copy to edit** writes the shown
 layout to `layouts/` in herdr's config folder, where `config.toml` is by
 default (`~/.config/herdr` on Linux); for the built-in layout this is the
 text that matches the terminal's own arrangement. The client reads the files
-again every 2 seconds. If a layout does not read, the terminal keeps its own
+again every 2 seconds. `herdr layout check FILE` reads a layout as the
+terminal and herdr-gpui do and prints what each makes of it, without a server. If a layout does not read, the terminal keeps its own
 arrangement and says why.
 
 The terminal counts in cells. `{ cells = n }` is n cells; `px` sizes, `gap`,

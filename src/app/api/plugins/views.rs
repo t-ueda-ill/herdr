@@ -25,7 +25,7 @@ const VIEW_WATCH_TTL: Duration = Duration::from_secs(30);
 const VIEW_OUTPUT_MAX_BYTES: usize = 1024 * 1024;
 /// A run that takes longer is stopped and counts as failed.
 const VIEW_RUN_TIMEOUT: Duration = Duration::from_secs(30);
-const LAYOUT_FILE_MAX_BYTES: u64 = 256 * 1024;
+use crate::screen_layout::store::PLUGIN_LAYOUT_MAX_BYTES as LAYOUT_FILE_MAX_BYTES;
 /// How many view commands run at once; the rest wait their turn. Why apart
 /// from the plugin command limit: views run unasked, and must not take the
 /// places of actions the user starts.

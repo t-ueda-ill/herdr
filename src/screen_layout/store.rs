@@ -11,6 +11,9 @@ use super::parse::parse_layout;
 
 pub const DEFAULT_NAME: &str = "default";
 
+/// The most a plugin's layout file may hold.
+pub const PLUGIN_LAYOUT_MAX_BYTES: u64 = 256 * 1024;
+
 /// One file's state when it was last read.
 #[derive(Clone, Debug)]
 struct FileEntry {

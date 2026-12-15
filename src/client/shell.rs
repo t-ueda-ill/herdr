@@ -304,3 +304,25 @@ fn blit_pane_surface(target: &mut FrameData, source: &FrameData, area: Rect) {
 
 #[cfg(test)]
 mod tests;
+
+/// What the terminal does with `layout` under `config`, for `herdr layout
+/// check`: the parts it leaves out, as its notice says, and the keys the
+/// shell's `[keys]` keep.
+pub(crate) fn terminal_layout_report(
+    layout: &crate::screen_layout::model::Layout,
+    config: &crate::config::Config,
+) -> (Vec<String>, Vec<String>) {
+    let shell = ClientShellConfig::from_config(config);
+    let keys =
+        layout_keys::LayoutKeys::new(layout, &shell.keybinds.keybinds, &shell.keybinds.prefix);
+    (layout_runtime::skipped_parts(layout), keys.taken)
+}
+
+/// The built-in layout's text for the tab bar side `config` sets, as the
+/// terminal draws it and copies it.
+pub(crate) fn builtin_layout_text(config: &crate::config::Config) -> &'static str {
+    match config.ui.tab_bar_position {
+        crate::config::TabBarPositionConfig::Top => shell_layout::DEFAULT_TOP,
+        crate::config::TabBarPositionConfig::Bottom => shell_layout::DEFAULT_BOTTOM,
+    }
+}

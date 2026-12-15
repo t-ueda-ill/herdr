@@ -741,6 +741,18 @@ its own reconnect handling. Existing pane processes are unchanged by this cleanu
 
 `--env KEY=VALUE` can be repeated on process-launching commands. It applies to the newly launched process only. Herdr-managed variables such as `HERDR_SOCKET_PATH`, `HERDR_BIN_PATH`, `HERDR_ENV`, `HERDR_WORKSPACE_ID`, `HERDR_TAB_ID`, `HERDR_PANE_ID`, `HERDR_PLUGIN_ID`, `HERDR_PLUGIN_ROOT`, `HERDR_PLUGIN_CONFIG_DIR`, `HERDR_PLUGIN_STATE_DIR`, `HERDR_PLUGIN_ENTRYPOINT_ID`, and `HERDR_PLUGIN_CONTEXT_JSON` stay authoritative when they conflict with caller-provided env.
 
+## Screen layouts
+
+These commands read the config folder and the plugin registry; they need no server.
+
+```bash
+herdr layout list
+herdr layout show NAME
+herdr layout check FILE|NAME
+```
+
+`list` prints the layouts the terminal can draw (the built-in `default`, files in `layouts/` of Herdr's config folder, and enabled plugins' layouts, with `*` on the one `[ui] layout` names), the built-in views and the clients that draw each, and the plugin views a layout can name. `show` prints a layout's TOML. `check` reads a file, or a layout by name, as the terminal and herdr-gpui do, and prints `ok` or each client's error, the parts each leaves out, the keys herdr's `[keys]` keep, and plugin views no enabled plugin offers; it exits 1 when a client cannot read the layout. See [Views and layouts](/docs/plugins#views-and-layouts) for the file format.
+
 ## Read sources
 
 | Source | Meaning |

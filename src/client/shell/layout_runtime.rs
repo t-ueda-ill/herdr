@@ -707,7 +707,7 @@ impl ClientShellState {
 }
 
 /// What the terminal leaves out of a layout, for the notice.
-fn skipped_parts(layout: &Layout) -> Vec<String> {
+pub(super) fn skipped_parts(layout: &Layout) -> Vec<String> {
     let mut skipped = Vec::new();
     if layout.fonts != Default::default() {
         skipped.push("fonts".to_string());

@@ -52,6 +52,7 @@ pub(super) fn command() -> Command {
         .subcommand(integration_command())
         .subcommand(skill_command())
         .subcommand(log_command())
+        .subcommand(layout_command())
         .subcommand(plugin_command())
         .subcommand(preview_command())
         .subcommand(assist_command());
@@ -373,6 +374,25 @@ fn log_command() -> Command {
                         .value_name("FORMAT")
                         .help("Spell Markdown times with yyyy mm dd hh mi ss sss instead of [log] time_format (default yyyy/mm/dd hh:mi:ss)"),
                 ),
+        )
+}
+
+fn layout_command() -> Command {
+    Command::new("layout")
+        .about("List, print and check screen layouts for the terminal and the window")
+        .subcommand(
+            Command::new("list")
+                .about("List the layouts, the built-in views and the plugin views a layout can name"),
+        )
+        .subcommand(
+            Command::new("show")
+                .about("Print a layout's TOML, to copy into the layouts folder")
+                .arg(Arg::new("name").value_name("NAME").required(true)),
+        )
+        .subcommand(
+            Command::new("check")
+                .about("Read a layout file or name as the terminal and the window do, and report errors, parts left out and keys kept by [keys]")
+                .arg(Arg::new("target").value_name("FILE|NAME").required(true)),
         )
 }
 
