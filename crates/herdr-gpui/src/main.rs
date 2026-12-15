@@ -19,6 +19,7 @@ mod copies;
 mod details;
 mod download;
 mod fonts;
+mod glyphs;
 mod graphics;
 mod input;
 mod json_tree;

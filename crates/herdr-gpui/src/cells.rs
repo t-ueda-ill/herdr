@@ -190,6 +190,37 @@ pub fn row_runs(frame: &FrameData, row: u16, palette: &Palette) -> Vec<Run> {
     runs
 }
 
+/// A stretch of cells sharing one background colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Span {
+    pub column: u16,
+    pub width: u16,
+    pub color: Rgb,
+}
+
+/// The backgrounds of `runs`, one span for each stretch of a colour. Why
+/// not one per run: a character outside ASCII is a run of its own, and
+/// boxes edge to edge at fractional pixels leave a faint seam between them.
+pub fn background_spans(runs: &[Run]) -> Vec<Span> {
+    let mut spans: Vec<Span> = Vec::new();
+    for run in runs {
+        let Some(color) = run.background else {
+            continue;
+        };
+        match spans.last_mut() {
+            Some(last) if last.color == color && last.column + last.width == run.column => {
+                last.width += run.width;
+            }
+            _ => spans.push(Span {
+                column: run.column,
+                width: run.width,
+                color,
+            }),
+        }
+    }
+    spans
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,5 +401,41 @@ mod tests {
         let run = &row_runs(&frame, 0, &palette)[0];
         assert_eq!(run.foreground, 0x222222);
         assert_eq!(run.background, Some(0x111111));
+    }
+
+    #[test]
+    fn cells_of_one_background_make_one_span_whatever_their_text() {
+        let blue = 0x02_00_00_ff;
+        let frame = FrameData {
+            cells: vec![
+                cell("─", 0, blue, 0),
+                cell("─", 0, blue, 0),
+                cell("a", 0, blue, BOLD),
+                cell("─", 0, 0, 0),
+                cell("─", 0, blue, 0),
+            ],
+            width: 5,
+            height: 1,
+            cursor: None,
+            hyperlinks: Vec::new(),
+            graphics: Vec::new(),
+        };
+        let runs = row_runs(&frame, 0, &Palette::default());
+        assert_eq!(runs.len(), 5);
+        assert_eq!(
+            background_spans(&runs),
+            [
+                Span {
+                    column: 0,
+                    width: 3,
+                    color: 0x0000ff
+                },
+                Span {
+                    column: 4,
+                    width: 1,
+                    color: 0x0000ff
+                },
+            ]
+        );
     }
 }

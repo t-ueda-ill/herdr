@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    canvas, div, fill, point, px, rgb, size, App, Bounds, ClipboardItem, Context,
+    canvas, div, fill, point, px, rgb, rgba, size, App, Bounds, ClipboardItem, Context,
     ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font,
     FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     ParentElement, Pixels, Render, ScrollDelta, ScrollEvent, SharedString, Size, Styled,
@@ -16,7 +16,8 @@ use gpui::{
 use herdr::api::schema::PaneSelectionReadParams;
 use herdr::protocol::{ClientMouseKind, ClientPaneInputEvent, PaneSurfaceFrame, PaneSurfaceSplit};
 
-use crate::cells::{row_runs, Palette};
+use crate::cells::{background_spans, row_runs, Palette, Rgb};
+use crate::glyphs::{self, Corner, Piece};
 use crate::input::{key_event, mouse_event, text_event, KeyPress, ALT, CONTROL, SHIFT, SUPER};
 use crate::selection::{self, Selection};
 
@@ -50,29 +51,167 @@ fn fitted_size(font_size: Pixels, measured: Pixels, available: Pixels) -> Option
 /// The width the window's fonts give `text`, fallbacks included.
 type Measure<'a> = dyn Fn(&str, bool) -> Pixels + 'a;
 
+/// Where the rows are drawn: their top left corner in the window, and the
+/// window's device pixels for each of its pixels.
+#[derive(Clone, Copy)]
+struct Placement {
+    origin: (f32, f32),
+    scale: f32,
+}
+
+impl Placement {
+    /// The device pixel nearest `at`, a position from the rows' corner on
+    /// one axis. Why from the window's corner: GPUI draws there, so only
+    /// an edge snapped there lands on a whole device pixel.
+    fn device(&self, at: f32, axis_origin: f32) -> f32 {
+        ((axis_origin + at) * self.scale).round()
+    }
+
+    fn logical(&self, device: f32, axis_origin: f32) -> f32 {
+        device / self.scale - axis_origin
+    }
+}
+
+/// The `start..end` of `count` cells of `size` from cell `first`. Why each
+/// edge a product of its own index: `size * a + size * b` can round apart
+/// from `size * (a + b)`, and the next cell's edge would then snap to
+/// another device pixel, leaving a seam.
+fn cell_edges(size: f32, first: u16, count: u16) -> (f32, f32) {
+    (
+        size * f32::from(first),
+        size * f32::from(first.saturating_add(count)),
+    )
+}
+
+/// The shapes that draw a box-drawing character or block element of
+/// `color` in the cells `left..right` of a row `top..bottom`. Why built in
+/// device pixels: a line then has one whole thickness in every cell, and
+/// meets the lines of the next cells exactly.
+fn glyph_shapes(
+    ch: char,
+    (left, right): (f32, f32),
+    (top, bottom): (f32, f32),
+    font_size: f32,
+    color: Rgb,
+    at: Placement,
+) -> Option<Vec<gpui::Div>> {
+    let (ox, oy) = at.origin;
+    let (x0, x1) = (at.device(left, ox), at.device(right, ox));
+    let (y0, y1) = (at.device(top, oy), at.device(bottom, oy));
+    let metrics = glyphs::Metrics::for_font(x1 - x0, y1 - y0, font_size * at.scale);
+    let pieces = glyphs::pieces(ch, metrics)?;
+    // A piece's span in device pixels, in its cell, back in the row's own
+    // pixels: across from the pane's left, down from the row's top.
+    let down = |y: f32, h: f32| {
+        let (from, length) = glyphs::fit(y0 + y, y0 + y + h, y0, y1);
+        (at.logical(from, oy) - top, length / at.scale)
+    };
+    let across = |x: f32, w: f32| {
+        let (from, length) = glyphs::fit(x0 + x, x0 + x + w, x0, x1);
+        (at.logical(from, ox), length / at.scale)
+    };
+    Some(
+        pieces
+            .iter()
+            .map(|piece| match *piece {
+                Piece::Rect { x, y, w, h, alpha } => {
+                    let (x, w) = across(x, w);
+                    let (y, h) = down(y, h);
+                    // Why the cast is safe: alpha is between 0 and 1.
+                    let alpha = (alpha * 255.).round() as u32;
+                    div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .w(px(w))
+                        .h(px(h))
+                        .bg(rgba((color << 8) | alpha))
+                }
+                Piece::Arc {
+                    x,
+                    y,
+                    w,
+                    h,
+                    thickness,
+                    corner,
+                } => {
+                    let (x, w) = across(x, w);
+                    let (y, h) = down(y, h);
+                    let line = px(thickness / at.scale);
+                    let radius = px(w.min(h));
+                    let el = div()
+                        .absolute()
+                        .left(px(x))
+                        .top(px(y))
+                        .w(px(w))
+                        .h(px(h))
+                        .border_color(rgb(color));
+                    match corner {
+                        Corner::TopLeft => el.border_t(line).border_l(line).rounded_tl(radius),
+                        Corner::TopRight => el.border_t(line).border_r(line).rounded_tr(radius),
+                        Corner::BottomRight => el.border_b(line).border_r(line).rounded_br(radius),
+                        Corner::BottomLeft => el.border_b(line).border_l(line).rounded_bl(radius),
+                    }
+                }
+            })
+            .collect(),
+    )
+}
+
 fn frame_rows(
     frame: &herdr::protocol::FrameData,
     palette: &Palette,
     cell: Size<Pixels>,
     font_size: Pixels,
     measure: &Measure<'_>,
+    at: Placement,
 ) -> Vec<gpui::Div> {
     let mut rows = Vec::new();
+    let width = f32::from(cell.width);
+    let height = f32::from(cell.height);
     for row in 0..frame.height {
         let runs = row_runs(frame, row, palette);
         let mut line = div().relative().w_full().h(cell.height).flex_none();
+        let (top, bottom) = cell_edges(height, row, 1);
+        let (ox, oy) = at.origin;
+        // Why the row's own edges snapped too: rows of one background then
+        // meet without a seam at fractional scales.
+        let back_top = at.logical(at.device(top, oy), oy) - top;
+        let back_height = at.logical(at.device(bottom, oy), oy) - top - back_top;
+        for span in background_spans(&runs) {
+            let (from, to) = cell_edges(width, span.column, span.width);
+            let from = at.logical(at.device(from, ox), ox);
+            let to = at.logical(at.device(to, ox), ox);
+            line = line.child(
+                div()
+                    .absolute()
+                    .top(px(back_top))
+                    .left(px(from))
+                    .w(px(to - from))
+                    .h(px(back_height))
+                    .bg(rgb(span.color)),
+            );
+        }
         for run in runs {
             let left = cell.width * f32::from(run.column);
-            if let Some(background) = run.background {
-                line = line.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left(left)
-                        .w(cell.width * f32::from(run.width))
-                        .h(cell.height)
-                        .bg(rgb(background)),
-                );
+            let mut chars = run.text.chars();
+            // Why decorated ones stay with the font: the font's underline
+            // and strike line up with those of the text beside them.
+            let decorated = run.underline || run.strikethrough;
+            let drawn = match (chars.next(), chars.next()) {
+                (Some(ch), None) if !decorated => glyph_shapes(
+                    ch,
+                    cell_edges(width, run.column, run.width),
+                    (top, bottom),
+                    f32::from(font_size),
+                    run.foreground,
+                    at,
+                ),
+                _ => None,
+            };
+            if let Some(shapes) = drawn {
+                line = line.children(shapes);
+                continue;
             }
             // Why each run placed at its own column and never wrapped: a
             // glyph a fraction wider than the measured cell would otherwise
@@ -424,7 +563,14 @@ impl TerminalPane {
 
     /// Records the element's bounds and reports a new grid size.
     fn layout(&mut self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+        let moved = self.bounds.map(|old| old.origin) != Some(bounds.origin);
         self.bounds = Some(bounds);
+        // Why drawn again when only the corner moves: the rows snap their
+        // edges from it, so the last frame's corner would leave them off
+        // the device pixels until the next output.
+        if moved {
+            cx.notify();
+        }
         let cols = (f32::from(bounds.size.width) / f32::from(self.cell.width))
             .floor()
             .max(1.0) as u16;
@@ -841,6 +987,14 @@ impl EntityInputHandler for TerminalPane {
 impl Render for TerminalPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.measure(window);
+        // Why last frame's corner: the rows are drawn where the pane was
+        // laid out, which this frame learns only after drawing them.
+        let placement = Placement {
+            origin: self.bounds.map_or((0., 0.), |bounds| {
+                (f32::from(bounds.origin.x), f32::from(bounds.origin.y))
+            }),
+            scale: window.scale_factor(),
+        };
         let palette = self.palette;
         let cell = self.cell;
         let font = self.font.clone();
@@ -872,7 +1026,7 @@ impl Render for TerminalPane {
         let popup = self.popup_layout();
         if let Some(surface) = &self.surface {
             let frame = &surface.frame;
-            rows = frame_rows(frame, &palette, cell, self.font_size, &measure);
+            rows = frame_rows(frame, &palette, cell, self.font_size, &measure, placement);
             cursor = frame.cursor.clone().filter(|cursor| cursor.visible);
         }
         // A server popup covers the panes and holds the cursor while open.
@@ -934,6 +1088,13 @@ impl Render for TerminalPane {
                             cell,
                             self.font_size,
                             &measure,
+                            Placement {
+                                origin: (
+                                    placement.origin.0 + f32::from(inner_left),
+                                    placement.origin.1 + f32::from(inner_top),
+                                ),
+                                ..placement
+                            },
                         )),
                 )
         });
@@ -1180,5 +1341,45 @@ mod tests {
         assert_eq!(fitted_size(px(14.), px(8.), px(8.4)), None);
         assert_eq!(fitted_size(px(14.), px(8.6), px(8.4)), None, "a hair over");
         assert_eq!(fitted_size(px(14.), px(16.8), px(8.4)), Some(px(7.)));
+    }
+
+    #[test]
+    fn neighbouring_cells_snap_their_shared_edge_to_one_device_pixel() {
+        let at = Placement {
+            origin: (0., 0.),
+            scale: 1.25,
+        };
+        for size in [8.4, 8.4_f32.next_up(), 7.7, 17.] {
+            for first in 0..300_u16 {
+                for count in 1..=2 {
+                    let (_, end) = cell_edges(size, first, count);
+                    let (start, _) = cell_edges(size, first + count, 1);
+                    assert_eq!(
+                        at.device(end, 0.),
+                        at.device(start, 0.),
+                        "{size} {first}+{count}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_snapped_edge_lands_on_a_whole_device_pixel_wherever_the_pane_starts() {
+        for (origin, scale) in [(424.5, 1.5), (300.3, 1.25), (0., 1.), (211.7, 2.)] {
+            let at = Placement {
+                origin: (origin, origin),
+                scale,
+            };
+            for edge in [0., 8.4, 17., 33.6, 1000.1] {
+                let logical = at.logical(at.device(edge, origin), origin);
+                let window = (logical + origin) * scale;
+                assert!(
+                    (window - window.round()).abs() < 1e-3,
+                    "{edge} from {origin} at {scale}"
+                );
+                assert!((logical - edge).abs() <= 0.5 / scale + 1e-3);
+            }
+        }
     }
 }
