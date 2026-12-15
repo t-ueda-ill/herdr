@@ -24,9 +24,15 @@ pub(crate) enum LayoutMenuFor {
         revision: u64,
         entries: Vec<PluginViewMenuEntry>,
     },
-    /// The layouts to draw, the shown one marked, then a copy of it.
+    /// The layouts to draw, the shown one marked, then a copy of it and
+    /// its edit.
     Layouts {
         names: Vec<String>,
+        labels: Vec<String>,
+    },
+    /// The views the edit mode can add.
+    AddView {
+        views: Vec<String>,
         labels: Vec<String>,
     },
 }
@@ -48,7 +54,7 @@ impl LayoutMenu {
                 .iter()
                 .map(|entry| MenuItem::new(entry.title.as_str()))
                 .collect(),
-            LayoutMenuFor::Layouts { labels, .. } => {
+            LayoutMenuFor::Layouts { labels, .. } | LayoutMenuFor::AddView { labels, .. } => {
                 labels.iter().map(|label| MenuItem::new(label)).collect()
             }
         }
@@ -135,6 +141,9 @@ impl ClientShellState {
                 menu.highlighted = highlighted;
                 outcome.repaint = true;
             }
+            return true;
+        }
+        if self.handle_layout_edit_mouse(mouse, outcome) {
             return true;
         }
         if self.screen_layout.is_none() {
@@ -498,7 +507,7 @@ impl ClientShellState {
         self.layout_plugins.ask_again(view);
     }
 
-    fn run_layout_menu_entry(&mut self, index: usize, outcome: &mut ClientShellInput) {
+    pub(super) fn run_layout_menu_entry(&mut self, index: usize, outcome: &mut ClientShellInput) {
         let Some(menu) = self.layout_menu.take() else {
             return;
         };
@@ -527,8 +536,14 @@ impl ClientShellState {
             }
             LayoutMenuFor::Layouts { names, .. } => match names.get(index) {
                 Some(name) => self.run_layout_command(&Command::Layout(name.clone()), outcome),
-                None => self.copy_layout(outcome),
+                None if index == names.len() => self.copy_layout(outcome),
+                None => self.begin_layout_edit(outcome),
             },
+            LayoutMenuFor::AddView { views, .. } => {
+                if let Some(view) = views.get(index) {
+                    self.hold_new_view(view.clone());
+                }
+            }
         }
         outcome.repaint = true;
     }
@@ -549,6 +564,9 @@ impl ClientShellState {
                 menu_widget::MenuKey::Inert | menu_widget::MenuKey::Unhandled => {}
             }
             outcome.repaint = true;
+            return true;
+        }
+        if self.handle_layout_edit_key(key, outcome) {
             return true;
         }
         let Some(cut) = self.layout_overlay_hits.clone() else {

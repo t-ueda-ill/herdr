@@ -35,6 +35,7 @@ mod files;
 mod font_settings;
 mod launch;
 mod layout;
+mod layout_edit;
 mod layout_view;
 mod links;
 mod memo;

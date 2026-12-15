@@ -554,6 +554,29 @@ If a file does not read, the last layout stays and herdr-gpui tells you why.
 herdr-gpui ignores `prefix_keys`, and leaves out `builtin:agents` and
 `builtin:sidebar`, saying so when it draws a layout that has them.
 
+### Editing on screen
+
+**Edit this layout on screen** in herdr-gpui's command palette, and **edit on
+screen** under **layouts** in the terminal's menu (or **Layout: edit the shown
+one on screen** in the launcher), edit the shown layout where it is drawn. A
+built-in or plugin layout is copied to your layouts folder first, and the copy
+is what changes.
+
+Each part gets a header. Drag a header onto another part: its edge puts the
+part beside that one, and its middle puts both in a stack of tabs. The × on a
+header takes the part out. **+ add** lists the views to add; in herdr-gpui
+drag one onto a part, in the terminal pick one and click where it goes.
+**↶ undo** puts back the last change, and **✓ done** ends the edit (in the
+terminal also Esc or Enter; `u` or Ctrl+Z undoes).
+
+Each change is written to the file at once. Only the parts that move change:
+the rest of the file, its comments and its spacing stay. A change that would
+make the layout fail to read is refused with the reason. When something else
+changes the file, the next change is refused once and the layout is drawn from
+the file again, and the changes before cannot be undone. Parts written as `[[…children]]` tables
+are rewritten inline when their list changes, and comments inside those tables
+are lost.
+
 ### In the terminal
 
 Name a layout under `[ui]` in herdr's `config.toml`:

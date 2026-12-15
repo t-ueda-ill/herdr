@@ -13,6 +13,7 @@ pub(super) enum PaletteRun {
     Menu(ClientGlobalMenuAction),
     Layout(String),
     CopyLayout,
+    EditLayout,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -300,6 +301,11 @@ impl ClientShellState {
             key: String::new(),
             run: PaletteRun::CopyLayout,
         });
+        entries.push(PaletteEntry {
+            label: "Layout: edit the shown one on screen".into(),
+            key: String::new(),
+            run: PaletteRun::EditLayout,
+        });
         entries
     }
 
@@ -382,6 +388,7 @@ impl ClientShellState {
             PaletteRun::Layout(name) => self
                 .run_layout_command(&crate::screen_layout::model::Command::Layout(name), outcome),
             PaletteRun::CopyLayout => self.copy_layout(outcome),
+            PaletteRun::EditLayout => self.begin_layout_edit(outcome),
         }
     }
 

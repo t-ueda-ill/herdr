@@ -230,7 +230,8 @@ fn the_layout_list_marks_the_shown_layout_and_enter_draws_the_highlighted_one() 
             "  Sidebar on the right",
             "  Spaces over files",
             "  Desk",
-            "  copy to edit"
+            "  copy to edit",
+            "  edit on screen"
         ]
     );
     let mut outcome = ClientShellInput::default();

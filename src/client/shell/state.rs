@@ -1518,6 +1518,8 @@ pub(crate) struct ClientShellState {
     /// The chosen layout's cut the last frame drew, for presses on its
     /// tabs, boundaries and views.
     pub(super) layout_hits: Option<std::sync::Arc<crate::screen_layout::resolve::Resolved>>,
+    /// The shown layout's edit, while its edit mode is on.
+    pub(super) layout_edit: Option<super::layout_edit::LayoutEdit>,
     pub(super) endpoints: Vec<ClientShellEndpoint>,
     pub(super) active_endpoint_id: ClientEndpointId,
     pub(super) collapsed_endpoints: HashSet<ClientEndpointId>,
@@ -1762,6 +1764,7 @@ impl ClientShellState {
             usage_resets_drawn_until: 0,
             hits: ShellHitMap::default(),
             layout_hits: None,
+            layout_edit: None,
             endpoints: vec![local_endpoint()],
             active_endpoint_id: ClientEndpointId::Local,
             collapsed_endpoints: HashSet::new(),
@@ -2038,6 +2041,9 @@ impl ClientShellState {
         let usage = self.snapshot.as_deref().map_or(0, |snapshot| {
             super::agent_usage_rows::line_count(&snapshot.agent_usage)
         });
+        // Why a row less while editing: the edit's bar takes the last row,
+        // and would cover a part placed there.
+        let rows = rows.saturating_sub(u16::from(self.layout_edit.is_some()));
         Some(chosen.cut(
             Rect::new(0, 0, cols, rows),
             super::shell_layout::Parts {
