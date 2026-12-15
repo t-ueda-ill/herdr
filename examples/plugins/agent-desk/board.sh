@@ -19,7 +19,9 @@ jq -n --argjson a "$agents" --argjson t "$tasks" --argjson s "$spaces" \
       | if $m < 1 then "now" elif $m < 60 then "\($m)m" else "\($m / 60 | floor)h" end;
     def agent_card: {
       id: .pane_id,
-      label: .agent,
+      # Why the fallbacks: an agent that exited can keep its pane with no
+      # agent name, and one card without a label fails the whole board.
+      label: (.display_agent // .agent // .name // "agent"),
       badges: [{text: ($space[.workspace_id] // .workspace_id)}],
       detail: ((.foreground_cwd // .cwd // "") | sub("^\(env.HOME)"; "~"))
     };

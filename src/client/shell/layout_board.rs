@@ -363,10 +363,20 @@ fn render_column(
         );
         return;
     }
-    let drawn = cards_drawn(&column.items, scroll, rect.width, bottom - y);
+    let mut drawn = cards_drawn(&column.items, scroll, rect.width, bottom - y);
+    // Why the row kept here too: a first card taller than the column is
+    // cut, and the cut must leave the row that says cards remain below.
+    let floor = if column.items.len() > scroll + drawn {
+        bottom - 1
+    } else {
+        bottom
+    };
+    if y >= floor {
+        drawn = 0;
+    }
     for (place, item) in column.items.iter().enumerate().skip(scroll).take(drawn) {
         let height = card_height(item, rect.width);
-        let card = Rect::new(rect.x, y, rect.width, height.min(bottom - y));
+        let card = Rect::new(rect.x, y, rect.width, height.min(floor - y));
         render_card(buffer, card, item, highlighted == Some(place), palette);
         hits.push(ViewHit {
             rect: card,
@@ -376,7 +386,7 @@ fn render_column(
                 index: start + place,
             },
         });
-        y = y.saturating_add(height);
+        y = y.saturating_add(height).min(floor);
     }
     let left = column.items.len() - scroll - drawn;
     if left > 0 && y < bottom {
@@ -710,6 +720,19 @@ mod tests {
         ui.column_scroll.insert("c".into(), 20);
         draw(&board(), 56, 12, &mut ui);
         assert_eq!(ui.column_scroll.get("c"), Some(&0), "c holds one card");
+    }
+
+    #[test]
+    fn a_first_card_taller_than_its_column_leaves_the_row_that_counts_the_cards_below() {
+        let tall = PluginViewItem {
+            detail: Some("x".into()),
+            footer: Some("y".into()),
+            progress: Some(0.5),
+            ..card("a1", "one")
+        };
+        let columns = vec![column("a", vec![tall, card("a2", "two")])];
+        let (lines, _) = draw(&columns, 20, 6, &mut ViewUi::default());
+        assert_eq!(lines[5], "↓ 1 more", "{lines:?}");
     }
 
     #[test]
