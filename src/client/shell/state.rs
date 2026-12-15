@@ -1518,6 +1518,8 @@ pub(crate) struct ClientShellState {
     /// The chosen layout's cut the last frame drew, for presses on its
     /// tabs, boundaries and views.
     pub(super) layout_hits: Option<std::sync::Arc<crate::screen_layout::resolve::Resolved>>,
+    /// The shown layout's edit, while its edit mode is on.
+    pub(super) layout_edit: Option<super::layout_edit::LayoutEdit>,
     pub(super) endpoints: Vec<ClientShellEndpoint>,
     pub(super) active_endpoint_id: ClientEndpointId,
     pub(super) collapsed_endpoints: HashSet<ClientEndpointId>,
@@ -1762,6 +1764,7 @@ impl ClientShellState {
             usage_resets_drawn_until: 0,
             hits: ShellHitMap::default(),
             layout_hits: None,
+            layout_edit: None,
             endpoints: vec![local_endpoint()],
             active_endpoint_id: ClientEndpointId::Local,
             collapsed_endpoints: HashSet::new(),

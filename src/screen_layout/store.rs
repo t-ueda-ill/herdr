@@ -210,6 +210,11 @@ impl LayoutStore {
             .or_else(|| self.plugins.get(name).map(|entry| &entry.layout))
     }
 
+    /// Whether `name` is a file in the layouts folder: the user's to edit.
+    pub fn is_file(&self, name: &str) -> bool {
+        self.files.contains_key(name)
+    }
+
     /// The text to start a copy from: the built-in file, or a plugin's.
     /// Why not the user's own: those are files to edit already.
     pub fn source(&self, name: &str) -> Option<&str> {

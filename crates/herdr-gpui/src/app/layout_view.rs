@@ -38,6 +38,8 @@ pub(super) struct LayoutState {
     pub backdrop_applied: Option<Backdrop>,
     /// The layout whose stacks were last set to their first children.
     pub opened: Option<String>,
+    /// The shown layout's edit, while its edit mode is on.
+    pub editing: Option<super::layout_edit::LayoutEditing>,
 }
 
 impl LayoutState {
@@ -69,6 +71,7 @@ impl LayoutState {
             folded: HashSet::new(),
             backdrop_applied: None,
             opened: None,
+            editing: None,
         }
     }
 
@@ -117,6 +120,20 @@ enum Fill {
 impl HerdrApp {
     /// Draws the shown layout; `main` is the one `builtin:main` slot.
     pub(super) fn render_layout(&self, main: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let drawn = self.render_layout_tree(main, cx);
+        let Some(bar) = self.render_layout_edit_bar(cx) else {
+            return drawn;
+        };
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(bar)
+            .child(div().flex_1().min_h_0().child(drawn))
+            .into_any_element()
+    }
+
+    fn render_layout_tree(&self, main: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let layout = &self.layouts.shown;
         let rail = layout.rail_path();
         let mut main = Some(main);
@@ -149,7 +166,14 @@ impl HerdrApp {
             );
         }
         root = root.child(div().absolute().inset_0().child(tree));
-        for id in &self.layouts.overlays_open {
+        // Why none while editing: an overlay's parts are not paths of the
+        // layout's root, which the edit's headers name.
+        let overlays: &[String] = if self.layouts.editing.is_some() {
+            &[]
+        } else {
+            &self.layouts.overlays_open
+        };
+        for id in overlays {
             if let Some(overlay) = layout.overlays.iter().find(|overlay| &overlay.id == id) {
                 root = root.child(self.render_layout_overlay(overlay, cx));
             }
@@ -396,7 +420,14 @@ impl HerdrApp {
         };
         el = paint(el, &node.look, self.layouts.scale, self.see_through());
         let el = match &node.kind {
-            NodeKind::Slot(view, options) => el.child(self.render_view(view, options, main, cx)),
+            NodeKind::Slot(view, options) => {
+                let drawn = self.render_view(view, options, main, cx);
+                if self.layouts.editing.is_some() {
+                    el.child(self.render_edited_slot(drawn, view, path, cx))
+                } else {
+                    el.child(drawn)
+                }
+            }
             NodeKind::Stack {
                 children,
                 tabs,
@@ -804,6 +835,7 @@ impl HerdrApp {
             });
         }
         color::set_overrides(&self.layouts.shown.colors);
+        self.keep_layout_edit_on_shown();
         if self.layouts.enter_shown() {
             let left_out = self
                 .layouts

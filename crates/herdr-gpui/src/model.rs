@@ -956,6 +956,8 @@ pub enum PaletteCommand {
     },
     /// Writes the shown layout to a file of the user's and draws that.
     CopyLayout,
+    /// Edits the shown layout on screen, a copy of it unless it is a file.
+    EditLayout,
     OpenSsh,
     OpenContainer,
     Settings,
@@ -1350,6 +1352,11 @@ pub fn layout_palette_entries(
         label: "Copy this layout to edit".into(),
         hint: String::new(),
         command: PaletteCommand::CopyLayout,
+    });
+    entries.push(PaletteEntry {
+        label: "Edit this layout on screen".into(),
+        hint: String::new(),
+        command: PaletteCommand::EditLayout,
     });
     entries.extend(choices.iter().map(|choice| PaletteEntry {
         label: format!("Layout: {}", choice.title),
@@ -2904,6 +2911,7 @@ mod tests {
             vec![
                 ("Next layout", "Ctrl+Alt+L", PaletteCommand::NextLayout),
                 ("Copy this layout to edit", "", PaletteCommand::CopyLayout),
+                ("Edit this layout on screen", "", PaletteCommand::EditLayout),
                 (
                     "Layout: Herdr",
                     "shown",

@@ -112,6 +112,7 @@ impl ClientShellState {
     /// Draws the chosen layout, or the shell's own when it is the default,
     /// missing or broken.
     pub(super) fn apply_layout(&mut self, outcome: &mut ClientShellInput) {
+        self.keep_layout_edit_on_shown();
         let name = self.chosen_layout_name().to_string();
         let surface_before = self
             .last_composed_size
@@ -301,6 +302,7 @@ impl ClientShellState {
             })
             .collect();
         labels.push("  copy to edit".to_string());
+        labels.push("  edit on screen".to_string());
         self.layout_menu = Some(super::layout_mouse::LayoutMenu {
             offers: super::layout_mouse::LayoutMenuFor::Layouts {
                 names: choices.into_iter().map(|choice| choice.name).collect(),

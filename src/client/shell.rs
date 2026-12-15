@@ -34,6 +34,7 @@ mod graphics;
 mod input;
 mod input_source;
 mod layout_board;
+mod layout_edit;
 mod layout_keys;
 mod layout_mouse;
 mod layout_parts;

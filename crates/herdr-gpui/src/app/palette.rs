@@ -315,6 +315,7 @@ impl HerdrApp {
                 action,
             } => self.choose_plugin_item(view, item_id, Some(revision), Some(action), None),
             C::CopyLayout => self.copy_layout(cx),
+            C::EditLayout => self.begin_layout_edit(cx),
             C::Integrations => self.open_integrations(cx),
             C::WhatsNew => self.open_release_notes(cx),
             C::FindInPane => {

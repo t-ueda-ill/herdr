@@ -927,17 +927,23 @@ impl ClientShellState {
         occlusion: &mut crate::kitty_graphics::surface::Occlusion,
     ) {
         let area = Rect::new(0, 0, frame.width, frame.height);
+        self.keep_layout_edit_on_shown();
         if frame.width <= self.config.mobile_width_threshold {
             // Why closed: the compact arrangement draws no layout, so its
-            // overlay would cover the compact screen and take its input.
+            // overlay would cover the compact screen and take its input,
+            // and an edit would take input with nothing drawn.
             self.layout_overlay = None;
+            self.layout_edit = None;
         }
         let cut = match (self.screen_layout.as_ref(), self.layout_overlay.as_deref()) {
             (Some(shown), Some(id)) => shown.cut_overlay(id, area, Default::default()),
             _ => None,
         };
         self.layout_overlay_hits = cut.map(std::sync::Arc::new);
-        if self.layout_overlay_hits.is_none() && self.layout_menu.is_none() {
+        if self.layout_overlay_hits.is_none()
+            && self.layout_menu.is_none()
+            && self.layout_edit.is_none()
+        {
             return;
         }
         let Some(mut composed) = frame.to_ratatui_buffer() else {
@@ -968,6 +974,13 @@ impl ClientShellState {
                 &mut self.layout_view_hits,
             );
             layout_parts::render_strips(&mut composed, &cut, &self.config.palette);
+        }
+        if let Some(cut) = self
+            .layout_hits
+            .clone()
+            .filter(|_| self.layout_edit.is_some())
+        {
+            self.render_layout_edit(&mut composed, &cut);
         }
         if let Some(menu) = self.layout_menu.as_mut() {
             let items = menu.items();

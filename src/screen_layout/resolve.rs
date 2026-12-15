@@ -13,6 +13,9 @@ use super::model::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlotRegion {
     pub view: ViewRef,
+    /// The slot's child indices from the root resolved, as the layout file
+    /// lists them; a view placed twice has two.
+    pub path: Vec<usize>,
     pub rect: Rect,
     pub options: SlotOptions,
 }
@@ -93,7 +96,7 @@ pub trait Choices {
 /// Cuts `layout` into `area`.
 pub fn resolve(layout: &Layout, area: Rect, choices: &dyn Choices) -> Resolved {
     let mut out = Resolved::default();
-    node(&layout.root, area, choices, &mut out);
+    node(&layout.root, area, choices, &mut Vec::new(), &mut out);
     out
 }
 
@@ -120,7 +123,13 @@ pub fn resolve_overlay(overlay: &Overlay, area: Rect, choices: &dyn Choices) -> 
         },
         title: overlay.title.clone(),
     });
-    node(&overlay.root, inset(rect, 1, 1, 1, 1), choices, &mut out);
+    node(
+        &overlay.root,
+        inset(rect, 1, 1, 1, 1),
+        choices,
+        &mut Vec::new(),
+        &mut out,
+    );
     out
 }
 
@@ -129,7 +138,7 @@ fn percent_of(cells: u16, percent: f32) -> u16 {
     (f32::from(cells) * percent / 100.).round() as u16
 }
 
-fn node(node: &Node, area: Rect, choices: &dyn Choices, out: &mut Resolved) {
+fn node(node: &Node, area: Rect, choices: &dyn Choices, path: &mut Vec<usize>, out: &mut Resolved) {
     if node.hidden || area.width == 0 || area.height == 0 {
         return;
     }
@@ -137,6 +146,7 @@ fn node(node: &Node, area: Rect, choices: &dyn Choices, out: &mut Resolved) {
     match &node.kind {
         NodeKind::Slot(view, options) => out.slots.push(SlotRegion {
             view: view.clone(),
+            path: path.clone(),
             rect: inner,
             options: options.clone(),
         }),
@@ -145,8 +155,8 @@ fn node(node: &Node, area: Rect, choices: &dyn Choices, out: &mut Resolved) {
             children,
             gap,
             resizable,
-        } => split(*axis, children, *gap, *resizable, inner, choices, out),
-        NodeKind::Stack { .. } => stack(node, inner, choices, out),
+        } => split(*axis, children, *gap, *resizable, inner, choices, path, out),
+        NodeKind::Stack { .. } => stack(node, inner, choices, path, out),
     }
 }
 
@@ -236,6 +246,9 @@ fn clamp(child: &Node, axis: Axis, cells: u16) -> u16 {
     cells.clamp(min, max)
 }
 
+// Why allowed: the split's own fields come apart as they are matched, and
+// a struct only to carry them here would add a type for one call.
+#[allow(clippy::too_many_arguments)]
 fn split(
     axis: Axis,
     children: &[Node],
@@ -243,9 +256,14 @@ fn split(
     resizable: bool,
     area: Rect,
     choices: &dyn Choices,
+    path: &mut Vec<usize>,
     out: &mut Resolved,
 ) {
-    let shown: Vec<&Node> = children.iter().filter(|child| !child.hidden).collect();
+    let (places, shown): (Vec<usize>, Vec<&Node>) = children
+        .iter()
+        .enumerate()
+        .filter(|(_, child)| !child.hidden)
+        .unzip();
     if shown.is_empty() {
         return;
     }
@@ -354,7 +372,9 @@ fn split(
                 });
             }
         }
-        node(child, rect, choices, out);
+        path.push(places[index]);
+        node(child, rect, choices, path, out);
+        path.pop();
         offset = offset.saturating_add(sizes[index]).saturating_add(gap);
     }
 }
@@ -419,7 +439,29 @@ fn label_width(label: &str) -> u16 {
     u16::try_from(unicode_width::UnicodeWidthStr::width(label)).unwrap_or(u16::MAX)
 }
 
-fn stack(stack: &Node, area: Rect, choices: &dyn Choices, out: &mut Resolved) {
+/// Runs `draw` with `child`'s index in `children` on the path.
+fn within(
+    children: &[Node],
+    child: &Node,
+    path: &mut Vec<usize>,
+    draw: impl FnOnce(&mut Vec<usize>),
+) {
+    let index = children
+        .iter()
+        .position(|other| std::ptr::eq(other, child))
+        .unwrap_or_default();
+    path.push(index);
+    draw(path);
+    path.pop();
+}
+
+fn stack(
+    stack: &Node,
+    area: Rect,
+    choices: &dyn Choices,
+    path: &mut Vec<usize>,
+    out: &mut Resolved,
+) {
     let NodeKind::Stack {
         children,
         tabs,
@@ -438,7 +480,9 @@ fn stack(stack: &Node, area: Rect, choices: &dyn Choices, out: &mut Resolved) {
     let active = shown.id.clone().unwrap_or_default();
     let folded = is_folded(stack, choices);
     if !tabs {
-        node(shown, area, choices, out);
+        within(children, shown, path, |path| {
+            node(shown, area, choices, path, out)
+        });
         return;
     }
     let (strip, body) = match tab_side {
@@ -518,7 +562,9 @@ fn stack(stack: &Node, area: Rect, choices: &dyn Choices, out: &mut Resolved) {
         collapsible: *collapsible,
     });
     if !folded {
-        node(shown, body, choices, out);
+        within(children, shown, path, |path| {
+            node(shown, body, choices, path, out)
+        });
     }
 }
 
