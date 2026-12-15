@@ -463,3 +463,125 @@ fn a_part_let_go_over_the_bar_is_dropped_nowhere() {
     );
     assert_eq!(file(&dir), MINE);
 }
+
+#[test]
+fn text_and_pastes_while_editing_reach_no_pane_and_a_typed_u_undoes() {
+    let (mut state, dir) = editing("text");
+    let close = state.layout_edit.as_ref().expect("editing").hits.closes[0].0;
+    mouse(
+        &mut state,
+        MouseEventKind::Down(MouseButton::Left),
+        (close.x + 1, close.y),
+    );
+    assert_ne!(file(&dir), MINE);
+    let outcome = state.handle_raw_events(vec![
+        RawInputEvent::Paste("echo hi".into()),
+        RawInputEvent::Text(crate::input::TextCommit::new("x")),
+    ]);
+    assert!(outcome.requests.is_empty());
+    state.handle_raw_events(vec![RawInputEvent::Text(crate::input::TextCommit::new(
+        "u",
+    ))]);
+    assert_eq!(file(&dir), MINE);
+}
+
+#[test]
+fn a_part_held_when_the_file_changes_is_let_go() {
+    let (mut state, dir) = editing("held-undo");
+    let close = state.layout_edit.as_ref().expect("editing").hits.closes[0].0;
+    mouse(
+        &mut state,
+        MouseEventKind::Down(MouseButton::Left),
+        (close.x + 1, close.y),
+    );
+    state.set_pane_surface(crate::client::shell::tests::surface());
+    compose(&mut state);
+    let from = header(&state, "main");
+    mouse(
+        &mut state,
+        MouseEventKind::Down(MouseButton::Left),
+        (from.x + 2, from.y),
+    );
+    press(&mut state, KeyCode::Char('u'), KeyModifiers::NONE);
+    assert!(state.layout_edit.as_ref().expect("editing").held.is_none());
+    assert_eq!(file(&dir), MINE);
+}
+
+#[test]
+fn a_one_row_part_at_the_bottom_keeps_its_header_above_the_bar() {
+    let dir = layouts_dir("bottom-row");
+    std::fs::write(
+        dir.join("mine.toml"),
+        r#"[root]
+type = "column"
+children = [
+  { view = "builtin:main" },
+  { view = "builtin:status", size = { cells = 1 } },
+]
+"#,
+    )
+    .expect("mine");
+    let mut state = shell_on("mine", &dir);
+    state.begin_layout_edit_in(&dir, &mut ClientShellInput::default());
+    state.set_pane_surface(crate::client::shell::tests::surface());
+    compose(&mut state);
+    let bar = state.layout_edit.as_ref().expect("editing").hits.bar;
+    let status = header(&state, "status");
+    assert!(status.y < bar.y);
+}
+
+#[test]
+fn the_close_of_a_narrow_part_stays_inside_it() {
+    let dir = layouts_dir("narrow-part");
+    std::fs::write(
+        dir.join("mine.toml"),
+        r#"[root]
+type = "row"
+children = [
+  { view = "builtin:spaces", size = { cells = 30 } },
+  { view = "ex.notes", size = { cells = 2 } },
+  { view = "builtin:main" },
+]
+"#,
+    )
+    .expect("mine");
+    let mut state = shell_on("mine", &dir);
+    state.begin_layout_edit_in(&dir, &mut ClientShellInput::default());
+    compose(&mut state);
+    let closes = state
+        .layout_edit
+        .as_ref()
+        .expect("editing")
+        .hits
+        .closes
+        .clone();
+    let headers = state
+        .layout_edit
+        .as_ref()
+        .expect("editing")
+        .hits
+        .headers
+        .clone();
+    for ((close, _), (header, _, _)) in closes.iter().zip(&headers) {
+        assert!(close.x >= header.x && close.right() <= header.right());
+    }
+}
+
+#[test]
+fn panes_get_the_bar_row_back_when_another_layout_ends_the_edit() {
+    let dir = layouts_dir("row-back");
+    let same = "[root]\ntype = \"column\"\nchildren = [\n  { view = \"builtin:main\" },\n]\n";
+    std::fs::write(dir.join("mine.toml"), same).expect("mine");
+    std::fs::write(dir.join("twin.toml"), same).expect("twin");
+    let mut state = shell_on("mine", &dir);
+    state.begin_layout_edit_in(&dir, &mut ClientShellInput::default());
+    state.set_pane_surface(crate::client::shell::tests::surface());
+    compose(&mut state);
+    let mut outcome = ClientShellInput::default();
+    state.run_layout_command(
+        &crate::screen_layout::model::Command::Layout("twin".into()),
+        &mut outcome,
+    );
+    assert!(state.layout_edit.is_none());
+    assert!(outcome.resize);
+}

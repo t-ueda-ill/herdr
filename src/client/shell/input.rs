@@ -317,6 +317,9 @@ impl ClientShellState {
             if self.handle_machine_badge_event(&event, &mut outcome) {
                 continue;
             }
+            if self.layout_edit_takes_text(&event, &mut outcome) {
+                continue;
+            }
             if let Some(update) = host_theme_update(&event) {
                 push_host_theme_update(&mut outcome.requests, update);
             }

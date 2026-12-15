@@ -2041,6 +2041,9 @@ impl ClientShellState {
         let usage = self.snapshot.as_deref().map_or(0, |snapshot| {
             super::agent_usage_rows::line_count(&snapshot.agent_usage)
         });
+        // Why a row less while editing: the edit's bar takes the last row,
+        // and would cover a part placed there.
+        let rows = rows.saturating_sub(u16::from(self.layout_edit.is_some()));
         Some(chosen.cut(
             Rect::new(0, 0, cols, rows),
             super::shell_layout::Parts {

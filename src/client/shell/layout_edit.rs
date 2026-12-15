@@ -149,6 +149,7 @@ impl ClientShellState {
         self.layout_overlay = None;
         self.layout_menu = None;
         self.chrome_drag = None;
+        let surface_before = self.edit_surface();
         self.layout_edit = Some(LayoutEdit {
             name,
             file,
@@ -156,11 +157,30 @@ impl ClientShellState {
             pointer: None,
             hits: EditHits::default(),
         });
+        self.resize_for_edit(surface_before, outcome);
+        // Why read the file again: the edit's paths are its places, so the
+        // layout drawn must be the one just read, not the last scan's.
+        self.reread_edited(outcome);
     }
 
     pub(super) fn end_layout_edit(&mut self, outcome: &mut ClientShellInput) {
+        let surface_before = self.edit_surface();
         self.layout_edit = None;
         outcome.repaint = true;
+        self.resize_for_edit(surface_before, outcome);
+    }
+
+    fn edit_surface(&self) -> Option<Rect> {
+        self.last_composed_size
+            .map(|(cols, rows)| self.layout(cols, rows).pane_surface)
+    }
+
+    /// Resizes the panes when the edit's bar row came or went.
+    fn resize_for_edit(&mut self, before: Option<Rect>, outcome: &mut ClientShellInput) {
+        if self.edit_surface() != before {
+            self.invalidate_pane_surface();
+            outcome.resize = true;
+        }
     }
 
     /// Makes `change` to the file and draws the result, or says why not.
@@ -190,10 +210,12 @@ impl ClientShellState {
         let Some(edit) = self.layout_edit.as_mut() else {
             return;
         };
-        // Why the hits go: they name parts by the places drawn before this
-        // change, and the next frame may come before the layout is drawn
-        // again.
+        // Why the hits and what is held go: they name parts by the places
+        // drawn before this change, and the next frame may come before the
+        // layout is drawn again.
         edit.hits = EditHits::default();
+        edit.held = None;
+        edit.pointer = None;
         match run(&mut edit.file) {
             Ok(()) => self.reread_edited(outcome),
             Err(error) => {
@@ -215,6 +237,7 @@ impl ClientShellState {
             return;
         };
         let name = edit.name.clone();
+        self.layout_store.reread(&name);
         let changed = self.layout_store.scan(&dir);
         if changed.contains(&name) {
             self.apply_layout(outcome);
@@ -370,6 +393,30 @@ impl ClientShellState {
         true
     }
 
+    /// Text and pastes while editing: the edit has no field to take them,
+    /// and they must not reach the pane under it. Why `u` here too: some
+    /// hosts send each key as text.
+    pub(super) fn layout_edit_takes_text(
+        &mut self,
+        event: &crate::raw_input::RawInputEvent,
+        outcome: &mut ClientShellInput,
+    ) -> bool {
+        use crate::raw_input::RawInputEvent;
+        if self.layout_edit.is_none() || self.overlay.is_some() || self.layout_menu.is_some() {
+            return false;
+        }
+        match event {
+            RawInputEvent::Text(text) => {
+                if text.as_str() == "u" {
+                    self.undo_layout_change(outcome);
+                }
+                true
+            }
+            RawInputEvent::Paste(_) => true,
+            _ => false,
+        }
+    }
+
     /// Keys in the edit mode: Esc lets go of what is held, then ends the
     /// edit; u or ctrl+z undoes. Every other key is the edit's too.
     pub(super) fn handle_layout_edit_key(
@@ -435,7 +482,8 @@ impl ClientShellState {
                 &format!(" ⠿ {name}"),
                 header,
             );
-            let close = Rect::new(rect.right().saturating_sub(3), rect.y, 3.min(rect.width), 1);
+            let close_width = 3.min(rect.width);
+            let close = Rect::new(rect.right() - close_width, rect.y, close_width, 1);
             super::render::put_text(buffer, close.x, close.y, close.width, " × ", header);
             hits.closes.push((close, path.clone()));
             hits.headers.push((rect, path, name));

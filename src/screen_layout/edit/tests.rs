@@ -523,3 +523,36 @@ fn a_changed_file_keeps_its_permissions() {
         .mode();
     assert_eq!(mode & 0o777, 0o600);
 }
+
+#[test]
+fn a_drop_on_the_middle_of_the_shown_part_of_a_stack_keeps_it_shown() {
+    let plain = r#"[root]
+type = "row"
+children = [
+  { type = "stack", id = "side", active = "spaces", children = [
+    { id = "spaces", view = "builtin:spaces" },
+    { id = "files", view = "builtin:files" },
+  ] },
+  { view = "builtin:main" },
+  { view = "ex.notes" },
+]
+"#;
+    let stacked = apply(
+        plain,
+        &Edit::Move {
+            from: vec![2],
+            to: vec![0, 0],
+            side: Side::Center,
+        },
+    )
+    .expect("stacks and still reads");
+    let layout = parse_layout(&stacked).expect("reads");
+    let NodeKind::Stack { children, .. } = &layout.find_anywhere("side").expect("side").kind else {
+        panic!("side is a stack: {stacked}");
+    };
+    assert_eq!(children[0].id.as_deref(), Some("spaces"), "{stacked}");
+    assert!(
+        matches!(children[0].kind, NodeKind::Stack { tabs: true, .. }),
+        "{stacked}"
+    );
+}

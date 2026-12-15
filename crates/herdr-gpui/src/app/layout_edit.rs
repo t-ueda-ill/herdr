@@ -79,11 +79,15 @@ impl HerdrApp {
         match EditFile::open(dir.join(format!("{name}.toml"))) {
             Ok(file) => {
                 self.layouts.overlays_open.clear();
+                self.layouts.store.reread(&name);
                 self.layouts.editing = Some(LayoutEditing {
                     name,
                     file,
                     adding: false,
                 });
+                // Why read the file again: the edit's paths are its places,
+                // so the layout drawn must be the one just read.
+                self.scan_layouts(cx);
             }
             Err(error) => self.model.status = format!("layout not edited: {error}"),
         }
@@ -112,7 +116,10 @@ impl HerdrApp {
         let Some(editing) = self.layouts.editing.as_mut() else {
             return;
         };
-        match run(&mut editing.file) {
+        let name = editing.name.clone();
+        let done = run(&mut editing.file);
+        self.layouts.store.reread(&name);
+        match done {
             Ok(()) => self.scan_layouts(cx),
             Err(error) => {
                 self.model.status = format!("layout not changed: {error}");

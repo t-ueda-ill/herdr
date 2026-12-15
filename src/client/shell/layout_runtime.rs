@@ -112,11 +112,13 @@ impl ClientShellState {
     /// Draws the chosen layout, or the shell's own when it is the default,
     /// missing or broken.
     pub(super) fn apply_layout(&mut self, outcome: &mut ClientShellInput) {
-        self.keep_layout_edit_on_shown();
-        let name = self.chosen_layout_name().to_string();
+        // Why the size before the edit ends: an edit takes a row from the
+        // panes, which they get back when it ends here.
         let surface_before = self
             .last_composed_size
             .map(|(cols, rows)| self.layout(cols, rows).pane_surface);
+        self.keep_layout_edit_on_shown();
+        let name = self.chosen_layout_name().to_string();
         let next = match self.layout_store.get(&name) {
             Some(Ok(layout)) => Some(layout.clone()),
             Some(Err(error)) => {
@@ -157,6 +159,14 @@ impl ClientShellState {
             _ => false,
         };
         if same {
+            // Why still look: an edit that ended above gave its row back.
+            let surface_after = self
+                .last_composed_size
+                .map(|(cols, rows)| self.layout(cols, rows).pane_surface);
+            if surface_before != surface_after {
+                self.invalidate_pane_surface();
+                outcome.resize = true;
+            }
             return;
         }
         if let Some(layout) = &next {

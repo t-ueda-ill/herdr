@@ -511,8 +511,18 @@ fn insert(
     match side {
         Side::Center => {
             wrapper.insert("type", Value::from("stack"));
-            let id = fresh_id("tabs", &mut taken);
-            wrapper.insert("id", Value::from(id.as_str()));
+            // Why the target's id in a stack: the new stack is the tab now,
+            // and the outer stack's `active` names it by that id.
+            let id = match target.remove("id") {
+                Some(id) if parent_kind.as_deref() == Some("stack") => id,
+                kept => {
+                    if let Some(id) = kept {
+                        target.insert("id", id);
+                    }
+                    Value::from(fresh_id("tabs", &mut taken).as_str())
+                }
+            };
+            wrapper.insert("id", id);
             // Why tabs: a stack without them shows one part and gives no
             // way to reach the other.
             wrapper.insert("tabs", Value::from(true));
@@ -852,10 +862,9 @@ fn write_whole(file: &std::path::Path, text: &str) -> Result<(), String> {
     let permissions = std::fs::metadata(file).ok().map(|meta| meta.permissions());
     #[cfg(not(unix))]
     let permissions: Option<std::fs::Permissions> = None;
-    let written = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
+    // Why made private: the text is in it before its permissions are set,
+    // and a private layout must not be readable even for that moment.
+    let written = crate::platform::create_private_state_file(&temporary)
         .and_then(|mut out| out.write_all(text.as_bytes()))
         .and_then(|()| match permissions {
             Some(permissions) => std::fs::set_permissions(&temporary, permissions),

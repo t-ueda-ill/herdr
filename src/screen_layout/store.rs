@@ -211,6 +211,15 @@ impl LayoutStore {
     }
 
     /// Whether `name` is a file in the layouts folder: the user's to edit.
+    /// Makes the next `scan` read `name` again whatever its time says. Why:
+    /// a file written twice within the file system's clock step keeps its
+    /// time, and an editor knows when it wrote.
+    pub fn reread(&mut self, name: &str) {
+        if let Some(entry) = self.files.get_mut(name) {
+            entry.modified = None;
+        }
+    }
+
     pub fn is_file(&self, name: &str) -> bool {
         self.files.contains_key(name)
     }
@@ -506,5 +515,21 @@ mod tests {
         assert_eq!(changed, vec!["a.one", "b.two"]);
         assert!(store.get("a.one").is_none());
         assert!(matches!(store.get("b.two"), Some(Ok(_))));
+    }
+
+    #[test]
+    fn a_file_written_again_within_its_time_is_read_again_once_asked() {
+        let mut store = LayoutStore::new(BUILTIN, Client::Window, &[]);
+        store.apply_listing(vec![("wide".into(), at(1))], |_| Ok(GOOD.into()));
+        let other = "title = \"Other\"\n[root]\nview = \"builtin:main\"\n";
+        let unchanged =
+            store.apply_listing(vec![("wide".into(), at(1))], |_| Ok(other.to_string()));
+        assert!(unchanged.is_empty());
+        store.reread("wide");
+        let changed = store.apply_listing(vec![("wide".into(), at(1))], |_| Ok(other.to_string()));
+        assert_eq!(changed, vec!["wide"]);
+        assert!(
+            matches!(store.get("wide"), Some(Ok(layout)) if layout.title.as_deref() == Some("Other"))
+        );
     }
 }
