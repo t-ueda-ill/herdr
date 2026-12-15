@@ -551,26 +551,6 @@ impl ClientShellState {
         if matches!(mouse.kind, MouseEventKind::Down(_)) {
             self.forget_pending_g();
         }
-        let right = mouse.kind == MouseEventKind::Down(MouseButton::Right);
-        if right || mouse.kind == MouseEventKind::Down(MouseButton::Left) {
-            if let Some((_, index)) = self
-                .investigation_hits
-                .tabs
-                .iter()
-                .find(|(r, _)| contains(*r, point))
-            {
-                let index = *index;
-                self.show_files(index);
-                if let Some(tab) = self.investigation_mut() {
-                    tab.hovered = None;
-                    if right {
-                        open_files_menu(tab, mouse);
-                    }
-                }
-                outcome.repaint = true;
-                return true;
-            }
-        }
         if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
             if let Some((_, id)) = self
                 .investigation_hits

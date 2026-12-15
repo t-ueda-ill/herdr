@@ -648,7 +648,6 @@ impl FileRequest {
 }
 #[derive(Debug, Default)]
 pub(in crate::client::shell) struct Hits {
-    pub tabs: Vec<(Rect, usize)>,
     pub fields: Vec<(Rect, Focus)>,
     pub rows: Vec<(Rect, usize)>,
     /// The details band; empty while it is hidden.

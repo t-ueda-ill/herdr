@@ -56,6 +56,7 @@ pub(super) fn render_open_picker_overlay(
             error: open.error.as_deref(),
             favorites: true,
             action: None,
+            single_line: false,
         },
         |index| {
             let entry = &open.entries[index];

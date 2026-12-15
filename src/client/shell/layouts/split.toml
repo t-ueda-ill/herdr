@@ -1,0 +1,17 @@
+# The spaces over the files, both shown at once, with no agent list; for a
+# board or a plugin view that lists the agents instead.
+title = "Spaces over files"
+
+[root]
+type = "row"
+children = [
+  { type = "column", id = "rail", size = { cells = 30 }, children = [
+    { view = "builtin:spaces" },
+    { view = "builtin:files" },
+    { view = "builtin:usage" },
+  ] },
+  { type = "column", id = "work", children = [
+    { view = "builtin:tabs" },
+    { view = "builtin:main" },
+  ] },
+]

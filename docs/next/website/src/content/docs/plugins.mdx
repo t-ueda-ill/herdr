@@ -429,7 +429,9 @@ methods. The Herdr repository has three sample plugins: `examples/plugins/board-
 shows a list and a markdown view in a layout, `examples/plugins/agent-desk` lists
 herdr's agents (a click focuses one) and the focused pane's recent commits in a
 layout with the spaces on the right, and sorts the agents and their tasks into a
-board by state (a waiting task dropped on Stalled is cancelled), and `examples/plugins/gallery` has five
+board by state (a waiting task dropped on Stalled is cancelled), shown above
+the terminals beside each agent's usage, with a rail of the spaces and the
+files instead of the sidebar, so the agents are listed once, and `examples/plugins/gallery` has five
 layouts after entries of the [herdr gallery](https://herdr.dev/gallery/): a card
 table, a triage board, a pull request desk with a full-window page, a fish tank
 of agents, and smoked glass. Its `outputs/` folder holds what each view prints.
@@ -532,7 +534,17 @@ child first starts on that child.
 
 A slot can set `options`: `builtin:spaces` takes `numbers` and `colors` (a list
 of `#rrggbb`, one per space in turn, drawn as a stripe), and `builtin:tabs`
-takes `numbers` and `vertical`, which draws the tabs as a column.
+takes `numbers` and `vertical`, which draws the tabs as a column. A plugin
+view's slot takes `compact`: a board there draws each card on one row, with
+its tone's mark, its title, and its first badge, so a low slot shows more of
+them. The same view in an overlay without `compact` draws full cards.
+
+Besides `default`, both clients have the built-in layouts `herdr.focus` (the
+tabs and the terminals only), `herdr.right` (the side column on the right),
+and `herdr.split` (the spaces over the files, with no agent list). Choose them
+like any other layout, or copy one to edit. In the terminal, `herdr.focus`
+has no menu button, so the prefix key then Shift+B goes back to `default`. A file or a plugin layout cannot
+take a name starting with `herdr.`.
 
 Your own layouts go in `herdr-gpui/layouts/<name>.toml` beside herdr-gpui's
 `settings.json`. Choose a layout from the command palette (**Layout:**), or

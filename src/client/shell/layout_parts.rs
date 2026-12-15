@@ -128,6 +128,7 @@ pub(super) fn render_plugin_views(
                 advertised: context.advertised,
                 clock_ms: context.clock_ms,
                 palette: context.palette,
+                compact: slot.options.compact,
             },
             ui,
             hits,

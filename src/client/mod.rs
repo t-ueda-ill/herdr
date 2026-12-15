@@ -58,7 +58,7 @@ use state::ClientState;
 use state::RetiredDirectGraphicsMatch;
 use transport::*;
 
-pub(crate) use shell::{builtin_layout_text, terminal_layout_report};
+pub(crate) use shell::{builtin_layout_presets, builtin_layout_text, terminal_layout_report};
 #[cfg(test)]
 pub(crate) use shell::{ClientShellConfig, ClientShellState};
 pub use startup::{run_client, run_terminal_attach};

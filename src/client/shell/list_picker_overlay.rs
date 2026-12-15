@@ -36,6 +36,9 @@ pub(super) struct ListPicker<'a> {
     /// A button between open and cancel for an action on the selected row,
     /// such as `" del stop "`. Ignored when `favorites` takes that place.
     pub(super) action: Option<&'a str>,
+    /// Rows of one line, with no detail. Why not for every picker: the
+    /// open pickers show a path or a state under each name.
+    pub(super) single_line: bool,
 }
 
 /// Cells of the ★ column, counted from the row's left edge. The cell after
@@ -50,7 +53,8 @@ pub(super) fn render_list_picker_overlay<'a>(
 ) -> Option<OverlayRender> {
     // Two rows of border and six of title, search, rule and buttons around
     // the two-line rows: anything less hides the last row.
-    let popup_height = (picker.total.saturating_mul(2) + 8).clamp(12, 26) as u16;
+    let row_height: u16 = if picker.single_line { 1 } else { 2 };
+    let popup_height = (picker.total.saturating_mul(row_height as usize) + 8).clamp(12, 26) as u16;
     let popup = popup(b.area, 96, popup_height)?;
     let inner = panel(b, popup, p.accent, p.panel_bg)?;
     put_text(
@@ -128,7 +132,7 @@ pub(super) fn render_list_picker_overlay<'a>(
         inner.width,
         inner.height.saturating_sub(6),
     );
-    let visible_count = (body.height / 2).max(1) as usize;
+    let visible_count = (body.height / row_height).max(1) as usize;
     let selected_position = filtered
         .iter()
         .position(|index| *index == picker.selected)
@@ -146,7 +150,12 @@ pub(super) fn render_list_picker_overlay<'a>(
         .enumerate()
     {
         let entry = picker_row(entry_index);
-        let rect = Rect::new(body.x, body.y + visible as u16 * 2, body.width, 2);
+        let rect = Rect::new(
+            body.x,
+            body.y + visible as u16 * row_height,
+            body.width,
+            row_height,
+        );
         row_hits.push((rect, entry_index));
         // Every row reserves the column, so non-favorites have a target and
         // titles stay aligned whether starred or not.
@@ -185,18 +194,20 @@ pub(super) fn render_list_picker_overlay<'a>(
         if !entry.status.is_empty() {
             put_right_text(b, rect, rect.y, entry.status, style);
         }
-        put_text(
-            b,
-            rect.x,
-            rect.y + 1,
-            rect.width,
-            &format!(" {detail_mark}{}", entry.detail),
-            if selected {
-                style
-            } else {
-                Style::default().fg(p.overlay0).bg(p.panel_bg)
-            },
-        );
+        if !picker.single_line {
+            put_text(
+                b,
+                rect.x,
+                rect.y + 1,
+                rect.width,
+                &format!(" {detail_mark}{}", entry.detail),
+                if selected {
+                    style
+                } else {
+                    Style::default().fg(p.overlay0).bg(p.panel_bg)
+                },
+            );
+        }
     }
     if filtered.is_empty() {
         put_text(

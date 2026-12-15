@@ -2211,6 +2211,7 @@ pub fn command_for_action(action: herdr::KeybindAction) -> Option<PaletteCommand
         A::Help => C::Help,
         A::Settings => C::Settings,
         A::ReloadConfig => C::ReloadConfig,
+        A::CommandPalette => C::OpenPalette,
         A::FocusAgent(_)
         | A::PreviousAgent
         | A::NextAgent

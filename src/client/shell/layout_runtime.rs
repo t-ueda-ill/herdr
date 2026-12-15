@@ -92,7 +92,7 @@ impl ClientShellState {
             // otherwise say so again every scan.
             if !changed.is_empty() {
                 self.refresh_layout_list();
-                outcome.repaint |= self.layout_menu.is_some();
+                outcome.repaint |= self.layouts_listed();
             }
             if changed.iter().any(|name| name == self.chosen_layout_name()) {
                 self.apply_layout(outcome);
@@ -315,7 +315,15 @@ impl ClientShellState {
     }
 
     /// Lists the layouts again in an open list, after the plugins' answer.
-    fn refresh_layout_list(&mut self) {
+    /// Whether a list of the layouts is drawn: the layout menu or the
+    /// launcher.
+    fn layouts_listed(&self) -> bool {
+        self.layout_menu.is_some()
+            || matches!(self.overlay, Some(ClientShellOverlay::CommandPalette(_)))
+    }
+
+    pub(super) fn refresh_layout_list(&mut self) {
+        self.refresh_command_palette();
         let Some(menu) = self.layout_menu.as_ref() else {
             return;
         };
@@ -626,7 +634,7 @@ impl ClientShellState {
             self.layout_store
                 .set_plugin_layouts(self.layout_plugins.cache.layout_list());
             self.refresh_layout_list();
-            return self.apply_layout_from_answer() || self.layout_menu.is_some();
+            return self.apply_layout_from_answer() || self.layouts_listed();
         }
         false
     }
@@ -648,7 +656,7 @@ impl ClientShellState {
         self.layout_store
             .set_plugin_layouts(self.layout_plugins.cache.layout_list());
         self.refresh_layout_list();
-        self.apply_layout_from_answer() || self.layout_menu.is_some()
+        self.apply_layout_from_answer() || self.layouts_listed()
     }
 
     /// Applies the chosen layout from a server's answer, which has no input

@@ -249,17 +249,11 @@ impl ClientShellState {
             .filter(|t| Some(&t.workspace_id) == workspace.as_ref())
             .map(|t| t.tab_id.clone())
             .collect();
-        let investigations: Vec<_> = self
-            .workbench
-            .tabs
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
+        let has_files =
+            self.workbench.tabs.iter().any(|t| {
                 t.endpoint == self.active_endpoint_id && t.browser.workspace_id == workspace
-            })
-            .map(|(i, _)| i)
-            .collect();
-        if investigations.is_empty() {
+            });
+        if !has_files {
             return false;
         }
         // Why focus rather than visibility: beside a focused terminal the
@@ -273,38 +267,32 @@ impl ClientShellState {
             }
             return true;
         }
+        // Why the terminals' tabs only: the files have no tab in the bar, so
+        // a tab key that landed on them would go where nothing shows. The
+        // files keep their own key and the sidebar's layer switch.
+        if terminals.is_empty() {
+            return false;
+        }
         let index = match action {
             A::SwitchTab(index) => index,
             A::PreviousTab | A::NextTab => {
-                let current = if self.files_has_focus() {
-                    terminals.len()
-                        + investigations
-                            .iter()
-                            .position(|i| Some(*i) == self.workbench.active)
-                            .unwrap_or(0)
-                } else {
-                    terminals
-                        .iter()
-                        .position(|id| Some(id) == snapshot.focused_tab_id.as_ref())
-                        .unwrap_or(0)
-                };
+                let current = terminals
+                    .iter()
+                    .position(|id| Some(id) == snapshot.focused_tab_id.as_ref())
+                    .unwrap_or(0);
                 (current as isize + if action == A::NextTab { 1 } else { -1 })
-                    .rem_euclid((terminals.len() + investigations.len()) as isize)
-                    as usize
+                    .rem_euclid(terminals.len() as isize) as usize
             }
             _ => return false,
         };
-        if let Some(tab_id) = terminals.get(index) {
-            self.show_terminal_side();
-            self.push_endpoint_method(
-                crate::api::schema::Method::TabFocus(crate::api::schema::TabTarget {
-                    tab_id: tab_id.clone(),
-                }),
-                outcome,
-            );
-        } else if let Some(&index) = investigations.get(index.saturating_sub(terminals.len())) {
-            self.show_files(index);
-        }
+        let Some(tab_id) = terminals.get(index).cloned() else {
+            return false;
+        };
+        self.show_terminal_side();
+        self.push_endpoint_method(
+            crate::api::schema::Method::TabFocus(crate::api::schema::TabTarget { tab_id }),
+            outcome,
+        );
         outcome.repaint = true;
         true
     }

@@ -741,7 +741,7 @@ impl HerdrApp {
                 BuiltinView::Agents | BuiltinView::Sidebar => div().into_any_element(),
             },
             ViewRef::Plugin { plugin_id, view_id } => {
-                self.render_plugin_view(plugin_id, view_id, cx)
+                self.render_plugin_view(plugin_id, view_id, options.compact, cx)
             }
         }
     }
@@ -1078,6 +1078,14 @@ mod tests {
             |_| Ok(text.to_string()),
         );
         state
+    }
+
+    #[test]
+    fn a_built_in_layout_named_in_settings_is_drawn_without_a_file() {
+        let mut state = LayoutState::new(Some("herdr.focus".into()));
+        assert_eq!(state.resolve(), None);
+        assert_eq!(state.shown_name, "herdr.focus");
+        assert_eq!(state.shown.title.as_deref(), Some("Focus"));
     }
 
     #[test]

@@ -584,6 +584,12 @@
           "description": "Open the session navigator."
         },
         {
+          "key": "keys.command_palette",
+          "type": "keybinding",
+          "default": "\"prefix+:\"",
+          "description": "Open the command launcher: every action and layout, filtered as you type."
+        },
+        {
           "key": "keys.navigate_workspace_up",
           "type": "keybinding",
           "default": "\"up\"",

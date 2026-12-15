@@ -10,6 +10,7 @@ impl ClientShellState {
                     | ClientShellOverlay::RecordingStop(_)
                     | ClientShellOverlay::Help(_)
                     | ClientShellOverlay::Navigator(_)
+                    | ClientShellOverlay::CommandPalette(_)
                     | ClientShellOverlay::GotoResult(_)
                     | ClientShellOverlay::WorktreeRemove(_)
                     | ClientShellOverlay::ContextMenu(_)

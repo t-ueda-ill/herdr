@@ -101,35 +101,48 @@ impl ClientShellState {
             workspace_drop_indicator_row: None,
         };
         let files_layer_snapshot = self.snapshot.as_deref().filter(|_| files_in_sidebar);
-        if !draw_sidebar {
-            // The retired cells fill the window; nothing to draw here.
-        } else if let Some(snapshot) = files_layer_snapshot {
-            super::files_layer::render_files_layer_chrome(
+        if draw_sidebar {
+            let endpoints = &self.endpoints;
+            let active_endpoint_id = &self.active_endpoint_id;
+            let config = &self.config;
+            let any_snapshot = self.snapshot.as_deref();
+            render::draw_sidebar_edge_aware(
                 &mut buffer,
                 sidebar,
-                snapshot,
-                &self.endpoints,
-                &self.active_endpoint_id,
-                &self.config,
+                layout.sidebar.width > 0 && layout.sidebar_divider_on_left(),
+                &config.palette,
                 &mut self.hits,
-            );
-        } else if let Some(snapshot) = local_snapshot {
-            render::render_sidebar(
-                &mut buffer,
-                sidebar,
-                snapshot,
-                &self.config,
-                &mut render_state,
-                &mut self.hits,
-            );
-        } else {
-            super::endpoint_sidebar::render_expanded(
-                &mut buffer,
-                sidebar,
-                self.snapshot.as_deref(),
-                &self.config,
-                &mut render_state,
-                &mut self.hits,
+                |buffer, sidebar, hits| {
+                    if let Some(snapshot) = files_layer_snapshot {
+                        super::files_layer::render_files_layer_chrome(
+                            buffer,
+                            sidebar,
+                            snapshot,
+                            endpoints,
+                            active_endpoint_id,
+                            config,
+                            hits,
+                        );
+                    } else if let Some(snapshot) = local_snapshot {
+                        render::render_sidebar(
+                            buffer,
+                            sidebar,
+                            snapshot,
+                            config,
+                            &mut render_state,
+                            hits,
+                        );
+                    } else {
+                        super::endpoint_sidebar::render_expanded(
+                            buffer,
+                            sidebar,
+                            any_snapshot,
+                            config,
+                            &mut render_state,
+                            hits,
+                        );
+                    }
+                },
             );
         }
         let stale = self
@@ -364,7 +377,10 @@ impl ClientShellState {
                 reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
                 reveal_agent_space: &mut self.reveal_agent_space,
                 files_layer,
-                agents_elsewhere: has(BuiltinView::Agents).is_some(),
+                // Why a space list on its own lists no agents: the layout
+                // places `builtin:agents` where it wants them, as herdr-gpui
+                // reads it, and only the whole sidebar keeps them inside.
+                agents_elsewhere: has(BuiltinView::Agents).is_some() || !whole_sidebar,
                 usage_elsewhere: has(BuiltinView::Usage).is_some(),
                 tab_numbers: layout_parts::tab_options(cut.as_deref()).numbers,
                 dragged_workspace_id,

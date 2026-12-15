@@ -28,6 +28,14 @@ children = [
 "#;
 
 /// The same with the tab bar at the bottom.
+/// The terminal's built-in layouts besides the default, by name after
+/// `herdr.`.
+pub(crate) const PRESETS: &[(&str, &str)] = &[
+    ("focus", include_str!("layouts/focus.toml")),
+    ("right", include_str!("layouts/right.toml")),
+    ("split", include_str!("layouts/split.toml")),
+];
+
 pub(crate) const DEFAULT_BOTTOM: &str = r#"title = "Herdr"
 
 [root]
@@ -322,6 +330,26 @@ mod tests {
     /// leaves it out; no caller reads where an empty part sits.
     fn same(old: Rect, new: Rect) -> bool {
         old == new || (old.is_empty() && new.is_empty())
+    }
+
+    #[test]
+    fn every_other_built_in_layout_reads_and_draws_all_its_parts_in_the_terminal() {
+        use crate::screen_layout::model::{BuiltinView, Client, ViewRef};
+        for (name, text) in PRESETS {
+            let layout = crate::screen_layout::store::read_layout(text, Client::Terminal, &[])
+                .unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert!(
+                layout.root.holds(&ViewRef::Builtin(BuiltinView::Main)),
+                "{name}"
+            );
+            assert!(layout.title.is_some(), "{name}: the menu shows it");
+            let full = crate::screen_layout::parse::parse_layout(text).expect("parses");
+            assert_eq!(
+                full.left_out(Client::Terminal),
+                Vec::<String>::new(),
+                "{name}"
+            );
+        }
     }
 
     #[test]

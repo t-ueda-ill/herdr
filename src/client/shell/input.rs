@@ -682,6 +682,12 @@ impl ClientShellState {
                     search_focused: true,
                     ..
                 }))
+                | Some(ClientShellOverlay::CommandPalette(
+                    super::command_palette::ClientCommandPaletteOverlay {
+                        search_focused: true,
+                        ..
+                    }
+                ))
                 | Some(ClientShellOverlay::Navigator(ClientNavigatorOverlay {
                     search_focused: true,
                     ..

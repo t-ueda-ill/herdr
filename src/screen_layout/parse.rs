@@ -79,6 +79,8 @@ struct RawOptions {
     vertical: bool,
     #[serde(default)]
     colors: Vec<String>,
+    #[serde(default)]
+    compact: bool,
 }
 
 #[derive(Deserialize)]
@@ -344,6 +346,7 @@ fn node(raw: RawNode, base: &str, path: &mut Vec<usize>) -> Result<Node, String>
                 numbers: options.numbers,
                 vertical: options.vertical,
                 colors,
+                compact: options.compact,
             }
         }
     };
@@ -445,7 +448,9 @@ fn parse_rgb(text: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::screen_layout::model::{BuiltinView, Command, Flex, NodeKind, Showing, ViewRef};
+    use crate::screen_layout::model::{
+        BuiltinView, Client, Command, Flex, NodeKind, Showing, ViewRef,
+    };
 
     fn layout(body: &str) -> Result<Layout, String> {
         parse_layout(body)
@@ -714,6 +719,14 @@ children = [
             board.shown_plugin_views(&Showing::PLAIN),
             vec![("example.agent-desk".to_string(), "board".to_string())]
         );
+        // The board is the agents' list there, so the sidebar's list must
+        // not show them twice; and the window draws the whole layout.
+        for view in BuiltinView::ALL
+            .into_iter()
+            .filter(|view| !view.drawn_by(Client::Window))
+        {
+            assert!(!board.root.holds(&ViewRef::Builtin(view)), "{view:?}");
+        }
     }
 
     /// The gallery sample's layouts, by file name.
@@ -957,10 +970,35 @@ root = { view = "ex.page" }
         ))
         .expect_err("colors on tabs");
         assert!(err.contains("colors suits builtin:spaces"), "{err}");
+        let err = layout(&GALLERY.replace(
+            "options = { vertical = true }",
+            "options = { compact = true }",
+        ))
+        .expect_err("compact on tabs");
+        assert!(err.contains("compact suits plugin views"), "{err}");
         let err = layout(&GALLERY.replace("width = 96", "width = 120")).expect_err("width");
         assert!(err.contains("1 to 100"), "{err}");
         let err = layout(&GALLERY.replace("opacity = 0.8", "opacity = 0.1")).expect_err("opacity");
         assert!(err.contains("0.2 to 1"), "{err}");
+    }
+
+    #[test]
+    fn a_plugin_slot_reads_the_compact_option() {
+        let layout = layout(
+            r#"[root]
+type = "column"
+children = [
+  { view = "ex.board", options = { compact = true } },
+  { view = "builtin:main" },
+]
+"#,
+        )
+        .expect("compact board");
+        assert!(matches!(
+            &layout.root.children()[0].kind,
+            NodeKind::Slot(ViewRef::Plugin { view_id, .. }, options)
+                if view_id == "board" && options.compact
+        ));
     }
 
     #[test]

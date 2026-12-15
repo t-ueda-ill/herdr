@@ -50,125 +50,55 @@ impl ClientShellState {
     ) -> Option<crate::protocol::CursorState> {
         self.investigation_hits = Hits::default();
         let active = self.investigation_active();
-        let in_front = self.files_has_focus();
         let snapshot = self.snapshot.as_deref()?;
-        let tabs: Vec<_> = self
-            .workbench
-            .tabs
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                t.endpoint == self.active_endpoint_id
-                    && t.browser.workspace_id == snapshot.focused_workspace_id
-            })
-            .map(|(i, t)| {
-                (
-                    i,
-                    format!(
-                        "{}{}",
-                        t.browser
-                            .location
-                            .as_ref()
-                            .map_or_else(String::new, |location| format!("{}:", location.label())),
-                        t.browser
-                            .root
-                            .as_deref()
-                            .unwrap_or("loading…")
-                            .rsplit('/')
-                            .find(|s| !s.is_empty())
-                            .unwrap_or("/")
-                    ),
-                )
-            })
-            .collect();
-        if tabs.is_empty() {
+        let shown_here = self.workbench.tabs.iter().any(|t| {
+            t.endpoint == self.active_endpoint_id
+                && t.browser.workspace_id == snapshot.focused_workspace_id
+        });
+        if !shown_here {
             return None;
         }
         let p = &self.config.palette;
         let base = Style::default().fg(p.text).bg(p.panel_bg);
         let muted = base.fg(p.overlay0);
         let selected = base.fg(p.panel_bg).bg(p.accent);
+        // Why the terminals' tabs only: the files open from the sidebar's
+        // layer switch or their key, and a tab of them at the bar's end only
+        // took the terminals' room. Why drawn here: a frame of the files
+        // alone draws no shell, and a press on a tab goes back to the
+        // terminals.
         let bar = layout.tab_bar;
         // Why the cut and not the last frame's hits: a frame of files alone
         // draws no layout, so it keeps no hits.
         let cut = self.layout_cut(b.area.width, b.area.height);
         let options = super::super::layout_parts::tab_options(cut.as_deref());
-        if options.vertical && bar.width > 0 && bar.height > 0 {
-            // Why below the terminals' tabs: a layout stands the tabs in a
-            // column, and the workbench's tabs follow them there.
+        if bar.width > 0 && bar.height > 0 {
             self.hits.tabs.clear();
-            let y = super::super::layout_parts::render_tab_column(
-                b,
-                bar,
-                snapshot,
-                options.numbers,
-                u16::try_from(tabs.len()).unwrap_or(u16::MAX),
-                &self.config,
-                &mut self.hits,
-            );
-            self.investigation_hits.terminal_tabs = self.hits.tabs.clone();
-            let rows = y..bar.bottom();
-            for ((index, label), y) in tabs.iter().zip(rows) {
-                let rect = Rect::new(bar.x, y, bar.width, 1);
-                let style = if in_front && Some(*index) == self.workbench.active {
-                    selected
-                } else {
-                    base
-                };
-                b.set_style(rect, style);
-                text(b, rect, &format!(" ◈ {label}"), style);
-                self.investigation_hits.tabs.push((rect, *index));
-            }
-        } else if bar.width > 0 && bar.height > 0 {
-            let width = ((tabs.len() as u16).saturating_mul(18))
-                .min(bar.width / 2)
-                .max(1);
-            let terminal = Rect::new(bar.x, bar.y, bar.width.saturating_sub(width), bar.height);
-            self.hits.tabs.clear();
-            super::super::render::render_tab_bar(
-                b,
-                terminal,
-                snapshot,
-                &self.config,
-                &mut self.tab_scroll,
-                &mut self.reveal_focused_tab,
-                None,
-                options.numbers,
-                &mut self.hits,
-            );
-            self.investigation_hits.terminal_tabs = self.hits.tabs.clone();
-            let mut x = terminal.right();
-            let visible = (width / 12).max(1) as usize;
-            let selected_position = tabs
-                .iter()
-                .position(|(i, _)| Some(*i) == self.workbench.active)
-                .unwrap_or(0);
-            let start = selected_position.saturating_sub(visible.saturating_sub(1));
-            for (index, label) in tabs.iter().skip(start).take(visible) {
-                let remaining = bar.right().saturating_sub(x);
-                let rect = Rect::new(x, bar.y, remaining.min(width / (visible as u16)), 1);
-                b.set_style(
-                    rect,
-                    if in_front && Some(*index) == self.workbench.active {
-                        selected
-                    } else {
-                        base
-                    },
-                );
-                text(
+            if options.vertical {
+                super::super::layout_parts::render_tab_column(
                     b,
-                    rect,
-                    &format!(" ◈ {label} "),
-                    if in_front && Some(*index) == self.workbench.active {
-                        selected
-                    } else {
-                        base
-                    },
+                    bar,
+                    snapshot,
+                    options.numbers,
+                    0,
+                    &self.config,
+                    &mut self.hits,
                 );
-                self.investigation_hits.tabs.push((rect, *index));
-                x = rect.right();
+            } else {
+                super::super::render::render_tab_bar(
+                    b,
+                    bar,
+                    snapshot,
+                    &self.config,
+                    &mut self.tab_scroll,
+                    &mut self.reveal_focused_tab,
+                    None,
+                    options.numbers,
+                    &mut self.hits,
+                );
             }
         }
+        self.investigation_hits.terminal_tabs = self.hits.tabs.clone();
         if !active {
             return None;
         }

@@ -255,7 +255,7 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) reveal_agent_space: &'a mut Option<(ClientEndpointId, String, Option<String>)>,
     /// The expanded sidebar shows the files layer rather than the spaces.
     pub(super) files_layer: bool,
-    /// A layout lists the agents in a part of their own.
+    /// A layout lists the agents in a part of their own, or not at all.
     pub(super) agents_elsewhere: bool,
     /// A layout shows the agents' usage in a part of its own.
     pub(super) usage_elsewhere: bool,
@@ -282,57 +282,17 @@ pub(super) fn render_shell(
             &mut hits,
         );
     }
-    if layout.sidebar.width > 0 && state.files_layer && !state.sidebar_collapsed {
-        super::files_layer::render_files_layer_chrome(
+    if layout.sidebar.width > 0 {
+        draw_sidebar_edge_aware(
             buffer,
             layout.sidebar,
-            snapshot,
-            state.endpoints,
-            state.active_endpoint_id,
-            config,
+            layout.sidebar_divider_on_left(),
+            &config.palette,
             &mut hits,
+            |buffer, area, hits| {
+                render_any_sidebar(buffer, area, snapshot, config, &mut state, hits);
+            },
         );
-    } else if layout.sidebar.width > 0 {
-        if state.endpoints.len() > 1 {
-            if state.sidebar_collapsed {
-                super::endpoint_sidebar::render_collapsed(
-                    buffer,
-                    layout.sidebar,
-                    config,
-                    &mut state,
-                    &mut hits,
-                );
-            } else {
-                super::endpoint_sidebar::render_expanded(
-                    buffer,
-                    layout.sidebar,
-                    Some(snapshot),
-                    config,
-                    &mut state,
-                    &mut hits,
-                );
-            }
-        } else if state.sidebar_collapsed {
-            render_collapsed_sidebar(
-                buffer,
-                layout.sidebar,
-                snapshot,
-                config,
-                state
-                    .selected_workspace_id
-                    .map(|target| target.workspace_id.as_str()),
-                &mut hits,
-            );
-        } else {
-            render_sidebar(
-                buffer,
-                layout.sidebar,
-                snapshot,
-                config,
-                &mut state,
-                &mut hits,
-            );
-        }
     }
     if layout.tab_bar.height > 0 {
         render_tab_bar(
@@ -365,6 +325,91 @@ pub(super) fn render_shell(
         hits.pane_splits.clear();
     }
     hits
+}
+
+/// The sidebar the shell shows, by its kind.
+fn render_any_sidebar(
+    buffer: &mut Buffer,
+    area: Rect,
+    snapshot: &ClientShellSnapshot,
+    config: &ClientShellConfig,
+    state: &mut ShellRenderState<'_>,
+    hits: &mut ShellHitMap,
+) {
+    if state.files_layer && !state.sidebar_collapsed {
+        super::files_layer::render_files_layer_chrome(
+            buffer,
+            area,
+            snapshot,
+            state.endpoints,
+            state.active_endpoint_id,
+            config,
+            hits,
+        );
+    } else {
+        if state.endpoints.len() > 1 {
+            if state.sidebar_collapsed {
+                super::endpoint_sidebar::render_collapsed(buffer, area, config, state, hits);
+            } else {
+                super::endpoint_sidebar::render_expanded(
+                    buffer,
+                    area,
+                    Some(snapshot),
+                    config,
+                    state,
+                    hits,
+                );
+            }
+        } else if state.sidebar_collapsed {
+            render_collapsed_sidebar(
+                buffer,
+                area,
+                snapshot,
+                config,
+                state
+                    .selected_workspace_id
+                    .map(|target| target.workspace_id.as_str()),
+                hits,
+            );
+        } else {
+            render_sidebar(buffer, area, snapshot, config, state, hits);
+        }
+    }
+}
+
+/// Draws a sidebar through `draw`, with its edge and the divider that
+/// sizes it on its left when `on_left`. Why drawn one column to the right
+/// into a scratch buffer then: every sidebar draws its edge on its right,
+/// and this moves them all without each learning a second side; their hit
+/// rects come out where the cells land.
+pub(super) fn draw_sidebar_edge_aware(
+    buffer: &mut Buffer,
+    area: Rect,
+    on_left: bool,
+    palette: &Palette,
+    hits: &mut ShellHitMap,
+    draw: impl FnOnce(&mut Buffer, Rect, &mut ShellHitMap),
+) {
+    if !on_left {
+        draw(buffer, area, hits);
+        return;
+    }
+    let shifted = Rect {
+        x: area.x.saturating_add(1),
+        ..area
+    };
+    let mut scratch = Buffer::empty(shifted);
+    draw(&mut scratch, shifted, hits);
+    let target = area.intersection(buffer.area);
+    for y in target.y..target.bottom() {
+        for x in target.x.saturating_add(1)..target.right() {
+            buffer[(x, y)] = scratch[(x, y)].clone();
+        }
+    }
+    render_sidebar_background(buffer, Rect { width: 1, ..target }, palette);
+    if !hits.sidebar_divider.is_empty() {
+        hits.sidebar_divider = Rect::new(area.x, area.y, 1, area.height);
+    }
 }
 
 pub(super) fn put_right_text(buffer: &mut Buffer, area: Rect, y: u16, text: &str, style: Style) {

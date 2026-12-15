@@ -1,0 +1,13 @@
+# The tabs and the terminals only, for one task at a time.
+title = "Focus"
+
+[root]
+type = "column"
+children = [
+  { view = "builtin:title_bar" },
+  { type = "column", id = "work", children = [
+    { view = "builtin:tabs" },
+    { view = "builtin:main" },
+  ] },
+  { view = "builtin:status" },
+]

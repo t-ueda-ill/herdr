@@ -1,0 +1,12 @@
+# The sidebar on the right of the terminals.
+title = "Sidebar on the right"
+
+[root]
+type = "row"
+children = [
+  { type = "column", id = "work", children = [
+    { view = "builtin:tabs" },
+    { view = "builtin:main" },
+  ] },
+  { id = "sidebar", view = "builtin:sidebar" },
+]

@@ -222,9 +222,25 @@ fn the_layout_list_marks_the_shown_layout_and_enter_draws_the_highlighted_one() 
         .iter()
         .map(|item| item.label.to_string())
         .collect();
-    assert_eq!(labels, vec!["● Herdr", "  Desk", "  copy to edit"]);
+    assert_eq!(
+        labels,
+        vec![
+            "● Herdr",
+            "  Focus",
+            "  Sidebar on the right",
+            "  Spaces over files",
+            "  Desk",
+            "  copy to edit"
+        ]
+    );
     let mut outcome = ClientShellInput::default();
-    for code in [KeyCode::Down, KeyCode::Enter] {
+    for code in [
+        KeyCode::Down,
+        KeyCode::Down,
+        KeyCode::Down,
+        KeyCode::Down,
+        KeyCode::Enter,
+    ] {
         let key = crate::input::TerminalKey::new(code, KeyModifiers::NONE);
         assert!(state.handle_layout_key(&key, &mut outcome));
     }
@@ -656,7 +672,20 @@ fn the_layout_list_takes_a_click_while_the_built_in_layout_is_shown() {
     give_plugin_layout(&mut state, "ex.desk", DESK);
     state.open_layout_list((1, 1));
     state.compose(100, 30).expect("compose with the list");
-    let (row, _) = state.layout_menu.as_ref().expect("list").rows[1];
+    let at = state
+        .layout_store
+        .choices()
+        .iter()
+        .position(|choice| choice.name == "ex.desk")
+        .expect("listed after the built-in layouts");
+    let (row, _) = *state
+        .layout_menu
+        .as_ref()
+        .expect("list")
+        .rows
+        .iter()
+        .find(|(_, index)| *index == at)
+        .expect("its row");
     click(&mut state, row.x + 1, row.y);
     assert_eq!(
         state
@@ -1042,4 +1071,88 @@ root = { view = "ex.queue" }
     let key =
         crate::input::TerminalKey::new(KeyCode::Char('P'), KeyModifiers::ALT | KeyModifiers::SHIFT);
     assert!(state.layout_direct_key(&key).is_none());
+}
+
+#[test]
+fn a_sidebar_right_of_the_terminals_keeps_its_edge_and_divider_on_its_left() {
+    let mut state = state_choosing("herdr.right");
+    let frame = state.compose(100, 30).expect("compose").frame;
+    let buffer = frame.to_ratatui_buffer().expect("buffer");
+    let sidebar = state.layout(100, 30).sidebar;
+    assert_eq!(sidebar.right(), 100, "the preset puts it on the right");
+    assert_eq!(
+        buffer[(sidebar.x, 5)].symbol(),
+        "│",
+        "its edge faces the terminals"
+    );
+    assert_ne!(
+        buffer[(99, 5)].symbol(),
+        "│",
+        "no edge at the window's border"
+    );
+    let divider = state.hits.sidebar_divider;
+    assert_eq!((divider.x, divider.width), (sidebar.x, 1));
+    let before = sidebar.width;
+    mouse(
+        &mut state,
+        &[
+            (MouseEventKind::Down(MouseButton::Left), divider.x, 5),
+            (MouseEventKind::Drag(MouseButton::Left), divider.x - 4, 5),
+            (MouseEventKind::Up(MouseButton::Left), divider.x - 4, 5),
+        ],
+    );
+    assert_eq!(
+        state.layout(100, 30).sidebar.width,
+        before + 4,
+        "dragged left, it widens"
+    );
+    let mut outcome = ClientShellInput::default();
+    state.step_sidebar_width(false, &mut outcome);
+    assert_eq!(
+        state.layout(100, 30).sidebar.width,
+        before + 2,
+        "a step narrows it by 2"
+    );
+}
+
+#[test]
+fn a_sidebar_right_of_the_terminals_draws_at_any_size_folded_or_with_two_machines() {
+    for remote in [false, true] {
+        for collapsed in [false, true] {
+            let mut state = state_choosing("herdr.right");
+            if remote {
+                let profile = super::endpoints::remote_profile();
+                let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
+                state.set_endpoint_catalog(&[profile]);
+                state.set_endpoint_status(&endpoint_id, ClientEndpointStatus::Online);
+                state.set_endpoint_snapshot(&endpoint_id, Box::new(snapshot()));
+            }
+            state.sidebar_collapsed = collapsed;
+            for cols in [1u16, 2, 5, 19, 40, 80, 200] {
+                for rows in [0u16, 1, 2, 3, 24, 60] {
+                    let case = format!("remote={remote} collapsed={collapsed} {cols}x{rows}");
+                    state.compose(cols, rows).expect(&case);
+                    let sidebar = state.layout(cols, rows).sidebar;
+                    let divider = state.hits.sidebar_divider;
+                    if !divider.is_empty() {
+                        assert!(
+                            divider.x == sidebar.x || divider.x + 1 == sidebar.right(),
+                            "{case}: {divider:?} on {sidebar:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn every_built_in_layout_leaves_a_way_back_to_the_layout_list() {
+    for name in ["herdr.focus", "herdr.right", "herdr.split"] {
+        let mut state = state_choosing(name);
+        state.compose(100, 30).expect("compose");
+        let shown = state.screen_layout.as_ref().expect("drawn");
+        let keyed = shown.keys.taken.is_empty() && !shown.layout.prefix_keys.is_empty();
+        assert!(!state.hits.global_launcher.is_empty() || keyed, "{name}");
+    }
 }

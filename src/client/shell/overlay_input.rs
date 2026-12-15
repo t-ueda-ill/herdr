@@ -457,6 +457,7 @@ impl ClientShellState {
             || self.insert_recording_overlay_text(text)
             || self.insert_worktree_overlay_text(text)
             || self.insert_previews_overlay_text(text)
+            || self.insert_palette_text(text)
             || self.insert_open_picker_overlay_text(text)
             || self.insert_file_viewer_overlay_text(text)
         {
@@ -598,6 +599,7 @@ impl ClientShellState {
             || self.route_recording_overlay_key(key, outcome)
             || self.route_worktree_overlay_key(key, outcome)
             || self.route_previews_overlay_key(key, outcome)
+            || self.route_palette_key(key, outcome)
             || self.route_assist_overlay_key(key, outcome)
             || self.route_open_picker_overlay_key(key, outcome)
             || matches!(self.overlay, Some(ClientShellOverlay::FileViewer(_)))

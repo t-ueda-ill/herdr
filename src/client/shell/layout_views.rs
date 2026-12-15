@@ -163,6 +163,8 @@ pub(super) struct ViewDraw<'a> {
     /// Milliseconds since the client started, to turn picture frames.
     pub(super) clock_ms: u128,
     pub(super) palette: &'a Palette,
+    /// The slot's `compact` option: a board draws one-row cards.
+    pub(super) compact: bool,
 }
 
 /// Draws one view into `area` and records its presses.
@@ -222,7 +224,16 @@ pub(super) fn render_view(
         }
         PluginViewContent::Markdown { text } => render_markdown(buffer, body, text, ui, palette),
         PluginViewContent::Board { columns } => {
-            super::layout_board::render_board(buffer, body, draw.name, columns, ui, palette, hits);
+            super::layout_board::render_board(
+                buffer,
+                body,
+                draw.name,
+                columns,
+                draw.compact,
+                ui,
+                palette,
+                hits,
+            );
         }
         PluginViewContent::Image {
             frames,
@@ -613,6 +624,7 @@ mod tests {
                 advertised: true,
                 clock_ms: 0,
                 palette: &palette,
+                compact: false,
             },
             ui,
             &mut hits,

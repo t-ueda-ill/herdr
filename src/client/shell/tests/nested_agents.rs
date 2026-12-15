@@ -350,3 +350,22 @@ fn the_sidebar_settings_section_starts_on_the_current_agents_layout() {
         ));
     }
 }
+
+#[test]
+fn a_space_list_a_layout_places_on_its_own_lists_no_agents_in_either_agent_layout() {
+    for agents in [AgentsSidebarLayout::Nested, AgentsSidebarLayout::Panel] {
+        for (layout, listed) in [("default", true), ("herdr.split", false)] {
+            let mut config = Config::default();
+            config.ui.sidebar.agents.layout = agents;
+            config.ui.layout = Some(layout.into());
+            let mut state = nested_state(config, two_space_snapshot());
+            state.compose(106, 30).expect("frame");
+            assert_eq!(
+                !state.hits.agents.is_empty(),
+                listed,
+                "{agents:?} in {layout}: {:?}",
+                state.hits.agents
+            );
+        }
+    }
+}
