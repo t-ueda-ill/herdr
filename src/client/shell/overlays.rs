@@ -121,6 +121,7 @@ pub(crate) fn render_client_overlay(
             worktree_overlays::render_worktree_remove_overlay(b, v, p)
         }
         ClientShellOverlay::Previews(v) => preview_overlays::render_previews_overlay(b, v, p),
+        ClientShellOverlay::CommandPalette(v) => preview_overlays::render_command_palette(b, v, p),
         ClientShellOverlay::Assist(v) => assist_overlays::render_assist_overlay(b, v, p),
         ClientShellOverlay::OpenPicker(v) => {
             open_picker_overlays::render_open_picker_overlay(b, v, p)

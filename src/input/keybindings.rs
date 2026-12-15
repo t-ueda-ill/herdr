@@ -77,6 +77,7 @@ pub enum KeybindAction {
     OpenNotificationTarget,
     Detach,
     OpenNavigator,
+    CommandPalette,
 }
 
 pub(crate) fn resolve_direct_binding(
@@ -173,6 +174,7 @@ pub(crate) fn resolve_non_indexed_action(
         ),
         (&keybinds.detach, KeybindAction::Detach),
         (&keybinds.goto, KeybindAction::OpenNavigator),
+        (&keybinds.command_palette, KeybindAction::CommandPalette),
     ] {
         if action_matches(bindings, key, dispatch) {
             return Some(action);

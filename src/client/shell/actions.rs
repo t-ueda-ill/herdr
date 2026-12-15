@@ -74,6 +74,11 @@ impl ClientShellState {
                     self.open_file_viewer(outcome);
                     return;
                 }
+                if action == crate::input::KeybindAction::CommandPalette {
+                    self.open_command_palette();
+                    outcome.repaint = true;
+                    return;
+                }
                 if action == crate::input::KeybindAction::OpenNavigator {
                     self.open_navigator_overlay();
                     outcome.repaint = true;

@@ -1658,7 +1658,9 @@ impl ClientShellState {
         if self.route_popup_menu_mouse(mouse.kind, point, outcome) {
             return;
         }
-        if self.route_previews_mouse(mouse.kind, point, outcome) {
+        if self.route_previews_mouse(mouse.kind, point, outcome)
+            || self.route_palette_mouse(mouse.kind, point, outcome)
+        {
             return;
         }
         if self.route_assist_mouse(mouse.kind, point, outcome)

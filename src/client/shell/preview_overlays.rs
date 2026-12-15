@@ -31,11 +31,49 @@ pub(super) fn render_previews_overlay(
             error: previews.error.as_deref(),
             favorites: false,
             action: (!previews.entries.is_empty()).then_some(STOP_BUTTON),
+            single_line: false,
         },
         |index| super::list_picker_overlay::PickerRow {
             title: &previews.entries[index].root,
             status: &places[index],
             detail: &addresses[index],
+            favorite: false,
+            unstarred: false,
+        },
+        p,
+    )
+}
+
+/// The command launcher. Why the list picker: it is a filter over rows like
+/// the other pickers, and must look and click the same way.
+pub(super) fn render_command_palette(
+    b: &mut Buffer,
+    palette: &super::command_palette::ClientCommandPaletteOverlay,
+    p: &Palette,
+) -> Option<OverlayRender> {
+    super::list_picker_overlay::render_list_picker_overlay(
+        b,
+        &super::list_picker_overlay::ListPicker {
+            title: "commands",
+            filter_hint: "type to filter",
+            count_noun: "commands",
+            empty_message: " no command matches",
+            total: palette.entries.len(),
+            counted: None,
+            filtered: palette.filtered_indices(),
+            selected: palette.selected_entry_index().unwrap_or(0),
+            query: &palette.query,
+            search_focused: palette.search_focused,
+            opening: false,
+            error: None,
+            favorites: false,
+            action: None,
+            single_line: true,
+        },
+        |index| super::list_picker_overlay::PickerRow {
+            title: &palette.entries[index].label,
+            status: &palette.entries[index].key,
+            detail: "",
             favorite: false,
             unstarred: false,
         },

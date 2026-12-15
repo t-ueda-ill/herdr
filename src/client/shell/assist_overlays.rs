@@ -27,6 +27,7 @@ pub(super) fn render_assist_overlay(
             error: picker.error.as_deref(),
             favorites: false,
             action: Some(super::assists::placement_button(picker.placement)),
+            single_line: false,
         },
         |index| super::list_picker_overlay::PickerRow {
             title: names[index],

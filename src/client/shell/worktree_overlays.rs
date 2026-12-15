@@ -128,6 +128,7 @@ pub(super) fn render_worktree_open_overlay(
             error: open.error.as_deref(),
             favorites: false,
             action: None,
+            single_line: false,
         },
         |index| {
             let entry = &open.entries[index];
