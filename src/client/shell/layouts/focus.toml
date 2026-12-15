@@ -1,0 +1,14 @@
+# The tabs and the terminals only, for one task at a time.
+title = "Focus"
+
+[root]
+type = "column"
+children = [
+  { view = "builtin:tabs" },
+  { view = "builtin:main" },
+]
+
+# Why a key: with no sidebar there is no menu button to reach the layouts;
+# prefix then shift-b goes back to the default one.
+[prefix_keys]
+"shift-b" = "layout:default"

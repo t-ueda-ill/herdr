@@ -17,7 +17,7 @@ impl ClientShellState {
         } else {
             before.saturating_sub(STEP)
         };
-        if self.set_sidebar_width_from_column(width.saturating_sub(1), outcome) {
+        if self.set_sidebar_width(width, outcome) {
             self.persist_chrome_preferences(outcome);
         }
     }
@@ -43,11 +43,30 @@ impl ClientShellState {
     }
 
     /// Moves the sidebar's edge to `column`. Returns whether it moved.
+    /// Sizes the sidebar so its divider sits on `column`.
     fn set_sidebar_width_from_column(
         &mut self,
         column: u16,
         outcome: &mut ClientShellInput,
     ) -> bool {
+        // Why from the sidebar's own edges: a layout can place it anywhere
+        // along the row, and with the terminals on its left its divider is
+        // its left edge.
+        let width = match self.last_composed_size {
+            Some((cols, rows)) => {
+                let layout = self.layout(cols, rows);
+                if layout.sidebar_divider_on_left() {
+                    layout.sidebar.right().saturating_sub(column)
+                } else {
+                    column.saturating_add(1).saturating_sub(layout.sidebar.x)
+                }
+            }
+            None => column.saturating_add(1),
+        };
+        self.set_sidebar_width(width, outcome)
+    }
+
+    fn set_sidebar_width(&mut self, width: u16, outcome: &mut ClientShellInput) -> bool {
         let (min, max) = crate::config::validated_sidebar_bounds(
             self.config.sidebar_min_width,
             self.config.sidebar_max_width,
@@ -76,15 +95,7 @@ impl ClientShellState {
                 .max(shown),
             _ => max,
         };
-        // Why from the sidebar's own left edge: a layout can place it
-        // anywhere along the row.
-        let left = self
-            .last_composed_size
-            .map_or(0, |(cols, rows)| self.layout(cols, rows).sidebar.x);
-        let width = column
-            .saturating_add(1)
-            .saturating_sub(left)
-            .clamp(min, max.max(min));
+        let width = width.clamp(min, max.max(min));
         if width == shown {
             return false;
         }

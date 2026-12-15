@@ -82,6 +82,16 @@ pub(super) struct ClientShellLayout {
     pub files_divider: Rect,
 }
 
+impl ClientShellLayout {
+    /// Whether the terminals sit left of the sidebar, as a layout can place
+    /// them, so the sidebar's edge and divider face left.
+    pub(super) fn sidebar_divider_on_left(&self) -> bool {
+        self.sidebar.width > 0
+            && self.pane_surface.width > 0
+            && self.pane_surface.right() <= self.sidebar.x
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ClientMobileTarget {
     Machine(ClientEndpointId),
@@ -1675,7 +1685,7 @@ impl ClientShellState {
                 .extend(saved.collapsed_groups);
         }
         let recording_choices = super::recording::load_choices(preferences.recording);
-        Self {
+        let mut state = Self {
             machine_diagnostics: Default::default(),
             config,
             snapshot: None,
@@ -1707,7 +1717,8 @@ impl ClientShellState {
                 },
                 crate::screen_layout::model::Client::Terminal,
                 &[],
-            ),
+            )
+            .with_presets(super::shell_layout::PRESETS),
             layout_plugins: Default::default(),
             layouts_scanned_at: None,
             layout_override: None,
@@ -1829,7 +1840,13 @@ impl ClientShellState {
             endpoint_error: None,
             endpoint_error_deadline: None,
             dismissed_product_announcement: None,
+        };
+        // Why now: a built-in layout is no file, so no scan of the folder
+        // reports it, and the first frame must already draw it.
+        if crate::screen_layout::store::is_builtin_name(state.chosen_layout_name()) {
+            state.apply_layout(&mut ClientShellInput::default());
         }
+        state
     }
 
     pub(super) fn resume_mobile_switcher_if_ready(&mut self) -> bool {

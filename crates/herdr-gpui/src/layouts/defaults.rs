@@ -3,6 +3,14 @@
 /// The layout drawn when no other is chosen or the chosen one cannot be read.
 pub const DEFAULT_TOML: &str = include_str!("../../layouts/default.toml");
 
+/// The window's built-in layouts besides the default, by name after
+/// `herdr.`; the terminal has its own of the same names.
+pub const PRESETS: &[(&str, &str)] = &[
+    ("focus", include_str!("../../layouts/focus.toml")),
+    ("right", include_str!("../../layouts/right.toml")),
+    ("split", include_str!("../../layouts/split.toml")),
+];
+
 /// Why tests only: the store reads `DEFAULT_TOML` itself, with the
 /// window's client rules.
 #[cfg(test)]
@@ -23,6 +31,34 @@ mod tests {
 
     fn layout(body: &str) -> Result<Layout, String> {
         parse_layout(body)
+    }
+
+    #[test]
+    fn every_other_built_in_layout_draws_all_its_parts_and_shares_the_terminals_names() {
+        use herdr::screen_layout::model::Client;
+        for (name, text) in PRESETS {
+            let layout = parse_layout(text).unwrap_or_else(|err| panic!("{name}: {err}"));
+            assert_eq!(
+                layout.left_out(Client::Window),
+                Vec::<String>::new(),
+                "{name}"
+            );
+            assert!(
+                layout.root.holds(&ViewRef::Builtin(BuiltinView::Main)),
+                "{name}"
+            );
+            assert!(
+                layout.root.holds(&ViewRef::Builtin(BuiltinView::TitleBar)),
+                "{name}"
+            );
+            assert!(layout.title.is_some(), "{name}: the palette shows it");
+        }
+        let names: Vec<&str> = PRESETS.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            names,
+            ["focus", "right", "split"],
+            "the terminal has the same"
+        );
     }
 
     #[test]

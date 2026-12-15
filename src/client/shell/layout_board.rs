@@ -105,11 +105,17 @@ enum CardLine<'a> {
 /// `body` rows. Why one count for drawing and keys: a card the keys reach
 /// must be one the column draws. The first card always draws, cut if it
 /// must; a row stays free for "↓ N more" while cards remain below.
-fn cards_drawn(items: &[PluginViewItem], scroll: usize, width: u16, body: u16) -> usize {
+fn cards_drawn(
+    items: &[PluginViewItem],
+    scroll: usize,
+    width: u16,
+    body: u16,
+    compact: bool,
+) -> usize {
     let mut used = 0;
     let mut drawn = 0;
     for (place, item) in items.iter().enumerate().skip(scroll) {
-        let height = card_height(item, width);
+        let height = card_height(item, width, compact);
         let more_below = place + 1 < items.len();
         let limit = if more_below {
             body.saturating_sub(1)
@@ -142,8 +148,11 @@ fn column_rect(area: Rect, shown: usize, slot: usize) -> Rect {
     Rect::new(x, area.y, width, area.height)
 }
 
-/// How tall a card is, its box included.
-fn card_height(item: &PluginViewItem, width: u16) -> u16 {
+/// How tall a card is, its box included; a compact card is one row.
+fn card_height(item: &PluginViewItem, width: u16, compact: bool) -> u16 {
+    if compact {
+        return 1;
+    }
     card_lines(item, width.saturating_sub(2)).len() as u16 + 2
 }
 
@@ -182,6 +191,7 @@ pub(super) fn render_board(
     area: Rect,
     view: &str,
     columns: &[PluginViewColumn],
+    compact: bool,
     ui: &mut ViewUi,
     palette: &Palette,
     hits: &mut Vec<ViewHit>,
@@ -213,7 +223,7 @@ pub(super) fn render_board(
         if place < *scroll {
             *scroll = place;
         }
-        while place >= *scroll + cards_drawn(items, *scroll, width, body) {
+        while place >= *scroll + cards_drawn(items, *scroll, width, body, compact) {
             *scroll += 1;
         }
     }
@@ -247,6 +257,7 @@ pub(super) fn render_board(
             column,
             start,
             marks,
+            compact,
             ui,
             highlighted.and_then(|(at, place)| (at == index).then_some(place)),
             palette,
@@ -269,6 +280,7 @@ fn render_column(
     column: &PluginViewColumn,
     start: usize,
     marks: Marks,
+    compact: bool,
     ui: &ViewUi,
     highlighted: Option<usize>,
     palette: &Palette,
@@ -363,7 +375,7 @@ fn render_column(
         );
         return;
     }
-    let mut drawn = cards_drawn(&column.items, scroll, rect.width, bottom - y);
+    let mut drawn = cards_drawn(&column.items, scroll, rect.width, bottom - y, compact);
     // Why the row kept here too: a first card taller than the column is
     // cut, and the cut must leave the row that says cards remain below.
     let floor = if column.items.len() > scroll + drawn {
@@ -375,9 +387,13 @@ fn render_column(
         drawn = 0;
     }
     for (place, item) in column.items.iter().enumerate().skip(scroll).take(drawn) {
-        let height = card_height(item, rect.width);
+        let height = card_height(item, rect.width, compact);
         let card = Rect::new(rect.x, y, rect.width, height.min(floor - y));
-        render_card(buffer, card, item, highlighted == Some(place), palette);
+        if compact {
+            render_line_card(buffer, card, item, highlighted == Some(place), palette);
+        } else {
+            render_card(buffer, card, item, highlighted == Some(place), palette);
+        }
         hits.push(ViewHit {
             rect: card,
             view: view.to_string(),
@@ -397,6 +413,65 @@ fn render_column(
             rect.width,
             &format!("↓ {left} more"),
             muted,
+        );
+    }
+}
+
+/// A compact card: its tone's mark, its title cut to one row, and its first
+/// badge at the right end when there is room.
+fn render_line_card(
+    buffer: &mut Buffer,
+    card: Rect,
+    item: &PluginViewItem,
+    on: bool,
+    palette: &Palette,
+) {
+    if card.width < 2 || card.height == 0 {
+        return;
+    }
+    let base = if on {
+        Style::default()
+            .fg(palette.text)
+            .bg(palette.surface1)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(palette.text)
+    };
+    put_text(
+        buffer,
+        card.x,
+        card.y,
+        card.width,
+        &" ".repeat(usize::from(card.width)),
+        base,
+    );
+    let mark = if on { "▶" } else { "▌" };
+    let tone = if on {
+        palette.accent
+    } else {
+        item.tone
+            .map_or(palette.surface1, |tone| tone_color(Some(tone), palette))
+    };
+    put_text(buffer, card.x, card.y, 1, mark, base.fg(tone));
+    // The same first badge the full card and herdr-gpui show: `badge`
+    // before `badges`.
+    let badge = item
+        .badge
+        .as_deref()
+        .or_else(|| item.badges.first().map(|badge| badge.text.as_str()))
+        .filter(|text| super::render::display_width(text) + 8 < card.width);
+    let badge_width = badge.map_or(0, |text| super::render::display_width(text) + 1);
+    let room = card.width - 2 - badge_width;
+    let title = wrap(&item.label, room, 1).remove(0);
+    put_text(buffer, card.x + 2, card.y, room, &title, base);
+    if let Some(text) = badge {
+        put_text(
+            buffer,
+            card.right() - badge_width + 1,
+            card.y,
+            badge_width - 1,
+            text,
+            base.fg(palette.overlay0),
         );
     }
 }
@@ -581,6 +656,16 @@ mod tests {
         height: u16,
         ui: &mut ViewUi,
     ) -> (Vec<String>, Vec<ViewHit>) {
+        draw_as(columns, width, height, false, ui)
+    }
+
+    fn draw_as(
+        columns: &[PluginViewColumn],
+        width: u16,
+        height: u16,
+        compact: bool,
+        ui: &mut ViewUi,
+    ) -> (Vec<String>, Vec<ViewHit>) {
         let area = Rect::new(0, 0, width, height);
         let mut buffer = Buffer::empty(area);
         let mut hits = Vec::new();
@@ -590,6 +675,7 @@ mod tests {
             area,
             "ex.board",
             columns,
+            compact,
             ui,
             &palette,
             &mut hits,
@@ -698,6 +784,67 @@ mod tests {
     }
 
     #[test]
+    fn a_compact_board_draws_each_card_on_one_row_with_its_first_badge_at_the_end() {
+        let tagged = PluginViewItem {
+            badges: vec![crate::api::schema::PluginViewBadge {
+                text: "web".into(),
+                tone: None,
+            }],
+            ..card("a1", "one")
+        };
+        let columns = vec![column(
+            "a",
+            vec![tagged, card("a2", "two"), card("a3", "three")],
+        )];
+        let mut ui = ViewUi {
+            highlighted: Some(1),
+            ..ViewUi::default()
+        };
+        let (lines, hits) = draw_as(&columns, 20, 4, true, &mut ui);
+        assert_eq!(lines[1], "▌ one            web");
+        assert_eq!(lines[2], "▶ two");
+        assert_eq!(lines[3], "▌ three");
+        let rows: Vec<u16> = hits
+            .iter()
+            .filter(|hit| matches!(hit.target, ViewTarget::Item { .. }))
+            .map(|hit| hit.rect.y)
+            .collect();
+        assert_eq!(rows, [1, 2, 3], "each card is one row to press");
+    }
+
+    #[test]
+    fn a_compact_card_shows_the_single_badge_before_the_list_as_the_full_card_does() {
+        let both = PluginViewItem {
+            badge: Some("main".into()),
+            badges: vec![crate::api::schema::PluginViewBadge {
+                text: "web".into(),
+                tone: None,
+            }],
+            ..card("a1", "one")
+        };
+        let single = PluginViewItem {
+            badge: Some("api".into()),
+            ..card("a2", "two")
+        };
+        let columns = vec![column("a", vec![both, single])];
+        let (lines, _) = draw_as(&columns, 20, 3, true, &mut ViewUi::default());
+        assert_eq!(
+            &lines[1..],
+            ["▌ one           main", "▌ two            api"]
+        );
+    }
+
+    #[test]
+    fn a_compact_column_too_short_still_says_how_many_are_below() {
+        let columns = vec![column(
+            "a",
+            vec![card("a1", "one"), card("a2", "two"), card("a3", "three")],
+        )];
+        let (lines, _) = draw_as(&columns, 20, 3, true, &mut ViewUi::default());
+        assert_eq!(&lines[1..], ["▌ one", "↓ 2 more"]);
+    }
+
+    #[test]
     fn a_board_one_row_tall_draws_only_the_headings() {
         let area = Rect::new(0, 0, 56, 2);
         let mut buffer = Buffer::empty(area);
@@ -707,6 +854,7 @@ mod tests {
             Rect::new(0, 0, 56, 1),
             "ex.board",
             &board(),
+            false,
             &mut ViewUi::default(),
             &palette,
             &mut Vec::new(),

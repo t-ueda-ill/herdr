@@ -11,6 +11,16 @@ use super::parse::parse_layout;
 
 pub const DEFAULT_NAME: &str = "default";
 
+/// The start of every built-in layout's name but the default's. Why a
+/// prefix of its own: no file or plugin layout can then take one of their
+/// names, now or when a later herdr adds one.
+pub const PRESET_PREFIX: &str = "herdr.";
+
+/// Whether `name` is one the built-in layouts keep for themselves.
+pub fn is_builtin_name(name: &str) -> bool {
+    name == DEFAULT_NAME || name.starts_with(PRESET_PREFIX)
+}
+
 /// The most a plugin's layout file may hold.
 pub const PLUGIN_LAYOUT_MAX_BYTES: u64 = 256 * 1024;
 
@@ -36,10 +46,19 @@ pub struct Choice {
     pub from_plugin: bool,
 }
 
+/// A built-in layout besides the default.
+#[derive(Clone, Debug)]
+struct PresetEntry {
+    name: String,
+    text: &'static str,
+    layout: Result<Layout, String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct LayoutStore {
     builtin: Layout,
     builtin_text: &'static str,
+    presets: Vec<PresetEntry>,
     client: Client,
     taken_keys: &'static [&'static str],
     files: BTreeMap<String, FileEntry>,
@@ -67,11 +86,26 @@ impl LayoutStore {
             builtin: read_layout(builtin_text, client, taken_keys)
                 .expect("the built-in layout parses"),
             builtin_text,
+            presets: Vec::new(),
             client,
             taken_keys,
             files: BTreeMap::new(),
             plugins: BTreeMap::new(),
         }
+    }
+
+    /// Adds the built-in layouts besides the default, each `(name, text)`;
+    /// `name` gets [`PRESET_PREFIX`] before it.
+    pub fn with_presets(mut self, presets: &[(&str, &'static str)]) -> Self {
+        self.presets = presets
+            .iter()
+            .map(|(name, text)| PresetEntry {
+                name: format!("{PRESET_PREFIX}{name}"),
+                text,
+                layout: read_layout(text, self.client, self.taken_keys),
+            })
+            .collect();
+        self
     }
 
     /// Rereads what changed in `dir`, and returns the names whose layout
@@ -115,9 +149,9 @@ impl LayoutStore {
             keep
         });
         for (name, modified) in listing {
-            // Why skip it: "default" names the built-in layout, which a
-            // file must not hide.
-            if name == DEFAULT_NAME {
+            // Why skip it: the name is a built-in layout's, which a file
+            // must not hide.
+            if is_builtin_name(&name) {
                 continue;
             }
             if self
@@ -141,8 +175,11 @@ impl LayoutStore {
     /// `(name, title, text)`.
     pub fn set_plugin_layouts(&mut self, layouts: Vec<(String, String, String)>) -> Vec<String> {
         let mut changed: Vec<String> = self.plugins.keys().cloned().collect();
+        // Why a plugin named `herdr` cannot add `herdr.<layout>`: that name
+        // belongs to a built-in layout.
         self.plugins = layouts
             .into_iter()
+            .filter(|(name, _, _)| !is_builtin_name(name))
             .map(|(name, title, text)| {
                 (
                     name,
@@ -164,6 +201,9 @@ impl LayoutStore {
         if name == DEFAULT_NAME {
             return None;
         }
+        if let Some(preset) = self.presets.iter().find(|preset| preset.name == name) {
+            return Some(&preset.layout);
+        }
         self.files
             .get(name)
             .map(|entry| &entry.layout)
@@ -175,6 +215,9 @@ impl LayoutStore {
     pub fn source(&self, name: &str) -> Option<&str> {
         if name == DEFAULT_NAME {
             return Some(self.builtin_text);
+        }
+        if let Some(preset) = self.presets.iter().find(|preset| preset.name == name) {
+            return Some(preset.text);
         }
         // Why none when a file of that name exists: the file is what `get`
         // draws, and it is the user's to edit already.
@@ -201,7 +244,7 @@ impl LayoutStore {
             .collect();
         let base = format!("{safe}-copy");
         let taken = |candidate: &str| {
-            candidate == DEFAULT_NAME
+            is_builtin_name(candidate)
                 || self.files.contains_key(candidate)
                 || self.plugins.contains_key(candidate)
         };
@@ -218,7 +261,7 @@ impl LayoutStore {
         &self.builtin
     }
 
-    /// The built-in layout first, then the user's, then the plugins'.
+    /// The built-in layouts first, then the user's, then the plugins'.
     pub fn choices(&self) -> Vec<Choice> {
         let title = |name: &str, layout: &Result<Layout, String>| match layout {
             Ok(Layout {
@@ -235,6 +278,11 @@ impl LayoutStore {
                 .unwrap_or_else(|| DEFAULT_NAME.to_string()),
             from_plugin: false,
         }];
+        choices.extend(self.presets.iter().map(|preset| Choice {
+            name: preset.name.clone(),
+            title: title(&preset.name, &preset.layout),
+            from_plugin: false,
+        }));
         choices.extend(self.files.iter().map(|(name, entry)| Choice {
             name: name.clone(),
             title: title(name, &entry.layout),
@@ -276,6 +324,52 @@ mod tests {
 
     fn at(secs: u64) -> Option<SystemTime> {
         Some(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+    }
+
+    const FOCUS: &str = "title = \"Focus\"\n[root]\nview = \"builtin:main\"\n";
+
+    #[test]
+    fn built_in_layouts_follow_the_default_and_no_file_or_plugin_takes_their_names() {
+        let mut store =
+            LayoutStore::new(BUILTIN, Client::Window, &[]).with_presets(&[("focus", FOCUS)]);
+        store.apply_listing(
+            vec![("herdr.focus".into(), at(1)), ("wide".into(), at(1))],
+            |_| Ok(GOOD.into()),
+        );
+        store.set_plugin_layouts(vec![
+            ("herdr.focus".into(), "Plugin".into(), GOOD.into()),
+            ("ex.side".into(), "Side".into(), GOOD.into()),
+        ]);
+        let names: Vec<(String, String)> = store
+            .choices()
+            .into_iter()
+            .map(|choice| (choice.name, choice.title))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("default", "Herdr"),
+                ("herdr.focus", "Focus"),
+                ("wide", "Wide"),
+                ("ex.side", "Side"),
+            ]
+            .map(|(name, title)| (name.to_string(), title.to_string()))
+        );
+        assert_eq!(
+            store
+                .get("herdr.focus")
+                .and_then(|layout| layout.as_ref().ok())
+                .and_then(|layout| layout.title.clone())
+                .as_deref(),
+            Some("Focus")
+        );
+        assert_eq!(
+            store.source("herdr.focus"),
+            Some(FOCUS),
+            "a copy starts from it"
+        );
+        assert_eq!(store.free_copy_name("herdr.focus"), "herdr-focus-copy");
+        assert_eq!(store.next_after("default"), "herdr.focus");
     }
 
     #[test]

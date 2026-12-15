@@ -36,6 +36,7 @@ impl HerdrApp {
         view: &str,
         held: &PluginViewSnapshot,
         columns: &[PluginViewColumn],
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         div()
@@ -45,12 +46,9 @@ impl HerdrApp {
             .gap_2()
             .p_1()
             .overflow_x_scroll()
-            .children(
-                columns
-                    .iter()
-                    .enumerate()
-                    .map(|(index, column)| self.render_board_column(view, held, index, column, cx)),
-            )
+            .children(columns.iter().enumerate().map(|(index, column)| {
+                self.render_board_column(view, held, index, column, compact, cx)
+            }))
             .into_any_element()
     }
 
@@ -60,6 +58,7 @@ impl HerdrApp {
         held: &PluginViewSnapshot,
         index: usize,
         column: &PluginViewColumn,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let count = column
@@ -98,7 +97,7 @@ impl HerdrApp {
                 .iter()
                 .enumerate()
                 .map(|(place, item)| {
-                    self.render_board_card(view, held, &column.id, place, item, cx)
+                    self.render_board_card(view, held, &column.id, place, item, compact, cx)
                 })
                 .collect()
         };
@@ -124,7 +123,8 @@ impl HerdrApp {
                     .min_h_0()
                     .flex()
                     .flex_col()
-                    .gap_1p5()
+                    .when(compact, |this| this.gap_0p5())
+                    .when(!compact, |this| this.gap_1p5())
                     .overflow_y_scroll()
                     .children(cards),
             )
@@ -157,6 +157,7 @@ impl HerdrApp {
         column: &str,
         place: usize,
         item: &PluginViewItem,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let revision = held.revision;
@@ -207,103 +208,142 @@ impl HerdrApp {
                 .text_color(rgb(color::muted()))
                 .child(text)
         };
-        div()
-            .id(SharedString::from(format!(
-                "plugin-board-{view}-{column}-{place}"
-            )))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .px_2()
-            .py_1p5()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(color::border()))
-            .bg(rgb(color::panel()))
-            .text_sm()
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_1p5()
-                    .children(mark.map(|mark| mark.mt_1p5()))
-                    .children(item.icon.clone().map(|icon| div().flex_none().child(icon)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .line_clamp(3)
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(if dim { color::muted() } else { color::text() }))
-                            .child(item.label.clone()),
-                    ),
-            )
-            .when(!badges.is_empty(), |this| {
-                this.child(div().mt_1().flex().flex_wrap().gap_2().children(badges))
-            })
-            .children(item.detail.clone().map(muted_line))
-            .children(progress)
-            .children(item.footer.clone().map(muted_line))
-            .when(clickable, |this| {
-                let view = view.to_string();
-                let clicked = item.clone();
-                this.cursor_pointer()
-                    .hover(|style| style.border_color(rgb(color::accent())))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.click_plugin_item(view.clone(), &clicked, revision, window, cx);
-                        cx.notify();
-                    }))
-            })
-            .when(!held.menu.is_empty(), |this| {
-                let entries: Vec<(String, PaletteCommand)> = held
-                    .menu
-                    .iter()
-                    .map(|entry| {
-                        (
-                            entry.title.clone(),
-                            PaletteCommand::PluginViewAction {
-                                view: view.to_string(),
-                                item_id: item.id.clone(),
-                                revision,
-                                action: entry.action.clone(),
-                            },
-                        )
-                    })
-                    .collect();
-                this.on_mouse_down(
-                    gpui::MouseButton::Right,
-                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                        this.open_menu(event.position, entries.clone(), cx);
-                    }),
+        let id = SharedString::from(format!("plugin-board-{view}-{column}-{place}"));
+        let card = if compact {
+            // Why one row: a low slot shows a few cards otherwise; the tone
+            // marks the state, and the first badge names the place.
+            let tone = item.tone.map(tone_color);
+            div()
+                .id(id)
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .px_2()
+                .py_0p5()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(color::border()))
+                .bg(rgb(color::panel()))
+                .text_sm()
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(3.))
+                        .h(px(14.))
+                        .rounded_sm()
+                        .bg(rgb(tone.unwrap_or_else(color::border))),
                 )
-            })
-            .when(held.movable, |this| {
-                let dragged = DraggedItem::new(view, &item.id, revision, &item.label);
-                let target = card_drop(column, &item.id);
-                let own_view = view.to_string();
-                let target_id = item.id.clone();
-                this.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-                    .drag_over::<DraggedItem>(|style, _, _, _| {
-                        style.border_color(rgb(color::accent()))
-                    })
-                    .on_drop(cx.listener(move |this, dragged: &DraggedItem, _, cx| {
-                        // Why stop here: the column under the card would
-                        // also take the drop, as a move to its end.
-                        cx.stop_propagation();
-                        if !dragged.drops_on(&own_view, Some(&target_id), revision) {
-                            return;
-                        }
-                        this.choose_plugin_item(
-                            own_view.clone(),
-                            dragged.item_id.clone(),
-                            Some(revision),
-                            None,
-                            Some(target.clone()),
-                        );
-                        cx.notify();
-                    }))
-            })
-            .into_any_element()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(rgb(if dim { color::muted() } else { color::text() }))
+                        .child(item.label.clone()),
+                )
+                // Why capped at 40%: a long badge must not take the title's room.
+                .children(
+                    badges
+                        .into_iter()
+                        .next()
+                        .map(|badge| badge.max_w(gpui::relative(0.4)).min_w_0().truncate()),
+                )
+        } else {
+            div()
+                .id(id)
+                .flex_none()
+                .flex()
+                .flex_col()
+                .px_2()
+                .py_1p5()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(color::border()))
+                .bg(rgb(color::panel()))
+                .text_sm()
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_1p5()
+                        .children(mark.map(|mark| mark.mt_1p5()))
+                        .children(item.icon.clone().map(|icon| div().flex_none().child(icon)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .line_clamp(3)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(if dim { color::muted() } else { color::text() }))
+                                .child(item.label.clone()),
+                        ),
+                )
+                .when(!badges.is_empty(), |this| {
+                    this.child(div().mt_1().flex().flex_wrap().gap_2().children(badges))
+                })
+                .children(item.detail.clone().map(muted_line))
+                .children(progress)
+                .children(item.footer.clone().map(muted_line))
+        };
+        card.when(clickable, |this| {
+            let view = view.to_string();
+            let clicked = item.clone();
+            this.cursor_pointer()
+                .hover(|style| style.border_color(rgb(color::accent())))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.click_plugin_item(view.clone(), &clicked, revision, window, cx);
+                    cx.notify();
+                }))
+        })
+        .when(!held.menu.is_empty(), |this| {
+            let entries: Vec<(String, PaletteCommand)> = held
+                .menu
+                .iter()
+                .map(|entry| {
+                    (
+                        entry.title.clone(),
+                        PaletteCommand::PluginViewAction {
+                            view: view.to_string(),
+                            item_id: item.id.clone(),
+                            revision,
+                            action: entry.action.clone(),
+                        },
+                    )
+                })
+                .collect();
+            this.on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                    this.open_menu(event.position, entries.clone(), cx);
+                }),
+            )
+        })
+        .when(held.movable, |this| {
+            let dragged = DraggedItem::new(view, &item.id, revision, &item.label);
+            let target = card_drop(column, &item.id);
+            let own_view = view.to_string();
+            let target_id = item.id.clone();
+            this.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                .drag_over::<DraggedItem>(|style, _, _, _| style.border_color(rgb(color::accent())))
+                .on_drop(cx.listener(move |this, dragged: &DraggedItem, _, cx| {
+                    // Why stop here: the column under the card would
+                    // also take the drop, as a move to its end.
+                    cx.stop_propagation();
+                    if !dragged.drops_on(&own_view, Some(&target_id), revision) {
+                        return;
+                    }
+                    this.choose_plugin_item(
+                        own_view.clone(),
+                        dragged.item_id.clone(),
+                        Some(revision),
+                        None,
+                        Some(target.clone()),
+                    );
+                    cx.notify();
+                }))
+        })
+        .into_any_element()
     }
 }
 

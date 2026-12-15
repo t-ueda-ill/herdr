@@ -8,9 +8,20 @@ type = "column"
 children = [
   { view = "builtin:title_bar" },
   { type = "row", resizable = true, children = [
-    { view = "builtin:sidebar" },
+    # Why not builtin:sidebar: it lists the agents too, and the board is
+    # their list here. The window draws this rail as well.
+    { type = "column", id = "rail", size = { px = 240 }, background = "rail", children = [
+      { view = "builtin:layer_switch" },
+      { type = "stack", id = "layer", children = [
+        { id = "spaces", view = "builtin:spaces" },
+        { id = "files", view = "builtin:files" },
+      ] },
+      { view = "builtin:usage" },
+    ] },
     { type = "column", children = [
-      { id = "board", view = "example.agent-desk.board", size = { cells = 14 }, min = { cells = 8 } },
+      # Why compact: the slot is low, and one-row cards show more of them;
+      # the page over the whole screen draws the full cards.
+      { id = "board", view = "example.agent-desk.board", options = { compact = true }, size = { cells = 10 }, min = { cells = 5 } },
       { view = "builtin:tabs" },
       { view = "builtin:main" },
     ] },

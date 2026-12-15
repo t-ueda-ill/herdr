@@ -1,0 +1,20 @@
+# The spaces over the files, both shown at once.
+title = "Spaces over files"
+
+[root]
+type = "column"
+children = [
+  { view = "builtin:title_bar" },
+  { type = "row", id = "window", resizable = true, children = [
+    { type = "column", id = "rail", size = { px = 280 }, min = 200, max = 520, background = "rail", border = { width = 1, color = "border", edges = ["right"] }, focus_group = "rail", children = [
+      { view = "builtin:spaces" },
+      { view = "builtin:files" },
+      { view = "builtin:usage" },
+    ] },
+    { type = "column", id = "work", children = [
+      { view = "builtin:tabs" },
+      { view = "builtin:main" },
+    ] },
+  ] },
+  { view = "builtin:status" },
+]

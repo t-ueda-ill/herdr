@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use crate::api::schema::InstalledPluginInfo;
 use crate::screen_layout::model::{BuiltinView, Client, NodeKind, ViewRef, WINDOW_TAKEN_KEYS};
-use crate::screen_layout::store::{read_layout, DEFAULT_NAME, PLUGIN_LAYOUT_MAX_BYTES};
+use crate::screen_layout::store::{
+    is_builtin_name, read_layout, DEFAULT_NAME, PLUGIN_LAYOUT_MAX_BYTES, PRESET_PREFIX,
+};
 
 const USAGE: &str = "usage: herdr layout list\n       herdr layout show <name>\n       herdr layout check <file|name>";
 
@@ -116,7 +118,7 @@ impl Sources<'_> {
                         // Why skipped: the clients' store skips it too, so
                         // a file named like the built-in layout never
                         // replaces it.
-                        (name != DEFAULT_NAME).then_some((name, path))
+                        (!is_builtin_name(&name)).then_some((name, path))
                     })
                     .collect()
             })
@@ -135,8 +137,14 @@ impl Sources<'_> {
                 .map(Path::to_path_buf)
                 .unwrap_or_default();
             for layout in &plugin.layouts {
+                let name = format!("{}.{}", plugin.plugin_id, layout.id);
+                // Why skipped: the clients' store skips it too, since the
+                // name is a built-in layout's.
+                if is_builtin_name(&name) {
+                    continue;
+                }
                 layouts.push((
-                    format!("{}.{}", plugin.plugin_id, layout.id),
+                    name,
                     layout.title.clone(),
                     root.clone(),
                     layout.file.clone(),
@@ -178,6 +186,9 @@ impl Sources<'_> {
         if name == DEFAULT_NAME {
             return Ok(crate::client::builtin_layout_text(self.config).to_string());
         }
+        if let Some((_, text)) = presets().find(|(preset, _)| preset == name) {
+            return Ok(text.to_string());
+        }
         if let Some((_, path)) = self.files().into_iter().find(|(file, _)| file == name) {
             return std::fs::read_to_string(&path)
                 .map_err(|err| format!("{}: {err}", path.display()));
@@ -193,6 +204,13 @@ impl Sources<'_> {
         };
         read_plugin_file(&root, &file).map_err(|message| format!("{name}: {message}"))
     }
+}
+
+/// The terminal's other built-in layouts, by their full names.
+fn presets() -> impl Iterator<Item = (String, &'static str)> {
+    crate::client::builtin_layout_presets()
+        .iter()
+        .map(|(name, text)| (format!("{PRESET_PREFIX}{name}"), *text))
 }
 
 /// Reads a plugin's layout file only from inside its folder, as the server
@@ -226,6 +244,13 @@ fn list(sources: &Sources<'_>) -> String {
         "{} {DEFAULT_NAME}\tbuilt-in\n",
         mark(DEFAULT_NAME)
     ));
+    for (name, text) in presets() {
+        let title = crate::screen_layout::parse::parse_layout(text)
+            .ok()
+            .and_then(|layout| layout.title)
+            .unwrap_or_default();
+        out.push_str(&format!("{} {name}\tbuilt-in \"{title}\"\n", mark(&name)));
+    }
     let files = sources.files();
     for (name, path) in &files {
         out.push_str(&format!("{} {name}\tfile {}\n", mark(name), path.display()));
@@ -455,6 +480,7 @@ children = [
         std::fs::create_dir_all(&plugin).expect("plugin");
         std::fs::write(layouts.join("review.toml"), GOOD).expect("file");
         std::fs::write(layouts.join("default.toml"), GOOD).expect("shadow file");
+        std::fs::write(layouts.join("herdr.focus.toml"), GOOD).expect("shadow preset");
         std::fs::write(plugin.join("side.toml"), GOOD).expect("plugin file");
         std::fs::write(dir.join("outside.toml"), GOOD).expect("outside file");
         let mut info: InstalledPluginInfo = serde_json::from_value(serde_json::json!({
@@ -488,6 +514,7 @@ children = [
             plugins: &plugins,
         };
         let listed = list(&sources);
+        let focus = sources.text_of("herdr.focus");
         let shown = (
             sources.text_of(DEFAULT_NAME),
             sources.text_of("review"),
@@ -498,6 +525,12 @@ children = [
         let _ = std::fs::remove_dir_all(&dir);
         assert!(listed.contains("* default\tbuilt-in"), "{listed}");
         assert!(!listed.contains("default\tfile"), "{listed}");
+        assert!(
+            listed.contains("  herdr.focus\tbuilt-in \"Focus\""),
+            "{listed}"
+        );
+        assert!(!listed.contains("herdr.focus\tfile"), "{listed}");
+        assert!(focus.expect("built-in focus").contains("title = \"Focus\""));
         assert!(listed.contains("  review\tfile "), "{listed}");
         assert!(listed.contains("  ex.side\tplugin \"Side\""), "{listed}");
         assert!(listed.contains("  builtin:agents\tterminal\n"), "{listed}");

@@ -17,4 +17,5 @@ pub fn new_store() -> LayoutStore {
         herdr::screen_layout::model::Client::Window,
         herdr::screen_layout::model::WINDOW_TAKEN_KEYS,
     )
+    .with_presets(super::defaults::PRESETS)
 }

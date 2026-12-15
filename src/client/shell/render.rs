@@ -282,49 +282,18 @@ pub(super) fn render_shell(
             &mut hits,
         );
     }
-    if layout.sidebar.width > 0 && state.files_layer && !state.sidebar_collapsed {
-        super::files_layer::render_files_layer_chrome(
-            buffer,
-            layout.sidebar,
-            snapshot,
-            state.endpoints,
-            state.active_endpoint_id,
-            config,
-            &mut hits,
-        );
-    } else if layout.sidebar.width > 0 {
-        if state.endpoints.len() > 1 {
-            if state.sidebar_collapsed {
-                super::endpoint_sidebar::render_collapsed(
-                    buffer,
-                    layout.sidebar,
-                    config,
-                    &mut state,
-                    &mut hits,
-                );
-            } else {
-                super::endpoint_sidebar::render_expanded(
-                    buffer,
-                    layout.sidebar,
-                    Some(snapshot),
-                    config,
-                    &mut state,
-                    &mut hits,
-                );
-            }
-        } else if state.sidebar_collapsed {
-            render_collapsed_sidebar(
+    if layout.sidebar.width > 0 {
+        if layout.sidebar_divider_on_left() {
+            render_sidebar_facing_left(
                 buffer,
                 layout.sidebar,
                 snapshot,
                 config,
-                state
-                    .selected_workspace_id
-                    .map(|target| target.workspace_id.as_str()),
+                &mut state,
                 &mut hits,
             );
         } else {
-            render_sidebar(
+            render_any_sidebar(
                 buffer,
                 layout.sidebar,
                 snapshot,
@@ -365,6 +334,88 @@ pub(super) fn render_shell(
         hits.pane_splits.clear();
     }
     hits
+}
+
+/// The sidebar the shell shows, by its kind.
+fn render_any_sidebar(
+    buffer: &mut Buffer,
+    area: Rect,
+    snapshot: &ClientShellSnapshot,
+    config: &ClientShellConfig,
+    state: &mut ShellRenderState<'_>,
+    hits: &mut ShellHitMap,
+) {
+    if state.files_layer && !state.sidebar_collapsed {
+        super::files_layer::render_files_layer_chrome(
+            buffer,
+            area,
+            snapshot,
+            state.endpoints,
+            state.active_endpoint_id,
+            config,
+            hits,
+        );
+    } else {
+        if state.endpoints.len() > 1 {
+            if state.sidebar_collapsed {
+                super::endpoint_sidebar::render_collapsed(buffer, area, config, state, hits);
+            } else {
+                super::endpoint_sidebar::render_expanded(
+                    buffer,
+                    area,
+                    Some(snapshot),
+                    config,
+                    state,
+                    hits,
+                );
+            }
+        } else if state.sidebar_collapsed {
+            render_collapsed_sidebar(
+                buffer,
+                area,
+                snapshot,
+                config,
+                state
+                    .selected_workspace_id
+                    .map(|target| target.workspace_id.as_str()),
+                hits,
+            );
+        } else {
+            render_sidebar(buffer, area, snapshot, config, state, hits);
+        }
+    }
+}
+
+/// A sidebar with the terminals on its left: its edge and the divider that
+/// sizes it go on its left side. Why drawn one column to the right into a
+/// scratch buffer: every sidebar draws its edge on its right, and this
+/// moves them all without each learning a second side; their hit rects
+/// come out where the cells land.
+fn render_sidebar_facing_left(
+    buffer: &mut Buffer,
+    area: Rect,
+    snapshot: &ClientShellSnapshot,
+    config: &ClientShellConfig,
+    state: &mut ShellRenderState<'_>,
+    hits: &mut ShellHitMap,
+) {
+    let shifted = Rect {
+        x: area.x.saturating_add(1),
+        ..area
+    };
+    let mut scratch = Buffer::empty(shifted);
+    render_any_sidebar(&mut scratch, shifted, snapshot, config, state, hits);
+    let target = area.intersection(buffer.area);
+    for y in target.y..target.bottom() {
+        for x in target.x.saturating_add(1)..target.right() {
+            buffer[(x, y)] = scratch[(x, y)].clone();
+        }
+    }
+    render_sidebar_background(buffer, Rect { width: 1, ..target }, &config.palette);
+    let edge = Rect::new(area.x, area.y, 1, area.height);
+    if !hits.sidebar_divider.is_empty() {
+        hits.sidebar_divider = edge;
+    }
 }
 
 pub(super) fn put_right_text(buffer: &mut Buffer, area: Rect, y: u16, text: &str, style: Style) {

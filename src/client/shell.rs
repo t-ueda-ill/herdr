@@ -321,6 +321,12 @@ pub(crate) fn terminal_layout_report(
 
 /// The built-in layout's text for the tab bar side `config` sets, as the
 /// terminal draws it and copies it.
+/// The terminal's built-in layouts besides the default, by name after
+/// `herdr.`.
+pub(crate) fn builtin_layout_presets() -> &'static [(&'static str, &'static str)] {
+    shell_layout::PRESETS
+}
+
 pub(crate) fn builtin_layout_text(config: &crate::config::Config) -> &'static str {
     match config.ui.tab_bar_position {
         crate::config::TabBarPositionConfig::Top => shell_layout::DEFAULT_TOP,

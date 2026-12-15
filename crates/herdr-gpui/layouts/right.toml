@@ -1,0 +1,25 @@
+# The spaces and the files on the right of the terminals.
+title = "Rail on the right"
+
+[root]
+type = "column"
+children = [
+  { view = "builtin:title_bar" },
+  { type = "row", id = "window", resizable = true, children = [
+    { type = "column", id = "work", children = [
+      { view = "builtin:tabs" },
+      { view = "builtin:main" },
+    ] },
+    { type = "column", id = "rail", size = { px = 280 }, min = 200, max = 520, background = "rail", border = { width = 1, color = "border", edges = ["left"] }, focus_group = "rail", children = [
+      { view = "builtin:layer_switch" },
+      { type = "stack", id = "layer", active = "spaces", children = [
+        { type = "column", id = "spaces", children = [
+          { view = "builtin:spaces" },
+          { view = "builtin:usage" },
+        ] },
+        { id = "files", view = "builtin:files" },
+      ] },
+    ] },
+  ] },
+  { view = "builtin:status" },
+]

@@ -315,6 +315,8 @@ pub struct SlotOptions {
     pub vertical: bool,
     /// Marks each space with these colours in turn.
     pub colors: Vec<u32>,
+    /// Draws a plugin board's cards one row each, for a low slot.
+    pub compact: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -933,6 +935,9 @@ fn check_options(view: &ViewRef, options: &SlotOptions, at: &str, errors: &mut V
     }
     if !options.colors.is_empty() && builtin != Some(BuiltinView::Spaces) {
         errors.push(format!("{at}: colors suits builtin:spaces"));
+    }
+    if options.compact && builtin.is_some() {
+        errors.push(format!("{at}: compact suits plugin views"));
     }
 }
 
