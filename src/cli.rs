@@ -26,6 +26,7 @@ mod completion;
 mod container;
 pub(crate) mod directory;
 mod integration;
+mod layout;
 mod log;
 mod machine;
 pub(crate) mod notification;
@@ -56,6 +57,8 @@ pub(crate) const AGENT_HELP_FOOTER: &str = concat!(
     "Are you an AI? Use these resources ONLY IF your task specifically asks you to:\n",
     "  Control Herdr panes, agents, or workspaces:\n",
     "    SKIP if a Herdr skill is already in your context. Otherwise run: herdr --skill\n",
+    "  Write a screen layout for the terminal or window:\n",
+    "    run: herdr --skill, then check your file with: herdr layout check <file>\n",
     "  Help a human understand or set up Herdr, or debug a problem with it:\n",
     "    read the source and docs: https://github.com/herdrdev/herdr",
 );
@@ -149,6 +152,7 @@ pub fn maybe_run(args: &[String]) -> std::io::Result<CommandOutcome> {
         "integration" => integration::run_integration_command(&args[2..])?,
         "skill" => skill::run_skill_command(&args[2..])?,
         "log" => log::run_log_command(&args[2..])?,
+        "layout" => layout::run_layout_command(&args[2..])?,
         "session" => run_session_command(&args[2..])?,
         _ => return Ok(CommandOutcome::NotCli),
     };

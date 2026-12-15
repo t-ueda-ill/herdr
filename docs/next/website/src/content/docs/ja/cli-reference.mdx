@@ -673,6 +673,18 @@ herdr plugin pane close <pane_id>
 
 `--env KEY=VALUE` はプロセスを起動するコマンドで繰り返し指定できます。新しく起動されるプロセスにのみ適用されます。`HERDR_SOCKET_PATH`、`HERDR_BIN_PATH`、`HERDR_ENV`、`HERDR_WORKSPACE_ID`、`HERDR_TAB_ID`、`HERDR_PANE_ID`、`HERDR_PLUGIN_ID`、`HERDR_PLUGIN_ROOT`、`HERDR_PLUGIN_CONFIG_DIR`、`HERDR_PLUGIN_STATE_DIR`、`HERDR_PLUGIN_ENTRYPOINT_ID`、`HERDR_PLUGIN_CONTEXT_JSON` のような Herdr 管理の変数は、呼び出し側が与えた環境変数と衝突した場合も権威を保ちます。
 
+## 画面レイアウト
+
+設定フォルダーとプラグインの登録を読むだけで、サーバーは要りません。
+
+```bash
+herdr layout list
+herdr layout show NAME
+herdr layout check FILE|NAME
+```
+
+`list` は、ターミナルで描けるレイアウト（組み込みの `default`、Herdr の設定フォルダーの `layouts/` にあるファイル、有効なプラグインのレイアウト。`[ui] layout` が指すものに `*`）、組み込みのビューと、それぞれを描くクライアント、レイアウトに書けるプラグインのビューを出します。`show` はレイアウトの TOML を出します。`check` はファイルか名前で指したレイアウトをターミナルと herdr-gpui と同じように読み、`ok` かクライアントごとのエラー、それぞれが使わない部品、herdr の `[keys]` が残すキー、有効なプラグインにないビューを出します。どちらかのクライアントが読めないときは終了コード 1 で終わります。ファイルの書き方は[ビューとレイアウト](/ja/docs/plugins#ビューとレイアウト)を見てください。
+
 ## 読み取りソース
 
 | ソース | 意味 |

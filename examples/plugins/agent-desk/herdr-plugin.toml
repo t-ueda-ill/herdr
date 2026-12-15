@@ -1,9 +1,12 @@
 # A sample plugin that turns herdr's own state into views: every agent with
 # its status (click one to focus it), and the recent commits of the focused
-# pane's folder. Its layout moves the spaces to the right and draws the
+# pane's folder, and an agent board that sorts the agents into columns by
+# state. Its desk layout moves the spaces to the right and draws the
 # terminal as a card. Needs `jq`. Link it with
 # `herdr plugin link examples/plugins/agent-desk`, then choose
-# "Layout: Agent desk" in herdr-gpui's command palette.
+# "Layout: Agent desk" in herdr-gpui's command palette. In the terminal,
+# set `[ui] layout = "example.agent-desk.board"` or pick it from
+# "layouts" in the menu.
 id = "example.agent-desk"
 name = "Agent desk"
 version = "0.1.0"
@@ -33,7 +36,44 @@ command = ["sh", "commits.sh"]
 events = ["pane.focused", "workspace.focused"]
 interval_seconds = 20
 
+[[views]]
+id = "needs-you"
+title = "Needs you"
+command = ["sh", "board.sh", "blocked"]
+events = ["pane.agent_status_changed", "pane.agent_detected", "pane.closed", "workspace.renamed", "tab.renamed"]
+interval_seconds = 30
+on_select = "focus"
+
+[[views]]
+id = "done"
+title = "Done"
+command = ["sh", "board.sh", "done"]
+events = ["pane.agent_status_changed", "pane.agent_detected", "pane.closed", "workspace.renamed", "tab.renamed"]
+interval_seconds = 30
+on_select = "focus"
+
+[[views]]
+id = "working"
+title = "Working"
+command = ["sh", "board.sh", "working"]
+events = ["pane.agent_status_changed", "pane.agent_detected", "pane.closed", "workspace.renamed", "tab.renamed"]
+interval_seconds = 30
+on_select = "focus"
+
+[[views]]
+id = "idle"
+title = "Idle"
+command = ["sh", "board.sh", "idle"]
+events = ["pane.agent_status_changed", "pane.agent_detected", "pane.closed", "workspace.renamed", "tab.renamed"]
+interval_seconds = 30
+on_select = "focus"
+
 [[layouts]]
 id = "desk"
 title = "Agent desk"
 file = "layouts/desk.toml"
+
+[[layouts]]
+id = "board"
+title = "Agent board"
+file = "layouts/board.toml"

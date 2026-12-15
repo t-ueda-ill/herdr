@@ -1,6 +1,6 @@
 ---
 name: herdr
-description: "Control Herdr, a terminal multiplexer for coding agents. Use only when the user explicitly mentions Herdr or asks to use Herdr to inspect or control panes, tabs, workspaces, commands, or another agent. Do not use merely because a task could benefit from a background terminal, delegation, or parallel work. Requires HERDR_ENV=1."
+description: "Control Herdr, a terminal multiplexer for coding agents. Use only when the user explicitly mentions Herdr or asks to use Herdr to inspect or control panes, tabs, workspaces, commands, or another agent, or to write a Herdr screen layout. Do not use merely because a task could benefit from a background terminal, delegation, or parallel work. Control commands require HERDR_ENV=1; writing a screen layout does not."
 ---
 
 # Herdr
@@ -13,7 +13,7 @@ Before issuing any control command, verify that this agent is running inside a H
 test "${HERDR_ENV:-}" = 1
 ```
 
-If the check fails, say that you are not running inside Herdr and stop. Do not inspect or control the focused Herdr session from outside Herdr.
+If the check fails, say that you are not running inside Herdr and stop. Do not inspect or control the focused Herdr session from outside Herdr. The one exception is writing a screen layout: `herdr layout` only reads local files, so follow "Write a screen layout" below without the check.
 
 When the check passes, the `herdr` binary in `PATH` talks to the current session. Use it to inspect neighboring work, create terminal layout, start agents and commands, read output, and wait for state changes.
 
@@ -38,6 +38,7 @@ herdr notification
 herdr integration
 herdr session
 herdr machine
+herdr layout
 ```
 
 Do not run bare `herdr` for discovery; it launches or attaches the TUI. Do not probe a mutating nested command by omitting arguments. Commands such as `herdr workspace create` are valid with defaults and will execute.
@@ -200,6 +201,39 @@ Use `--format ansi` when colors and terminal styling are evidence. Otherwise use
 `--lines` asks Herdr for more rows from the pane's available screen and host scrollback. Alternate-screen rows do not enter ordinary host scrollback. For supported idle agents, Herdr can collect application-owned history and restore the viewport afterward, but not every application or response can be recovered this way.
 
 If a larger recent read still does not reveal the completed response, ask the agent to write it as Markdown in a temporary directory and reply only with the file path, then read that file on the same machine. Use this only as a fallback; do not request file output in the initial prompt.
+
+## Write a screen layout
+
+A screen layout is a TOML file that arranges Herdr's own parts: the sidebar, the tabs, the terminals, and plugin views. It is not pane topology; use pane commands for that. `herdr layout` reads the config folder and needs no server or `HERDR_ENV`.
+
+```bash
+herdr layout list              # layouts, built-in views, and plugin views a layout can name
+herdr layout show default      # a layout's TOML, as a start
+herdr layout check FILE        # read it as the terminal and the window do
+```
+
+Start from `herdr layout show`, write the file, then run `herdr layout check FILE` until it says `ok`. It exits 1 on an error and names the parts each client leaves out and the keys herdr's `[keys]` keep. The terminal reads `layouts/<name>.toml` in Herdr's config folder (`herdr layout list` prints the folder) when `[ui] layout = "<name>"` names it. herdr-gpui reads `herdr-gpui/layouts/<name>.toml` beside its `settings.json`.
+
+```toml
+title = "Review"
+
+[root]
+type = "row"                                  # row, column, or stack
+children = [
+  { view = "builtin:sidebar", size = { cells = 28 } },
+  { type = "column", children = [{ view = "builtin:tabs" }, { view = "builtin:main" }] },
+  { view = "example.gallery.prs", size = { weight = 1 }, min = { cells = 24 } },
+]
+
+[prefix_keys]                                 # the terminal's, after its prefix key
+"u" = "overlay:prs-page"
+
+[[overlays]]
+id = "prs-page"
+root = { view = "example.gallery.prs" }
+```
+
+Rules the check enforces: `builtin:main` once, each other built-in view at most once, a `stack` needs an `id`, an overlay holds plugin views only, and `keys` need Cmd or Super, or Shift with Ctrl or Alt. Commands are `layout:<name>`, `layout:next`, `overlay:<id>`, `stack:<stack>/<child>`, and `collapse:<stack>`. The full reference is the "Views and layouts" section of the plugins docs.
 
 ## Safety and coordination rules
 
