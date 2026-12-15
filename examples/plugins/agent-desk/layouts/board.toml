@@ -16,12 +16,13 @@ children = [
         { id = "spaces", view = "builtin:spaces" },
         { id = "files", view = "builtin:files" },
       ] },
-      { view = "builtin:usage" },
     ] },
     { type = "column", children = [
-      # Why compact: the slot is low, and one-row cards show more of them;
-      # the page over the whole screen draws the full cards.
-      { id = "board", view = "example.agent-desk.board", options = { compact = true }, size = { cells = 10 }, min = { cells = 5 } },
+      # The board beside each agent's usage, over the terminals.
+      { type = "row", id = "top", size = { cells = 14 }, min = { cells = 8 }, children = [
+        { id = "board", view = "example.agent-desk.board" },
+        { id = "usage", view = "builtin:usage", size = { cells = 30 } },
+      ] },
       { view = "builtin:tabs" },
       { view = "builtin:main" },
     ] },
