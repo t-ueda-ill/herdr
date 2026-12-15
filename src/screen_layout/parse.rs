@@ -706,6 +706,16 @@ children = [
                 ("example.agent-desk".to_string(), "commits".to_string()),
             ]
         );
+        let board = parse_layout(include_str!(
+            "../../examples/plugins/agent-desk/layouts/board.toml"
+        ))
+        .expect("the agent board layout reads");
+        let columns: Vec<String> = board
+            .shown_plugin_views(&Showing::PLAIN)
+            .into_iter()
+            .map(|(_, view)| view)
+            .collect();
+        assert_eq!(columns, ["needs-you", "done", "working", "idle"]);
     }
 
     /// The gallery sample's layouts, by file name.

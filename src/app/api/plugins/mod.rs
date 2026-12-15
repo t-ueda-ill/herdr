@@ -3235,7 +3235,7 @@ command = ["sh", "-c", "echo nope >&2; exit 3"]
     fn the_sample_plugins_link_without_warnings() {
         for (folder, views, layout) in [
             ("board-views", 2, "layouts/review.toml"),
-            ("agent-desk", 2, "layouts/desk.toml"),
+            ("agent-desk", 6, "layouts/desk.toml"),
             ("gallery", 5, "layouts/card-table.toml"),
         ] {
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3245,7 +3245,10 @@ command = ["sh", "-c", "echo nope >&2; exit 3"]
                 load_plugin_manifest(&root.display().to_string(), true).expect("sample links");
             assert_eq!(plugin.warnings, Vec::<String>::new(), "{folder}");
             assert_eq!(plugin.views.len(), views, "{folder}");
-            assert_eq!(plugin.layouts[0].file, layout);
+            assert!(
+                plugin.layouts.iter().any(|held| held.file == layout),
+                "{folder}"
+            );
         }
     }
 
