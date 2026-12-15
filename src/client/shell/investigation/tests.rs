@@ -182,6 +182,46 @@ fn investigation_outer_tab_navigation_never_changes_terminal_identity() {
 }
 
 #[test]
+fn tab_keys_with_the_files_shown_move_between_the_terminals_tabs_only() {
+    use crate::api::schema::Method;
+    use crate::input::KeybindAction;
+    let mut state = state();
+    let snapshot = state.snapshot.as_deref().expect("snapshot");
+    let workspace = snapshot.focused_workspace_id.clone();
+    let terminals: Vec<String> = snapshot
+        .tabs
+        .iter()
+        .filter(|t| Some(&t.workspace_id) == workspace.as_ref())
+        .map(|t| t.tab_id.clone())
+        .collect();
+    let focused = terminals
+        .iter()
+        .position(|id| Some(id) == snapshot.focused_tab_id.as_ref())
+        .unwrap_or(0);
+    state.workbench.visible = true;
+
+    for (action, step) in [
+        (KeybindAction::NextTab, 1),
+        (KeybindAction::PreviousTab, -1),
+    ] {
+        let mut outcome = ClientShellInput::default();
+        assert!(state.investigation_terminal_action(action, &mut outcome));
+        let expected =
+            &terminals[(focused as isize + step).rem_euclid(terminals.len() as isize) as usize];
+        assert!(
+            outcome.actions.iter().any(|a| matches!(
+                a,
+                ClientShellAction::Endpoint { request, .. }
+                    if matches!(&request.method, Method::TabFocus(t) if &t.tab_id == expected)
+            )),
+            "{action:?}"
+        );
+        assert!(!state.workbench.visible, "{action:?} shows the terminals");
+        state.workbench.visible = true;
+    }
+}
+
+#[test]
 fn investigation_reopened_replace_preview_rejects_prior_prepare_generation() {
     use crate::api::schema::{FileDocument, ResponseResult};
     let mut state = state();
@@ -264,7 +304,9 @@ fn investigation_frame_snapshot() {
         std::fs::write(path, rows.join("\n")).unwrap();
     }
     assert!(state.hits.panes.is_empty());
-    assert!(!state.investigation_hits.tabs.is_empty());
+    let text: String = frame.cells.iter().map(|c| c.symbol.as_str()).collect();
+    assert!(!text.contains('◈'), "no tab of the files in the tab bar");
+    assert!(!state.investigation_hits.terminal_tabs.is_empty());
 }
 
 #[test]
@@ -1463,7 +1505,6 @@ mod offhost {
         state.set_pane_surface(crate::client::shell::tests::surface());
         let frame = state.compose(120, 32).expect("composed investigation");
         let text: String = frame.cells.iter().map(|c| c.symbol.as_str()).collect();
-        assert!(text.contains("app@devbox:work"), "tab label");
         assert!(text.contains("app@devbox:/work"), "header path");
     }
 
@@ -5760,53 +5801,6 @@ mod files_menu {
         let area = menu_box(&mut state);
         assert_eq!(area.y, button.bottom(), "drawn under the button");
         assert!(area.x <= button.x && area.right() <= COLS);
-    }
-
-    #[test]
-    fn right_clicking_a_files_tab_activates_it_and_opens_its_files_wide_menu() {
-        let mut state = composed();
-        let sibling = super::state().workbench.tabs.remove(0);
-        state.workbench.tabs.push(sibling);
-        state.compose(COLS, ROWS).expect("composed two tabs");
-        let (rect, _) = *state
-            .investigation_hits
-            .tabs
-            .iter()
-            .find(|(_, index)| *index == 1)
-            .expect("second files tab drawn");
-
-        mouse(&mut state, MouseButton::Right, rect.x + 1, rect.y);
-
-        assert_eq!(state.workbench.active, Some(1));
-        assert_eq!(
-            menu(&state),
-            Some((
-                MenuTarget::Tree,
-                MenuPlacement::Pointer {
-                    x: rect.x + 1,
-                    y: rect.y
-                }
-            ))
-        );
-        assert!(state.overlay.is_none(), "no terminal tab menu");
-    }
-
-    #[test]
-    fn right_clicking_a_files_tab_keeps_an_open_confirmation() {
-        let mut state = composed();
-        state.investigation_mut().unwrap().dialog = Some(Dialog::Send {
-            path: "/repo/a.txt".into(),
-            pane: "pane_1".into(),
-            boot: "boot-1".into(),
-        });
-        let (rect, _) = state.investigation_hits.tabs[0];
-
-        mouse(&mut state, MouseButton::Right, rect.x + 1, rect.y);
-
-        assert!(matches!(
-            state.investigation().unwrap().dialog,
-            Some(Dialog::Send { .. })
-        ));
     }
 
     #[test]
