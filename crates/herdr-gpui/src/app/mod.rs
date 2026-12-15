@@ -42,6 +42,7 @@ mod overlay;
 mod palette;
 mod panes;
 mod pickers;
+mod plugin_board;
 mod plugin_items;
 mod plugin_views;
 mod preview;

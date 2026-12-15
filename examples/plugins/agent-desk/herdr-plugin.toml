@@ -1,7 +1,7 @@
 # A sample plugin that turns herdr's own state into views: every agent with
 # its status (click one to focus it), and the recent commits of the focused
-# pane's folder, and an agent board that sorts the agents into columns by
-# state. Its desk layout moves the spaces to the right and draws the
+# pane's folder, and a board that sorts the agents and their tasks into
+# columns by state. Its desk layout moves the spaces to the right and draws the
 # terminal as a card. Needs `jq`. Link it with
 # `herdr plugin link examples/plugins/agent-desk`, then choose
 # "Layout: Agent desk" in herdr-gpui's command palette. In the terminal,
@@ -36,37 +36,21 @@ command = ["sh", "commits.sh"]
 events = ["pane.focused", "workspace.focused"]
 interval_seconds = 20
 
-[[views]]
-id = "needs-you"
-title = "Needs you"
-command = ["sh", "board.sh", "blocked"]
-events = ["pane.agent_status_changed", "pane.agent_detected", "pane.closed", "workspace.renamed", "tab.renamed"]
-interval_seconds = 30
-on_select = "focus"
+[[actions]]
+id = "move"
+title = "Move card"
+command = ["sh", "move.sh"]
 
 [[views]]
-id = "done"
-title = "Done"
-command = ["sh", "board.sh", "done"]
-events = ["pane.agent_status_changed", "pane.agent_detected", "pane.closed", "workspace.renamed", "tab.renamed"]
-interval_seconds = 30
+id = "board"
+title = "Agent board"
+kind = "board"
+command = ["sh", "board.sh"]
+events = ["pane.agent_status_changed", "pane.agent_detected", "pane.closed", "workspace.renamed"]
+# Why short: task states change without an event a view can follow.
+interval_seconds = 5
 on_select = "focus"
-
-[[views]]
-id = "working"
-title = "Working"
-command = ["sh", "board.sh", "working"]
-events = ["pane.agent_status_changed", "pane.agent_detected", "pane.closed", "workspace.renamed", "tab.renamed"]
-interval_seconds = 30
-on_select = "focus"
-
-[[views]]
-id = "idle"
-title = "Idle"
-command = ["sh", "board.sh", "idle"]
-events = ["pane.agent_status_changed", "pane.agent_detected", "pane.closed", "workspace.renamed", "tab.renamed"]
-interval_seconds = 30
-on_select = "focus"
+on_move = "move"
 
 [[layouts]]
 id = "desk"

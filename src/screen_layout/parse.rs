@@ -710,12 +710,10 @@ children = [
             "../../examples/plugins/agent-desk/layouts/board.toml"
         ))
         .expect("the agent board layout reads");
-        let columns: Vec<String> = board
-            .shown_plugin_views(&Showing::PLAIN)
-            .into_iter()
-            .map(|(_, view)| view)
-            .collect();
-        assert_eq!(columns, ["needs-you", "done", "working", "idle"]);
+        assert_eq!(
+            board.shown_plugin_views(&Showing::PLAIN),
+            vec![("example.agent-desk".to_string(), "board".to_string())]
+        );
     }
 
     /// The gallery sample's layouts, by file name.

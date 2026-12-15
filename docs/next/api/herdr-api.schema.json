@@ -13373,6 +13373,54 @@
           ],
           "type": "object"
         },
+        "PluginViewColumn": {
+          "description": "One column of a board.",
+          "properties": {
+            "count": {
+              "description": "Drawn after the title; the number of cards when absent.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "empty": {
+              "description": "Drawn when the column holds no card.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "id": {
+              "description": "Names the column a card is dropped in, as `move_to.parent_id`;\nunique among the columns.",
+              "type": "string"
+            },
+            "items": {
+              "default": [],
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/PluginViewItem"
+              },
+              "type": "array"
+            },
+            "title": {
+              "type": "string"
+            },
+            "tone": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/PluginViewTone"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "id",
+            "title"
+          ],
+          "type": "object"
+        },
         "PluginViewContent": {
           "description": "What a view shows, as its command printed it with `\"schema\": 1`.",
           "oneOf": [
@@ -13480,6 +13528,26 @@
                 },
                 "kind": {
                   "const": "image",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "Columns side by side, each a list of cards.",
+              "properties": {
+                "columns": {
+                  "default": [],
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PluginViewColumn"
+                  },
+                  "type": "array"
+                },
+                "kind": {
+                  "const": "board",
                   "type": "string"
                 }
               },
@@ -13645,6 +13713,13 @@
                 "null"
               ]
             },
+            "footer": {
+              "description": "A muted last line of a board card, such as the command running now.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "icon": {
               "description": "A short glyph drawn before the label.",
               "type": [
@@ -13658,6 +13733,14 @@
             },
             "label": {
               "type": "string"
+            },
+            "progress": {
+              "description": "How far along the item is, from 0 to 1, drawn as a bar under a\nboard card's title.",
+              "format": "float",
+              "type": [
+                "number",
+                "null"
+              ]
             },
             "section": {
               "description": "A heading drawn above the item when it differs from the one before.",
@@ -13705,6 +13788,11 @@
             {
               "const": "image",
               "description": "One picture, or frames shown in turn.",
+              "type": "string"
+            },
+            {
+              "const": "board",
+              "description": "Columns of cards.",
               "type": "string"
             },
             {
