@@ -29,6 +29,10 @@ pub(super) enum ViewTarget {
     Item { id: String, index: usize },
     /// The fold mark of a tree item with children.
     Fold(String),
+    /// A board column, under its cards: a drop there lands last in it.
+    Column(String),
+    /// A ‹ or › mark that shows a board from this column on.
+    FirstColumn(usize),
 }
 
 /// What the user changed in a view that the server does not keep.
@@ -42,6 +46,10 @@ pub(super) struct ViewUi {
     /// Keys moved the highlight, so the next frame scrolls it into view.
     /// Why not every frame: the wheel must be free to leave it.
     pub(super) reveal: bool,
+    /// The first board column shown when not all fit.
+    pub(super) first_column: usize,
+    /// Cards scrolled past at the top of each board column, by column id.
+    pub(super) column_scroll: HashMap<String, usize>,
 }
 
 /// The rows a view draws: its items flattened in tree order.
@@ -120,11 +128,12 @@ pub(super) fn choosable_rows<'a>(content: &'a PluginViewContent, ui: &ViewUi) ->
         }
         PluginViewContent::Tree { items } => rows(items, true, &ui.toggled),
         PluginViewContent::Image { hotspots, .. } => hotspot_rows(hotspots),
+        PluginViewContent::Board { columns } => super::layout_board::board_rows(columns),
         PluginViewContent::Markdown { .. } | PluginViewContent::Unknown => Vec::new(),
     }
 }
 
-fn tone_color(tone: Option<PluginViewTone>, palette: &Palette) -> Color {
+pub(super) fn tone_color(tone: Option<PluginViewTone>, palette: &Palette) -> Color {
     match tone {
         Some(PluginViewTone::Ok) => palette.green,
         Some(PluginViewTone::Warn) => palette.yellow,
@@ -212,6 +221,9 @@ pub(super) fn render_view(
             render_buttons(buffer, body, draw.name, items, ui, palette, hits);
         }
         PluginViewContent::Markdown { text } => render_markdown(buffer, body, text, ui, palette),
+        PluginViewContent::Board { columns } => {
+            super::layout_board::render_board(buffer, body, draw.name, columns, ui, palette, hits);
+        }
         PluginViewContent::Image {
             frames,
             frame_ms,

@@ -21,6 +21,8 @@ pub enum PluginViewKind {
     Buttons,
     /// One picture, or frames shown in turn.
     Image,
+    /// Columns of cards.
+    Board,
     /// A kind a newer server knows; an older client shows it cannot draw it.
     #[serde(other)]
     Unknown,
@@ -58,12 +60,36 @@ pub enum PluginViewContent {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         hotspots: Vec<PluginViewHotspot>,
     },
+    /// Columns side by side, each a list of cards.
+    Board {
+        #[serde(default)]
+        columns: Vec<PluginViewColumn>,
+    },
     /// A kind a newer plugin printed; a client says it cannot draw it.
     #[serde(other)]
     Unknown,
 }
 
+/// One column of a board.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PluginViewColumn {
+    /// Names the column a card is dropped in, as `move_to.parent_id`;
+    /// unique among the columns.
+    pub id: String,
+    pub title: String,
+    /// Drawn after the title; the number of cards when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tone: Option<PluginViewTone>,
+    /// Drawn when the column holds no card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty: Option<String>,
+    #[serde(default)]
+    pub items: Vec<PluginViewItem>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PluginViewItem {
     /// Names the item to `plugin.view.select`; unique in the view, children
     /// included.
@@ -101,7 +127,18 @@ pub struct PluginViewItem {
     /// as `layout:<name>` or `overlay:<id>`; the server never reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
+    /// How far along the item is, from 0 to 1, drawn as a bar under a
+    /// board card's title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f32>,
+    /// A muted last line of a board card, such as the command running now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub footer: Option<String>,
 }
+
+// Why by hand: `progress` is a float, and the parser refuses NaN, so the
+// equality stays total.
+impl Eq for PluginViewItem {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct PluginViewBadge {
@@ -205,8 +242,24 @@ impl PluginViewContent {
             PluginViewContent::Image { hotspots, .. } => {
                 hotspots.iter().for_each(|spot| each(Choice::Hotspot(spot)));
             }
+            PluginViewContent::Board { columns } => {
+                columns
+                    .iter()
+                    .for_each(|column| walk(&column.items, &mut each));
+            }
             PluginViewContent::Markdown { .. } | PluginViewContent::Unknown => {}
         }
+    }
+
+    /// The id of the board column that holds the card `id`.
+    pub fn column_of(&self, id: &str) -> Option<&str> {
+        let PluginViewContent::Board { columns } = self else {
+            return None;
+        };
+        columns
+            .iter()
+            .find(|column| column.items.iter().any(|item| item.id == id))
+            .map(|column| column.id.as_str())
     }
 
     /// Every item a choice can name, each without its children.
@@ -364,6 +417,26 @@ pub fn parse_plugin_view_output(stdout: &str) -> Result<PluginViewContent, Strin
     if let Some(id) = content.repeated_id() {
         return Err(format!("item id `{id}` is used twice"));
     }
+    if let PluginViewContent::Board { columns } = &content {
+        let mut seen = std::collections::HashSet::new();
+        if let Some(column) = columns.iter().find(|column| !seen.insert(&column.id)) {
+            return Err(format!("column id `{}` is used twice", column.id));
+        }
+    }
+    let mut bad_progress = None;
+    content.each_choice(|choice| {
+        if let Choice::Item(item) = choice {
+            let out = item
+                .progress
+                .is_some_and(|progress| !(0.0..=1.0).contains(&progress));
+            if out && bad_progress.is_none() {
+                bad_progress = Some(item.id.clone());
+            }
+        }
+    });
+    if let Some(id) = bad_progress {
+        return Err(format!("item `{id}`: progress must be from 0 to 1"));
+    }
     if let PluginViewContent::Image {
         frames, hotspots, ..
     } = &content
@@ -392,6 +465,52 @@ pub fn parse_plugin_view_output(stdout: &str) -> Result<PluginViewContent, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_board_reads_its_columns_and_finds_a_card_in_any_column() {
+        let content = parse_plugin_view_output(
+            r##"{"schema":1,"kind":"board","columns":[
+              {"id":"needs","title":"Needs you","tone":"bad","items":[{"id":"a","label":"A","progress":0.5,"footer":"claude · 3m"}]},
+              {"id":"done","title":"Done","count":"12","empty":"nothing yet","items":[]}
+            ]}"##,
+        )
+        .expect("a board reads");
+        let PluginViewContent::Board { columns } = &content else {
+            panic!("a board: {content:?}");
+        };
+        assert_eq!(columns.len(), 2);
+        assert_eq!(columns[0].tone, Some(PluginViewTone::Bad));
+        assert_eq!(columns[1].count.as_deref(), Some("12"));
+        assert_eq!(columns[1].empty.as_deref(), Some("nothing yet"));
+        let card = content.choice("a").expect("the card is a choice");
+        assert_eq!(card.progress, Some(0.5));
+        assert_eq!(card.footer.as_deref(), Some("claude · 3m"));
+        assert_eq!(content.choices().len(), 1);
+        assert_eq!(content.column_of("a"), Some("needs"));
+        assert_eq!(content.column_of("zz"), None);
+    }
+
+    #[test]
+    fn a_board_refuses_a_card_or_column_id_used_twice_and_a_progress_outside_0_to_1() {
+        let twice_card = parse_plugin_view_output(
+            r#"{"schema":1,"kind":"board","columns":[
+              {"id":"x","title":"X","items":[{"id":"a","label":"A"}]},
+              {"id":"y","title":"Y","items":[{"id":"a","label":"A"}]}]}"#,
+        );
+        assert_eq!(twice_card, Err("item id `a` is used twice".to_string()));
+        let twice_column = parse_plugin_view_output(
+            r#"{"schema":1,"kind":"board","columns":[
+              {"id":"x","title":"X","items":[]},{"id":"x","title":"Y","items":[]}]}"#,
+        );
+        assert_eq!(twice_column, Err("column id `x` is used twice".to_string()));
+        let progress = parse_plugin_view_output(
+            r#"{"schema":1,"kind":"list","items":[{"id":"a","label":"A","progress":1.5}]}"#,
+        );
+        assert_eq!(
+            progress,
+            Err("item `a`: progress must be from 0 to 1".to_string())
+        );
+    }
 
     #[test]
     fn a_list_reads_with_its_items() {

@@ -296,10 +296,30 @@ pub(super) fn drop_target(target: &PluginViewItem, tree: bool) -> PluginViewMove
 #[derive(Clone)]
 pub(super) struct DraggedItem {
     view: String,
-    item_id: String,
+    pub(super) item_id: String,
     /// The view's revision when the drag began.
     revision: u64,
     label: String,
+}
+
+impl DraggedItem {
+    pub(super) fn new(view: &str, item_id: &str, revision: u64, label: &str) -> Self {
+        DraggedItem {
+            view: view.to_string(),
+            item_id: item_id.to_string(),
+            revision,
+            label: label.to_string(),
+        }
+    }
+
+    /// Whether a drop on `target` (an item, or `None` for the space past
+    /// them) of `view`, drawn from `revision`, moves this item.
+    /// Why other views' items are refused: the move action knows only its
+    /// own view's ids. Why a drag across a refresh is dropped: the items
+    /// may no longer be the ones it began on.
+    pub(super) fn drops_on(&self, view: &str, target: Option<&str>, revision: u64) -> bool {
+        self.view == view && target != Some(self.item_id.as_str()) && self.revision == revision
+    }
 }
 
 impl Render for DraggedItem {
@@ -324,7 +344,7 @@ pub(super) fn tone_color(tone: PluginViewTone) -> u32 {
     }
 }
 
-fn parse_hex(text: &str) -> Option<u32> {
+pub(super) fn parse_hex(text: &str) -> Option<u32> {
     let hex = text.strip_prefix('#')?;
     (hex.len() == 6)
         .then(|| u32::from_str_radix(hex, 16).ok())
@@ -358,7 +378,7 @@ impl HerdrApp {
 
     /// A click on an item: its client command when it has one, else the
     /// server's action.
-    fn click_plugin_item(
+    pub(super) fn click_plugin_item(
         &mut self,
         view: String,
         item: &PluginViewItem,
@@ -524,12 +544,7 @@ impl HerdrApp {
                         )
                     })
                     .when(held.movable, |this| {
-                        let dragged = DraggedItem {
-                            view: view.to_string(),
-                            item_id: item.id.clone(),
-                            revision,
-                            label: item.label.clone(),
-                        };
+                        let dragged = DraggedItem::new(view, &item.id, revision, &item.label);
                         let target = drop_target(item, tree);
                         let own_view = view.to_string();
                         let target_id = item.id.clone();
@@ -538,14 +553,7 @@ impl HerdrApp {
                                 style.bg(rgb(color::selected()))
                             })
                             .on_drop(cx.listener(move |this, dragged: &DraggedItem, _, cx| {
-                                // Why other views' items are refused: the move
-                                // action knows only its own view's ids.
-                                // Why a drag across a refresh is dropped: the
-                                // rows may no longer be the ones it began on.
-                                if dragged.view != own_view
-                                    || dragged.item_id == target_id
-                                    || dragged.revision != revision
-                                {
+                                if !dragged.drops_on(&own_view, Some(&target_id), revision) {
                                     return;
                                 }
                                 this.choose_plugin_item(

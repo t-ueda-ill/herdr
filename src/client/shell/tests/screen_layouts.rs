@@ -1,8 +1,8 @@
 use super::*;
 use crate::api::schema::{
-    Method, PluginLayoutInfo, PluginViewContent, PluginViewItem, PluginViewMenuEntry,
-    PluginViewMoveTarget, PluginViewSelectParams, PluginViewSnapshot, PluginViewState,
-    ResponseResult,
+    Method, PluginLayoutInfo, PluginViewColumn, PluginViewContent, PluginViewItem,
+    PluginViewMenuEntry, PluginViewMoveTarget, PluginViewSelectParams, PluginViewSnapshot,
+    PluginViewState, ResponseResult,
 };
 use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEventKind};
 
@@ -420,6 +420,168 @@ fn a_dragged_item_drops_into_a_tree_group_or_before_an_item() {
         Some(PluginViewMoveTarget {
             parent_id: None,
             before_id: Some("b".into()),
+        })
+    );
+}
+
+#[test]
+fn a_card_dragged_to_another_column_drops_before_a_card_or_last_in_the_column() {
+    const BOARD: &str = r#"[root]
+type = "row"
+children = [
+  { type = "column", children = [ { view = "builtin:tabs" }, { view = "builtin:main" } ] },
+  { view = "ex.queue", size = { cells = 54 } },
+]
+"#;
+    let card = |id: &str| PluginViewItem {
+        id: id.into(),
+        label: id.into(),
+        ..PluginViewItem::default()
+    };
+    let column = |id: &str, items: Vec<PluginViewItem>| PluginViewColumn {
+        id: id.into(),
+        title: id.into(),
+        items,
+        ..PluginViewColumn::default()
+    };
+    let mut view = queue_view();
+    view.movable = true;
+    view.content = Some(PluginViewContent::Board {
+        columns: vec![
+            column("todo", vec![card("a1"), card("a2")]),
+            column("doing", Vec::new()),
+            column("done", vec![card("c1")]),
+        ],
+    });
+    let mut state = state_choosing("ex.desk");
+    give_plugin_layout(&mut state, "ex.desk", BOARD);
+    let active = state.active_endpoint_id.clone();
+    state.set_endpoint_methods_for(
+        &active,
+        Some(vec!["plugin.view.read".into(), "plugin.view.select".into()]),
+    );
+    state.receive_plugin_view("ex.queue", Ok(ResponseResult::PluginView { view }));
+    state.compose(100, 30).expect("compose");
+    let drag = |state: &mut ClientShellState, from: Rect, to: (u16, u16)| {
+        selects(&mouse(
+            state,
+            &[
+                (
+                    MouseEventKind::Down(MouseButton::Left),
+                    from.x + 2,
+                    from.y + 1,
+                ),
+                (MouseEventKind::Drag(MouseButton::Left), to.0, to.1),
+                (MouseEventKind::Up(MouseButton::Left), to.0, to.1),
+            ],
+        ))
+    };
+    let (a1, c1) = (item_at(&state, "a1"), item_at(&state, "c1"));
+    let before = drag(&mut state, a1, (c1.x + 2, c1.y + 1));
+    assert_eq!(before[0].item_id, "a1");
+    assert_eq!(
+        before[0].move_to,
+        Some(PluginViewMoveTarget {
+            parent_id: Some("done".into()),
+            before_id: Some("c1".into()),
+        })
+    );
+    let doing = state
+        .layout_view_hits
+        .iter()
+        .find(|hit| hit.target == super::super::layout_views::ViewTarget::Column("doing".into()))
+        .expect("the empty column is a drop place")
+        .rect;
+    let a2 = item_at(&state, "a2");
+    let last = drag(&mut state, a2, (doing.x + 2, doing.y + 5));
+    assert_eq!(
+        last[0].move_to,
+        Some(PluginViewMoveTarget {
+            parent_id: Some("doing".into()),
+            before_id: None,
+        })
+    );
+}
+
+#[test]
+fn a_card_held_over_the_next_mark_of_a_narrow_board_reaches_the_next_column() {
+    const NARROW: &str = r#"[root]
+type = "row"
+children = [
+  { type = "column", children = [ { view = "builtin:tabs" }, { view = "builtin:main" } ] },
+  { view = "ex.queue", size = { cells = 24 } },
+]
+"#;
+    let card = |id: &str| PluginViewItem {
+        id: id.into(),
+        label: id.into(),
+        ..PluginViewItem::default()
+    };
+    let mut view = queue_view();
+    view.movable = true;
+    view.content = Some(PluginViewContent::Board {
+        columns: vec![
+            PluginViewColumn {
+                id: "todo".into(),
+                title: "todo".into(),
+                items: vec![card("a1")],
+                ..PluginViewColumn::default()
+            },
+            PluginViewColumn {
+                id: "doing".into(),
+                title: "doing".into(),
+                ..PluginViewColumn::default()
+            },
+        ],
+    });
+    let mut state = state_choosing("ex.desk");
+    give_plugin_layout(&mut state, "ex.desk", NARROW);
+    let active = state.active_endpoint_id.clone();
+    state.set_endpoint_methods_for(
+        &active,
+        Some(vec!["plugin.view.read".into(), "plugin.view.select".into()]),
+    );
+    state.receive_plugin_view("ex.queue", Ok(ResponseResult::PluginView { view }));
+    state.compose(100, 30).expect("compose");
+    let hit = |state: &ClientShellState, target: super::super::layout_views::ViewTarget| {
+        state
+            .layout_view_hits
+            .iter()
+            .find(|hit| hit.target == target)
+            .map(|hit| hit.rect)
+    };
+    let next = hit(
+        &state,
+        super::super::layout_views::ViewTarget::FirstColumn(1),
+    )
+    .expect("the › mark");
+    let a1 = item_at(&state, "a1");
+    mouse(
+        &mut state,
+        &[
+            (MouseEventKind::Down(MouseButton::Left), a1.x + 2, a1.y + 1),
+            (MouseEventKind::Drag(MouseButton::Left), next.x, next.y),
+        ],
+    );
+    state.compose(100, 30).expect("compose after paging");
+    let doing = hit(
+        &state,
+        super::super::layout_views::ViewTarget::Column("doing".into()),
+    )
+    .expect("the next column shows while the card is held");
+    let sent = selects(&mouse(
+        &mut state,
+        &[(
+            MouseEventKind::Up(MouseButton::Left),
+            doing.x + 2,
+            doing.y + 3,
+        )],
+    ));
+    assert_eq!(
+        sent[0].move_to,
+        Some(PluginViewMoveTarget {
+            parent_id: Some("doing".into()),
+            before_id: None,
         })
     );
 }

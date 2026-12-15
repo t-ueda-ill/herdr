@@ -1,30 +1,19 @@
-# The agents sorted into columns by state over the terminals: the ones
-# waiting for you first, then the finished ones, the working ones and the
-# idle ones. A click on an agent focuses it. The board also opens over the
-# whole screen.
+# The agents and their tasks sorted into columns by state, over the
+# terminals. A click on a card focuses its agent; a waiting task dropped on
+# Stalled is cancelled. The board also opens over the whole screen.
 title = "Agent board"
 
 [root]
 type = "column"
 children = [
   { view = "builtin:title_bar" },
-  { type = "row", id = "board", size = { cells = 12 }, gap = 8, children = [
-    { type = "stack", id = "col-needs-you", tabs = true, border = { width = 1, color = "border" }, children = [
-      { id = "needs-you", title = "Needs you", view = "example.agent-desk.needs-you" },
-    ] },
-    { type = "stack", id = "col-done", tabs = true, border = { width = 1, color = "border" }, children = [
-      { id = "done", title = "Done", view = "example.agent-desk.done" },
-    ] },
-    { type = "stack", id = "col-working", tabs = true, border = { width = 1, color = "border" }, children = [
-      { id = "working", title = "Working", view = "example.agent-desk.working" },
-    ] },
-    { type = "stack", id = "col-idle", tabs = true, border = { width = 1, color = "border" }, children = [
-      { id = "idle", title = "Idle", view = "example.agent-desk.idle" },
-    ] },
-  ] },
-  { type = "row", children = [
+  { type = "row", resizable = true, children = [
     { view = "builtin:sidebar" },
-    { type = "column", children = [{ view = "builtin:tabs" }, { view = "builtin:main" }] },
+    { type = "column", children = [
+      { id = "board", view = "example.agent-desk.board", size = { cells = 14 }, min = { cells = 8 } },
+      { view = "builtin:tabs" },
+      { view = "builtin:main" },
+    ] },
   ] },
   { view = "builtin:status" },
 ]
@@ -40,9 +29,4 @@ id = "board-page"
 title = "Agent board"
 width = 96
 height = 90
-root = { type = "row", gap = 8, children = [
-  { view = "example.agent-desk.needs-you" },
-  { view = "example.agent-desk.done" },
-  { view = "example.agent-desk.working" },
-  { view = "example.agent-desk.idle" },
-] }
+root = { view = "example.agent-desk.board" }

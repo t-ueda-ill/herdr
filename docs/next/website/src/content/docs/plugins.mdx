@@ -353,7 +353,7 @@ says what the terminal client draws differently.
 [[views]]
 id = "prs"
 title = "Pull requests"
-kind = "list"              # list, markdown, tree, buttons, or image
+kind = "list"              # list, markdown, tree, buttons, image, or board
 command = ["sh", "prs.sh"]
 interval_seconds = 60      # optional, at least 5
 events = ["worktree.created"]
@@ -375,8 +375,8 @@ A view command prints one JSON document to stdout:
 ]}
 ```
 
-`kind` is `list`, `markdown` (with a `text` field), `tree`, `buttons`, or
-`image`. Item ids must be unique, children included. `tone` is `ok`, `warn`,
+`kind` is `list`, `markdown` (with a `text` field), `tree`, `buttons`,
+`image`, or `board`. Item ids must be unique, children included. `tone` is `ok`, `warn`,
 `bad`, or `dim`. An item can also set `badges` (a list of `{text, tone}`),
 `section` (a heading drawn above the first item of each run), `icon` (a short
 text such as an emoji), `color` (`#rrggbb`, drawn as a dot), `action` (an action
@@ -387,6 +387,12 @@ plugin).
 - `tree` items can hold `children` and start folded with `collapsed = true`. Give an empty group `collapsed = false` so drops land in it.
   herdr-gpui keeps what the user opens or folds across reads.
 - `buttons` draws its items as a row of buttons; `detail` becomes the tooltip.
+- `board` prints `columns`, drawn side by side as a kanban board. A column is
+  `{id, title, items}` and can set `count` (shown after the title in place of
+  the number of cards), `tone`, and `empty` (shown when it holds no card).
+  Column ids must be unique. Its items are cards: the title wraps to three
+  lines, and a card can also set `progress` (0 to 1, drawn as a bar) and
+  `footer` (a muted last line). Each column scrolls on its own.
 - `image` prints `frames`, each `{"svg": "<svg …>"}` or `{"png": "<base64>"}`,
   and optionally `frame_ms` (at least 100) to show them in turn, `fit`
   (`contain`, `cover`, or `fill`), and `hotspots`. A hotspot is
@@ -412,7 +418,9 @@ When `on_select` names an action, a click on an item runs that action with
 actions' titles. With `on_move`, items can be dragged onto other items of the
 same view; the action also receives `HERDR_PLUGIN_VIEW_MOVE_JSON`, which is
 `{"parent_id": "…"}` for a drop on a tree item with children and
-`{"before_id": "…"}` otherwise. Herdr runs only the actions a view declares.
+`{"before_id": "…"}` otherwise. On a board, `parent_id` is the column the card
+was dropped in, with `before_id` the card it was dropped on, or no `before_id`
+for a drop past the column's cards. Herdr runs only the actions a view declares.
 
 A layout `file` must be inside the plugin folder. Each client reads the views and
 layouts of the machine it shows. Clients use the `plugin.view.read`,
@@ -420,7 +428,8 @@ layouts of the machine it shows. Clients use the `plugin.view.read`,
 methods. The Herdr repository has three sample plugins: `examples/plugins/board-views`
 shows a list and a markdown view in a layout, `examples/plugins/agent-desk` lists
 herdr's agents (a click focuses one) and the focused pane's recent commits in a
-layout with the spaces on the right, and `examples/plugins/gallery` has five
+layout with the spaces on the right, and sorts the agents and their tasks into a
+board by state (a waiting task dropped on Stalled is cancelled), and `examples/plugins/gallery` has five
 layouts after entries of the [herdr gallery](https://herdr.dev/gallery/): a card
 table, a triage board, a pull request desk with a full-window page, a fish tank
 of agents, and smoked glass. Its `outputs/` folder holds what each view prints.
@@ -559,10 +568,13 @@ takes a whole cell, and a `radius` above 0 rounds its corners. The colour
 tokens replace the terminal theme's colours; `bg` paints only the gaps of a
 layout that names it.
 
-The terminal draws `list`, `tree`, `buttons`, and `markdown` views, and an
-`image` view's `text` frames. A click on an item selects it, a right-click
+The terminal draws `list`, `tree`, `buttons`, `markdown`, and `board` views,
+and an `image` view's `text` frames. A board shows as many columns as fit at 16
+cells or more each; `‹` and `›` on the headings show the others, and the wheel
+scrolls the column under the pointer. A click on an item selects it, a right-click
 opens its `menu`, and a drag moves it when the view has `on_move`. In an open
-overlay, the arrow keys or `j`/`k` move between items, `h`/`l` fold a tree,
+overlay, the arrow keys or `j`/`k` move between items, `h`/`l` fold a tree or
+move between a board's columns,
 Enter selects, and Escape closes.
 
 `keys` that a terminal can send (no Cmd or Super) work in the terminal, and

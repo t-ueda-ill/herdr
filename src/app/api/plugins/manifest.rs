@@ -309,7 +309,7 @@ fn normalize_manifest_view(
     if view.kind == PluginViewKind::Unknown {
         return Err((
             "invalid_plugin_view_kind",
-            format!("view '{id}' kind must be list, markdown, tree, buttons or image"),
+            format!("view '{id}' kind must be list, markdown, tree, buttons, image or board"),
         ));
     }
     let platforms = normalize_platforms(view.platforms)?;

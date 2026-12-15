@@ -3235,7 +3235,7 @@ command = ["sh", "-c", "echo nope >&2; exit 3"]
     fn the_sample_plugins_link_without_warnings() {
         for (folder, views, layout) in [
             ("board-views", 2, "layouts/review.toml"),
-            ("agent-desk", 6, "layouts/desk.toml"),
+            ("agent-desk", 3, "layouts/desk.toml"),
             ("gallery", 5, "layouts/card-table.toml"),
         ] {
             let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3266,6 +3266,7 @@ command = ["sh", "-c", "echo nope >&2; exit 3"]
             C::Tree { .. } => PluginViewKind::Tree,
             C::Buttons { .. } => PluginViewKind::Buttons,
             C::Image { .. } => PluginViewKind::Image,
+            C::Board { .. } => PluginViewKind::Board,
             C::Unknown => PluginViewKind::Unknown,
         }
     }

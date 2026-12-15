@@ -163,6 +163,27 @@ impl HerdrApp {
             Some((view, PluginViewContent::Buttons { items })) => {
                 self.render_plugin_buttons(&name, view, items, cx)
             }
+            Some((view, PluginViewContent::Board { columns })) => {
+                // Why without the padding and scroll of the others: the
+                // columns scroll on their own. The failed run still shows,
+                // since a board that stops updating must say so.
+                let error = held.and_then(|view| view.error.clone());
+                let board = self.render_plugin_board(&name, view, columns, cx);
+                return div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .children(error.map(|error| {
+                        div()
+                            .px_3()
+                            .py_1()
+                            .text_xs()
+                            .text_color(rgb(color::blocked()))
+                            .child(error)
+                    }))
+                    .child(div().flex_1().min_h_0().child(board))
+                    .into_any_element();
+            }
             Some((
                 _,
                 PluginViewContent::Image {

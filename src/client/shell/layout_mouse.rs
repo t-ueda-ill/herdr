@@ -69,6 +69,14 @@ fn drop_target(content: Option<&PluginViewContent>, target: String) -> PluginVie
     let group = match content {
         Some(PluginViewContent::Tree { items }) => find(items, &target)
             .is_some_and(|item| !item.children.is_empty() || item.collapsed.is_some()),
+        // Why the column as the parent: a board card moves between
+        // columns, and the plugin needs to know which.
+        Some(board @ PluginViewContent::Board { .. }) => {
+            return PluginViewMoveTarget {
+                parent_id: board.column_of(&target).map(str::to_string),
+                before_id: Some(target),
+            };
+        }
         _ => false,
     };
     if group {
@@ -194,6 +202,15 @@ impl ClientShellState {
                     return false;
                 };
                 match hit.target {
+                    ViewTarget::FirstColumn(first) => {
+                        let ui = self.layout_view_uis.entry(hit.view).or_default();
+                        ui.first_column = first;
+                        ui.reveal = false;
+                        outcome.repaint = true;
+                    }
+                    // Why taken: a press between cards must not reach what
+                    // lies under the view.
+                    ViewTarget::Column(_) => {}
                     ViewTarget::Fold(id) => {
                         let ui = self.layout_view_uis.entry(hit.view).or_default();
                         if !ui.toggled.remove(&id) {
@@ -272,7 +289,32 @@ impl ClientShellState {
                     return false;
                 };
                 let name = slot.view.name();
+                let up = mouse.kind == MouseEventKind::ScrollUp;
+                // Why by column: each board column scrolls on its own, one
+                // card a step.
+                let column = self
+                    .layout_view_hits
+                    .iter()
+                    .find_map(|hit| match &hit.target {
+                        ViewTarget::Column(id)
+                            if hit.view == name && super::contains(hit.rect, point) =>
+                        {
+                            Some(id.clone())
+                        }
+                        _ => None,
+                    });
                 let ui = self.layout_view_uis.entry(name).or_default();
+                if let Some(column) = column {
+                    ui.reveal = false;
+                    let scroll = ui.column_scroll.entry(column).or_default();
+                    *scroll = if up {
+                        scroll.saturating_sub(1)
+                    } else {
+                        scroll.saturating_add(1)
+                    };
+                    outcome.repaint = true;
+                    return true;
+                }
                 ui.scroll = if mouse.kind == MouseEventKind::ScrollUp {
                     ui.scroll.saturating_sub(3)
                 } else {
@@ -341,7 +383,15 @@ impl ClientShellState {
                     .filter(|hit| hit.view == view)
                     .and_then(|hit| match hit.target {
                         ViewTarget::Item { id, .. } => Some(id),
-                        ViewTarget::Fold(_) => None,
+                        ViewTarget::Column(column) => {
+                            let move_to = PluginViewMoveTarget {
+                                parent_id: Some(column),
+                                before_id: None,
+                            };
+                            self.choose_plugin_item(&view, &item_id, Some(move_to), outcome);
+                            None
+                        }
+                        ViewTarget::Fold(_) | ViewTarget::FirstColumn(_) => None,
                     });
                 match dropped_on {
                     Some(target) if target != item_id => {
@@ -362,7 +412,26 @@ impl ClientShellState {
                 self.chrome_drag = None;
                 Some(true)
             }
-            (Some(ClientChromeDrag::LayoutItem { .. }), MouseEventKind::Drag(_)) => Some(true),
+            (Some(ClientChromeDrag::LayoutItem { view, .. }), MouseEventKind::Drag(_)) => {
+                // Why page on the marks: a narrow board shows one column,
+                // and a held card must still reach the others.
+                let view = view.clone();
+                if let Some(ViewHit {
+                    target: ViewTarget::FirstColumn(first),
+                    ..
+                }) = self
+                    .view_hit_at((mouse.column, mouse.row))
+                    .filter(|hit| hit.view == view)
+                {
+                    let ui = self.layout_view_uis.entry(view).or_default();
+                    if ui.first_column != first {
+                        ui.first_column = first;
+                        ui.reveal = false;
+                        outcome.repaint = true;
+                    }
+                }
+                Some(true)
+            }
             _ => None,
         }
     }
@@ -497,11 +566,16 @@ impl ClientShellState {
             }
             return true;
         };
-        let rows = self
+        let content = self
             .layout_plugins
             .cache
             .view(&view)
-            .and_then(|held| held.content.as_ref())
+            .and_then(|held| held.content.as_ref());
+        let board = match content {
+            Some(PluginViewContent::Board { columns }) => Some(columns.clone()),
+            _ => None,
+        };
+        let rows = content
             .map(|content| {
                 super::layout_views::choosable_rows(
                     content,
@@ -520,6 +594,22 @@ impl ClientShellState {
             KeyCode::Up | KeyCode::Char('k') if !rows.is_empty() => {
                 ui.highlighted = Some(ui.highlighted.map_or(last, |at| at.saturating_sub(1)));
                 ui.reveal = true;
+            }
+            KeyCode::Right | KeyCode::Left | KeyCode::Char('l') | KeyCode::Char('h')
+                if board.is_some() =>
+            {
+                let right = matches!(key.code, KeyCode::Right | KeyCode::Char('l'));
+                let next = match (board.as_deref(), ui.highlighted) {
+                    (Some(columns), Some(at)) => {
+                        super::layout_board::board_step(columns, at, right)
+                    }
+                    (Some(_), None) if !rows.is_empty() => Some(0),
+                    _ => None,
+                };
+                if let Some(next) = next {
+                    ui.highlighted = Some(next);
+                    ui.reveal = true;
+                }
             }
             KeyCode::Right | KeyCode::Left | KeyCode::Char('l') | KeyCode::Char('h') => {
                 if let Some(row) = ui.highlighted.and_then(|at| rows.get(at)) {
