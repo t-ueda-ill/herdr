@@ -7093,6 +7093,45 @@ mod sidebar {
     }
 
     #[test]
+    fn sidebar_files_right_of_the_terminals_keep_the_divider_and_keys_point_their_way() {
+        use crate::input::KeybindAction as K;
+        let mut state = shown();
+        state.run_layout_command(
+            &crate::screen_layout::model::Command::Layout("herdr.right".into()),
+            &mut ClientShellInput::default(),
+        );
+        let frame = state.compose(COLS, ROWS).expect("composed").frame;
+        let buffer = frame.to_ratatui_buffer().expect("buffer");
+        let layout = state.layout(COLS, ROWS);
+        let region = layout.files_region.expect("files in the sidebar");
+        assert_eq!(layout.sidebar.right(), COLS, "the sidebar is on the right");
+        assert_eq!(
+            region.x,
+            layout.sidebar.x + 1,
+            "the files leave the divider"
+        );
+        assert_eq!(buffer[(layout.sidebar.x, region.y)].symbol(), "│");
+
+        let mut outcome = ClientShellInput::default();
+        state.workbench.files_focused = false;
+        assert!(state.files_region_action(K::FocusPaneRight, &mut outcome));
+        assert!(
+            state.files_has_focus(),
+            "right of the terminals, right enters"
+        );
+        assert!(state.files_region_action(K::FocusPaneLeft, &mut outcome));
+        assert!(!state.workbench.files_focused, "and left goes back");
+
+        state.workbench.files_focused = true;
+        let before = layout.sidebar.width;
+        assert!(state.files_region_action(K::ResizePaneLeft, &mut outcome));
+        assert!(
+            state.layout(COLS, ROWS).sidebar.width > before,
+            "left moves the divider left and widens the files"
+        );
+    }
+
+    #[test]
     fn the_files_menu_offers_the_sidebar_dock_from_the_other_docks() {
         let left = MenuTarget::Tree.labels(false, FilesPresentation::Split, FilesDock::Left);
         assert!(left.contains(&DOCK_SIDEBAR));

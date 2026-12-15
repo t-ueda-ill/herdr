@@ -2114,8 +2114,15 @@ impl ClientShellState {
         let sidebar = layout.sidebar;
         let width = sidebar.width.saturating_sub(1);
         let height = sidebar.height.saturating_sub(SIDEBAR_FILES_TOP + 1);
+        // Why one column in when the terminals are on the left: the
+        // sidebar's divider is its left edge then.
+        let x = if layout.sidebar_divider_on_left() {
+            sidebar.x.saturating_add(1)
+        } else {
+            sidebar.x
+        };
         (width >= SIDEBAR_FILES_MIN_COLS && height >= SIDEBAR_FILES_MIN_ROWS)
-            .then(|| Rect::new(sidebar.x, sidebar.y + SIDEBAR_FILES_TOP, width, height))
+            .then(|| Rect::new(x, sidebar.y + SIDEBAR_FILES_TOP, width, height))
     }
 
     /// Whether `layout` draws the files in the sidebar, in place of the

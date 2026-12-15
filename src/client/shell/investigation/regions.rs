@@ -57,7 +57,7 @@ impl ClientShellState {
         // the menu handler would close it, losing what was typed.
         let dialog_open = self.investigation().is_some_and(|tab| tab.dialog.is_some());
         let docked = self.docked_files_region().is_some();
-        let dock = Toward::of_dock(self.workbench.placement.dock);
+        let dock = self.files_side();
         let toward = Toward::of(action);
         match action {
             A::FocusPaneLeft | A::FocusPaneRight | A::FocusPaneUp | A::FocusPaneDown => {
@@ -124,7 +124,7 @@ impl ClientShellState {
                 // Why the sidebar width: the files fill the sidebar there, so
                 // its divider is the files region's edge.
                 if let Some(toward @ (Toward::Left | Toward::Right)) = toward {
-                    self.step_sidebar_width(toward == Toward::Right, outcome);
+                    self.step_sidebar_width(toward == dock.opposite(), outcome);
                 }
                 true
             }
@@ -161,6 +161,26 @@ impl ClientShellState {
     fn files_docked_in_sidebar(&self) -> bool {
         self.last_composed_size
             .is_some_and(|(cols, rows)| self.files_in_sidebar(&self.layout(cols, rows)))
+    }
+
+    /// The side of the terminals the files region lies on, as the last frame
+    /// placed it. Why from the frame: a layout can put the sidebar, and the
+    /// files docked in it, right of the terminals.
+    fn files_side(&self) -> Toward {
+        let placed = self.last_composed_size.and_then(|(cols, rows)| {
+            let layout = self.layout(cols, rows);
+            let (files, panes) = (layout.files_region?, layout.pane_surface);
+            if files.right() <= panes.x {
+                Some(Toward::Left)
+            } else if files.x >= panes.right() {
+                Some(Toward::Right)
+            } else if files.y >= panes.bottom() {
+                Some(Toward::Down)
+            } else {
+                None
+            }
+        });
+        placed.unwrap_or_else(|| Toward::of_dock(self.workbench.placement.dock))
     }
 
     fn docked_files_region(&self) -> Option<Rect> {

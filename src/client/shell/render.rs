@@ -255,7 +255,7 @@ pub(super) struct ShellRenderState<'a> {
     pub(super) reveal_agent_space: &'a mut Option<(ClientEndpointId, String, Option<String>)>,
     /// The expanded sidebar shows the files layer rather than the spaces.
     pub(super) files_layer: bool,
-    /// A layout lists the agents in a part of their own.
+    /// A layout lists the agents in a part of their own, or not at all.
     pub(super) agents_elsewhere: bool,
     /// A layout shows the agents' usage in a part of its own.
     pub(super) usage_elsewhere: bool,
@@ -283,25 +283,16 @@ pub(super) fn render_shell(
         );
     }
     if layout.sidebar.width > 0 {
-        if layout.sidebar_divider_on_left() {
-            render_sidebar_facing_left(
-                buffer,
-                layout.sidebar,
-                snapshot,
-                config,
-                &mut state,
-                &mut hits,
-            );
-        } else {
-            render_any_sidebar(
-                buffer,
-                layout.sidebar,
-                snapshot,
-                config,
-                &mut state,
-                &mut hits,
-            );
-        }
+        draw_sidebar_edge_aware(
+            buffer,
+            layout.sidebar,
+            layout.sidebar_divider_on_left(),
+            &config.palette,
+            &mut hits,
+            |buffer, area, hits| {
+                render_any_sidebar(buffer, area, snapshot, config, &mut state, hits);
+            },
+        );
     }
     if layout.tab_bar.height > 0 {
         render_tab_bar(
@@ -386,35 +377,38 @@ fn render_any_sidebar(
     }
 }
 
-/// A sidebar with the terminals on its left: its edge and the divider that
-/// sizes it go on its left side. Why drawn one column to the right into a
-/// scratch buffer: every sidebar draws its edge on its right, and this
-/// moves them all without each learning a second side; their hit rects
-/// come out where the cells land.
-fn render_sidebar_facing_left(
+/// Draws a sidebar through `draw`, with its edge and the divider that
+/// sizes it on its left when `on_left`. Why drawn one column to the right
+/// into a scratch buffer then: every sidebar draws its edge on its right,
+/// and this moves them all without each learning a second side; their hit
+/// rects come out where the cells land.
+pub(super) fn draw_sidebar_edge_aware(
     buffer: &mut Buffer,
     area: Rect,
-    snapshot: &ClientShellSnapshot,
-    config: &ClientShellConfig,
-    state: &mut ShellRenderState<'_>,
+    on_left: bool,
+    palette: &Palette,
     hits: &mut ShellHitMap,
+    draw: impl FnOnce(&mut Buffer, Rect, &mut ShellHitMap),
 ) {
+    if !on_left {
+        draw(buffer, area, hits);
+        return;
+    }
     let shifted = Rect {
         x: area.x.saturating_add(1),
         ..area
     };
     let mut scratch = Buffer::empty(shifted);
-    render_any_sidebar(&mut scratch, shifted, snapshot, config, state, hits);
+    draw(&mut scratch, shifted, hits);
     let target = area.intersection(buffer.area);
     for y in target.y..target.bottom() {
         for x in target.x.saturating_add(1)..target.right() {
             buffer[(x, y)] = scratch[(x, y)].clone();
         }
     }
-    render_sidebar_background(buffer, Rect { width: 1, ..target }, &config.palette);
-    let edge = Rect::new(area.x, area.y, 1, area.height);
+    render_sidebar_background(buffer, Rect { width: 1, ..target }, palette);
     if !hits.sidebar_divider.is_empty() {
-        hits.sidebar_divider = edge;
+        hits.sidebar_divider = Rect::new(area.x, area.y, 1, area.height);
     }
 }
 
