@@ -148,7 +148,7 @@ impl HerdrApp {
         &self,
         plugin_id: &str,
         view_id: &str,
-        compact: bool,
+        options: &crate::layouts::model::SlotOptions,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let name = format!("{plugin_id}.{view_id}");
@@ -169,7 +169,7 @@ impl HerdrApp {
                 // columns scroll on their own. The failed run still shows,
                 // since a board that stops updating must say so.
                 let error = held.and_then(|view| view.error.clone());
-                let board = self.render_plugin_board(&name, view, columns, compact, cx);
+                let board = self.render_plugin_board(&name, view, columns, options, cx);
                 return div()
                     .size_full()
                     .flex()

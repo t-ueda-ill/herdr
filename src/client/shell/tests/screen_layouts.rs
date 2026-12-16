@@ -526,7 +526,7 @@ fn a_card_held_over_the_next_mark_of_a_narrow_board_reaches_the_next_column() {
 type = "row"
 children = [
   { type = "column", children = [ { view = "builtin:tabs" }, { view = "builtin:main" } ] },
-  { view = "ex.queue", size = { cells = 24 } },
+  { view = "ex.queue", size = { cells = 24 }, options = { vertical = false } },
 ]
 "#;
     let card = |id: &str| PluginViewItem {
@@ -594,6 +594,126 @@ children = [
             doing.y + 3,
         )],
     ));
+    assert_eq!(
+        sent[0].move_to,
+        Some(PluginViewMoveTarget {
+            parent_id: Some("doing".into()),
+            before_id: None,
+        })
+    );
+}
+
+#[test]
+fn a_board_in_a_side_slot_stacks_scrolls_as_one_and_takes_drops_in_any_column() {
+    const SIDE: &str = r#"[root]
+type = "row"
+children = [
+  { type = "column", children = [ { view = "builtin:tabs" }, { view = "builtin:main" } ] },
+  { view = "ex.queue", size = { cells = 24 } },
+]
+"#;
+    let column = |id: &str, cards: std::ops::Range<usize>| PluginViewColumn {
+        id: id.into(),
+        title: id.into(),
+        items: cards
+            .map(|n| PluginViewItem {
+                id: format!("{id}{n}"),
+                label: format!("{id}{n}"),
+                ..PluginViewItem::default()
+            })
+            .collect(),
+        ..PluginViewColumn::default()
+    };
+    let mut view = queue_view();
+    view.movable = true;
+    view.content = Some(PluginViewContent::Board {
+        columns: vec![column("todo", 0..12), column("doing", 0..0)],
+    });
+    let mut state = state_choosing("ex.desk");
+    give_plugin_layout(&mut state, "ex.desk", SIDE);
+    let active = state.active_endpoint_id.clone();
+    state.set_endpoint_methods_for(
+        &active,
+        Some(vec!["plugin.view.read".into(), "plugin.view.select".into()]),
+    );
+    state.receive_plugin_view("ex.queue", Ok(ResponseResult::PluginView { view }));
+    state.compose(100, 30).expect("compose");
+    use super::super::layout_views::ViewTarget;
+    let find = |state: &ClientShellState, wanted: &dyn Fn(&ViewTarget) -> bool| {
+        state
+            .layout_view_hits
+            .iter()
+            .find(|hit| wanted(&hit.target))
+            .map(|hit| hit.rect)
+    };
+    let first = item_at(&state, "todo0");
+    mouse(
+        &mut state,
+        &[(MouseEventKind::ScrollDown, first.x + 2, first.y + 1)],
+    );
+    state.compose(100, 30).expect("compose scrolled");
+    assert_eq!(item_at(&state, "todo1").y, first.y, "one card a step");
+    let top = |state: &ClientShellState| {
+        state
+            .layout_view_hits
+            .iter()
+            .find_map(|hit| match &hit.target {
+                ViewTarget::Item { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .expect("a card")
+    };
+    let at = (first.x + 2, first.y + 1);
+    mouse(&mut state, &[(MouseEventKind::ScrollDown, at.0, at.1); 30]);
+    state.compose(100, 30).expect("compose at the end");
+    let end = top(&state);
+    mouse(&mut state, &[(MouseEventKind::ScrollUp, at.0, at.1)]);
+    state.compose(100, 30).expect("compose one step up");
+    assert_ne!(top(&state), end, "one step up moves from the end");
+    mouse(&mut state, &[(MouseEventKind::ScrollUp, at.0, at.1); 30]);
+    mouse(&mut state, &[(MouseEventKind::ScrollDown, at.0, at.1)]);
+    state.compose(100, 30).expect("compose near the top");
+
+    // Held over the ↓ mark, the board pages until the last column shows.
+    let held = item_at(&state, "todo1");
+    mouse(
+        &mut state,
+        &[(
+            MouseEventKind::Down(MouseButton::Left),
+            held.x + 2,
+            held.y + 1,
+        )],
+    );
+    let doing = (0..5)
+        .find_map(|_| {
+            let doing = find(
+                &state,
+                &|target| matches!(target, ViewTarget::StackedColumn { id, .. } if id == "doing"),
+            );
+            if doing.is_none() {
+                let down = find(
+                    &state,
+                    &|target| matches!(target, ViewTarget::StackScroll(to) if *to > 1),
+                )
+                .expect("the ↓ mark");
+                mouse(
+                    &mut state,
+                    &[(MouseEventKind::Drag(MouseButton::Left), down.x, down.y)],
+                );
+                state.compose(100, 30).expect("compose paged");
+            }
+            doing
+        })
+        .expect("the last column shows while the card is held");
+    let sent = selects(&mouse(
+        &mut state,
+        &[(
+            MouseEventKind::Up(MouseButton::Left),
+            doing.x + 2,
+            doing.y + 1,
+        )],
+    ));
+    assert_eq!(sent[0].item_id, "todo1");
     assert_eq!(
         sent[0].move_to,
         Some(PluginViewMoveTarget {

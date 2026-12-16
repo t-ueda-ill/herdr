@@ -74,7 +74,7 @@ pub(super) fn render_parts(
                 hits,
             ),
             BuiltinView::Status => render_status(buffer, rect, &config.palette),
-            BuiltinView::Tabs if slot.options.vertical => {
+            BuiltinView::Tabs if slot.options.vertical == Some(true) => {
                 render_tab_column(
                     buffer,
                     rect,
@@ -129,6 +129,7 @@ pub(super) fn render_plugin_views(
                 clock_ms: context.clock_ms,
                 palette: context.palette,
                 compact: slot.options.compact,
+                vertical: slot.options.vertical,
             },
             ui,
             hits,

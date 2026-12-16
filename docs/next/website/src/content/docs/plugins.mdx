@@ -387,7 +387,8 @@ plugin).
 - `tree` items can hold `children` and start folded with `collapsed = true`. Give an empty group `collapsed = false` so drops land in it.
   herdr-gpui keeps what the user opens or folds across reads.
 - `buttons` draws its items as a row of buttons; `detail` becomes the tooltip.
-- `board` prints `columns`, drawn side by side as a kanban board. A column is
+- `board` prints `columns`, drawn side by side as a kanban board, or
+  stacked in a tall slot. A column is
   `{id, title, items}` and can set `count` (shown after the title in place of
   the number of cards), `tone`, and `empty` (shown when it holds no card).
   Column ids must be unique. Its items are cards: the title wraps to three
@@ -537,7 +538,11 @@ of `#rrggbb`, one per space in turn, drawn as a stripe), and `builtin:tabs`
 takes `numbers` and `vertical`, which draws the tabs as a column. A plugin
 view's slot takes `compact`: a board there draws each card on one row, with
 its tone's mark, its title, and its first badge, so a low slot shows more of
-them. The same view in an overlay without `compact` draws full cards.
+them. The same view in an overlay without `compact` draws full cards. A
+plugin view's slot also takes `vertical` for a board: `true` stacks the columns,
+each under the last, and `false` keeps them side by side. Without it, a board
+stacks its columns when its slot is taller than wide and too narrow to show them
+all side by side, such as a panel at the left or right of the window.
 
 Besides `default`, both clients have the built-in layouts `herdr.focus` (the
 tabs and the terminals only), `herdr.right` (the side column on the right),
@@ -606,7 +611,8 @@ layout that names it.
 The terminal draws `list`, `tree`, `buttons`, `markdown`, and `board` views,
 and an `image` view's `text` frames. A board shows as many columns as fit at 16
 cells or more each; `‹` and `›` on the headings show the others, and the wheel
-scrolls the column under the pointer. A click on an item selects it, a right-click
+scrolls the column under the pointer. A board with stacked columns scrolls as one,
+and its `↑` and `↓` marks show what is above and below. A click on an item selects it, a right-click
 opens its `menu`, and a drag moves it when the view has `on_move`. In an open
 overlay, the arrow keys or `j`/`k` move between items, `h`/`l` fold a tree or
 move between a board's columns,

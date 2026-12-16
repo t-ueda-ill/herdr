@@ -1,6 +1,9 @@
 //! A board view in terminal cells: columns of equal width side by side,
 //! each a heading and cards in boxes. Columns that do not fit are reached
-//! with the ‹ › marks or the keys; each column scrolls on its own.
+//! with the ‹ › marks or the keys; each column scrolls on its own. In a tall
+//! slot the columns are stacked instead.
+
+mod stack;
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -186,12 +189,14 @@ fn wrap(text: &str, width: u16, most: usize) -> Vec<String> {
     lines
 }
 
+#[allow(clippy::too_many_arguments)] // Why: one call site, and a struct would only rename them.
 pub(super) fn render_board(
     buffer: &mut Buffer,
     area: Rect,
     view: &str,
     columns: &[PluginViewColumn],
     compact: bool,
+    vertical: Option<bool>,
     ui: &mut ViewUi,
     palette: &Palette,
     hits: &mut Vec<ViewHit>,
@@ -201,6 +206,16 @@ pub(super) fn render_board(
     }
     let fit = ((area.width + 1) / (MIN_COLUMN_CELLS + 1)).max(1);
     let shown = usize::from(fit).min(columns.len());
+    let (wide, high) = crate::screen_layout::model::CELL_PX;
+    if crate::screen_layout::model::board_stacks(
+        vertical,
+        shown == columns.len(),
+        f32::from(area.width) * wide,
+        f32::from(area.height) * high,
+    ) {
+        stack::render_stack(buffer, area, view, columns, compact, ui, palette, hits);
+        return;
+    }
     let highlighted = ui.highlighted.and_then(|index| locate(columns, index));
     // Why the highlight pulls the window: keys must not move off screen.
     // Why not taken as a list takes it: the same board can show twice, in
@@ -247,8 +262,9 @@ pub(super) fn render_board(
         });
         let start = index_of(columns, index, 0);
         let marks = Marks {
-            left: (slot == 0 && first > 0).then(|| first - 1),
-            right: (slot + 1 == shown && first + shown < columns.len()).then(|| first + 1),
+            left: (slot == 0 && first > 0).then(|| ("‹", ViewTarget::FirstColumn(first - 1))),
+            right: (slot + 1 == shown && first + shown < columns.len())
+                .then(|| ("›", ViewTarget::FirstColumn(first + 1))),
         };
         render_column(
             buffer,
@@ -266,10 +282,80 @@ pub(super) fn render_board(
     }
 }
 
-/// The ‹ › marks on a heading, each with the first column it shows.
+/// The marks at the ends of a heading, each with what a press on it does.
 struct Marks {
-    left: Option<usize>,
-    right: Option<usize>,
+    left: Option<(&'static str, ViewTarget)>,
+    right: Option<(&'static str, ViewTarget)>,
+}
+
+/// Draws a column's heading on the one row `rect`: its title, its count and
+/// the cards scrolled past `above`. Returns the marks' places.
+fn render_heading(
+    buffer: &mut Buffer,
+    rect: Rect,
+    column: &PluginViewColumn,
+    above: usize,
+    marks: Marks,
+    palette: &Palette,
+) -> Vec<(Rect, ViewTarget)> {
+    let mut placed = Vec::new();
+    let mut x = rect.x;
+    let mut right = rect.right();
+    let style = Style::default().fg(palette.accent);
+    if let Some((glyph, target)) = marks.left {
+        put_text(buffer, x, rect.y, 1, glyph, style);
+        placed.push((Rect::new(x, rect.y, 1, 1), target));
+        x += 2;
+    }
+    if let Some((glyph, target)) = marks.right {
+        right -= 1;
+        put_text(buffer, right, rect.y, 1, glyph, style);
+        placed.push((Rect::new(right, rect.y, 1, 1), target));
+    }
+    let count = column
+        .count
+        .clone()
+        .unwrap_or_else(|| column.items.len().to_string());
+    let room = right.saturating_sub(x);
+    put_text(
+        buffer,
+        x,
+        rect.y,
+        room,
+        &column.title,
+        Style::default()
+            .fg(palette.text)
+            .add_modifier(Modifier::BOLD),
+    );
+    let after = x + super::render::display_width(&column.title) + 1;
+    if after < right {
+        let count = if above > 0 {
+            format!("{count} ↑{above}")
+        } else {
+            count
+        };
+        put_text(
+            buffer,
+            after,
+            rect.y,
+            right - after,
+            &count,
+            Style::default().fg(tone_color(column.tone, palette)),
+        );
+    }
+    placed
+}
+
+/// The line a column without cards shows.
+fn render_empty(buffer: &mut Buffer, rect: Rect, column: &PluginViewColumn, style: Style) {
+    put_text(
+        buffer,
+        rect.x,
+        rect.y,
+        rect.width,
+        column.empty.as_deref().unwrap_or("—"),
+        style,
+    );
 }
 
 #[allow(clippy::too_many_arguments)] // Why: one call site, and a struct would only rename them.
@@ -292,70 +378,12 @@ fn render_column(
         .copied()
         .unwrap_or(0)
         .min(column.items.len().saturating_sub(1));
-    let mut x = rect.x;
-    let mut right = rect.right();
-    if let Some(first) = marks.left {
-        put_text(
-            buffer,
-            x,
-            rect.y,
-            1,
-            "‹",
-            Style::default().fg(palette.accent),
-        );
+    for (rect, target) in render_heading(buffer, rect, column, scroll, marks, palette) {
         hits.push(ViewHit {
-            rect: Rect::new(x, rect.y, 1, 1),
+            rect,
             view: view.to_string(),
-            target: ViewTarget::FirstColumn(first),
+            target,
         });
-        x += 2;
-    }
-    if let Some(first) = marks.right {
-        right -= 1;
-        put_text(
-            buffer,
-            right,
-            rect.y,
-            1,
-            "›",
-            Style::default().fg(palette.accent),
-        );
-        hits.push(ViewHit {
-            rect: Rect::new(right, rect.y, 1, 1),
-            view: view.to_string(),
-            target: ViewTarget::FirstColumn(first),
-        });
-    }
-    let count = column
-        .count
-        .clone()
-        .unwrap_or_else(|| column.items.len().to_string());
-    let room = right.saturating_sub(x);
-    put_text(
-        buffer,
-        x,
-        rect.y,
-        room,
-        &column.title,
-        Style::default()
-            .fg(palette.text)
-            .add_modifier(Modifier::BOLD),
-    );
-    let after = x + super::render::display_width(&column.title) + 1;
-    if after < right {
-        let above = if scroll > 0 {
-            format!("{count} ↑{scroll}")
-        } else {
-            count
-        };
-        put_text(
-            buffer,
-            after,
-            rect.y,
-            right - after,
-            &above,
-            Style::default().fg(tone_color(column.tone, palette)),
-        );
     }
     let muted = Style::default().fg(palette.overlay0);
     let bottom = rect.bottom();
@@ -365,14 +393,7 @@ fn render_column(
         return;
     }
     if column.items.is_empty() {
-        put_text(
-            buffer,
-            rect.x,
-            y,
-            rect.width,
-            column.empty.as_deref().unwrap_or("—"),
-            muted,
-        );
+        render_empty(buffer, Rect::new(rect.x, y, rect.width, 1), column, muted);
         return;
     }
     let mut drawn = cards_drawn(&column.items, scroll, rect.width, bottom - y, compact);
@@ -610,7 +631,7 @@ fn render_card(
 mod tests {
     use super::*;
 
-    fn card(id: &str, label: &str) -> PluginViewItem {
+    pub(super) fn card(id: &str, label: &str) -> PluginViewItem {
         PluginViewItem {
             id: id.into(),
             label: label.into(),
@@ -618,7 +639,7 @@ mod tests {
         }
     }
 
-    fn column(id: &str, cards: Vec<PluginViewItem>) -> PluginViewColumn {
+    pub(super) fn column(id: &str, cards: Vec<PluginViewItem>) -> PluginViewColumn {
         PluginViewColumn {
             id: id.into(),
             title: id.to_uppercase(),
@@ -627,7 +648,7 @@ mod tests {
         }
     }
 
-    fn board() -> Vec<PluginViewColumn> {
+    pub(super) fn board() -> Vec<PluginViewColumn> {
         vec![
             column(
                 "a",
@@ -666,6 +687,18 @@ mod tests {
         compact: bool,
         ui: &mut ViewUi,
     ) -> (Vec<String>, Vec<ViewHit>) {
+        // Why side by side: these tests page and scroll single columns.
+        draw_in(columns, width, height, compact, Some(false), ui)
+    }
+
+    pub(super) fn draw_in(
+        columns: &[PluginViewColumn],
+        width: u16,
+        height: u16,
+        compact: bool,
+        vertical: Option<bool>,
+        ui: &mut ViewUi,
+    ) -> (Vec<String>, Vec<ViewHit>) {
         let area = Rect::new(0, 0, width, height);
         let mut buffer = Buffer::empty(area);
         let mut hits = Vec::new();
@@ -676,6 +709,7 @@ mod tests {
             "ex.board",
             columns,
             compact,
+            vertical,
             ui,
             &palette,
             &mut hits,
@@ -855,6 +889,7 @@ mod tests {
             "ex.board",
             &board(),
             false,
+            None,
             &mut ViewUi::default(),
             &palette,
             &mut Vec::new(),

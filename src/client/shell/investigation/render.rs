@@ -74,7 +74,7 @@ impl ClientShellState {
         let options = super::super::layout_parts::tab_options(cut.as_deref());
         if bar.width > 0 && bar.height > 0 {
             self.hits.tabs.clear();
-            if options.vertical {
+            if options.vertical == Some(true) {
                 super::super::layout_parts::render_tab_column(
                     b,
                     bar,
