@@ -76,7 +76,7 @@ struct RawOptions {
     #[serde(default)]
     numbers: bool,
     #[serde(default)]
-    vertical: bool,
+    vertical: Option<bool>,
     #[serde(default)]
     colors: Vec<String>,
     #[serde(default)]
@@ -999,6 +999,39 @@ children = [
             NodeKind::Slot(ViewRef::Plugin { view_id, .. }, options)
                 if view_id == "board" && options.compact
         ));
+    }
+
+    #[test]
+    fn a_plugin_slot_reads_vertical_set_either_way_or_unset() {
+        for (written, read) in [
+            ("{ vertical = true }", Some(true)),
+            ("{ vertical = false }", Some(false)),
+            ("{ compact = true }", None),
+        ] {
+            let layout = layout(&format!(
+                "[root]\ntype = \"row\"\nchildren = [\n  {{ view = \"ex.board\", options = {written} }},\n  {{ view = \"builtin:main\" }},\n]\n"
+            ))
+            .expect("board");
+            let NodeKind::Slot(_, options) = &layout.root.children()[0].kind else {
+                panic!("the board is a slot");
+            };
+            assert_eq!(options.vertical, read, "{written}");
+        }
+        let err = layout(
+            "[root]\ntype = \"row\"\nchildren = [\n  { view = \"builtin:spaces\", options = { vertical = true } },\n  { view = \"builtin:main\" },\n]\n",
+        )
+        .expect_err("vertical on the spaces");
+        assert!(err.contains("vertical suits"), "{err}");
+    }
+
+    #[test]
+    fn an_unset_board_stacks_only_in_a_tall_slot_too_narrow_for_its_columns() {
+        use crate::screen_layout::model::board_stacks;
+        assert!(board_stacks(None, false, 240., 800.));
+        assert!(!board_stacks(None, true, 240., 800.), "every column fits");
+        assert!(!board_stacks(None, false, 240., 200.), "a low slot");
+        assert!(board_stacks(Some(true), true, 800., 200.));
+        assert!(!board_stacks(Some(false), false, 240., 800.));
     }
 
     #[test]

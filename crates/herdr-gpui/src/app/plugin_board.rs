@@ -1,17 +1,28 @@
 //! Drawing a board view: columns side by side that scroll sideways, each a
-//! heading and cards that scroll on their own. A card is chosen, opens its
+//! heading and cards that scroll on their own; or, in a tall slot, stacked
+//! columns that scroll as one. A card is chosen, opens its
 //! menu and moves between columns as a list item does.
 
 use herdr::api::schema::{
-    PluginViewColumn, PluginViewItem, PluginViewMoveTarget, PluginViewSnapshot, PluginViewTone,
+    PluginViewColumn, PluginViewContent, PluginViewItem, PluginViewMoveTarget, PluginViewSnapshot,
+    PluginViewTone,
 };
 
 use super::plugin_items::{parse_hex, tone_color, DraggedItem};
 use super::*;
+use crate::layouts::model::{board_stacks, SlotOptions};
 use crate::model::PaletteCommand;
 
 /// How wide a column draws, in pixels.
 const COLUMN_WIDTH: f32 = 248.;
+/// The room between columns, and at each side of them: `gap_2` and `p_1`.
+const COLUMN_GAP: f32 = 8.;
+const BOARD_PAD: f32 = 4.;
+
+/// How wide `count` columns draw side by side.
+fn columns_width(count: usize) -> f32 {
+    count as f32 * (COLUMN_WIDTH + COLUMN_GAP) - COLUMN_GAP + 2. * BOARD_PAD
+}
 
 /// Where a card dropped on `target` in `column` lands: before it, in that
 /// column.
@@ -36,22 +47,76 @@ impl HerdrApp {
         view: &str,
         held: &PluginViewSnapshot,
         columns: &[PluginViewColumn],
-        compact: bool,
+        options: &SlotOptions,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let compact = options.compact;
+        if let Some(stacked) = options.vertical {
+            return self.render_board_columns(view, held, columns, compact, stacked, cx);
+        }
+        // Why built while the slot is placed: only then is its size known,
+        // and a size kept from the last frame would draw a resized slot the
+        // old way once.
+        let app = cx.entity();
+        let name = view.to_string();
+        gpui::canvas(
+            move |bounds, window, cx| {
+                let mut board = app.update(cx, |this, cx| {
+                    let held = this.plugins.view(&name)?;
+                    let Some(PluginViewContent::Board { columns }) = held.content.as_ref() else {
+                        return None;
+                    };
+                    let (width, height) =
+                        (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                    let fit = columns_width(columns.len()) <= width;
+                    let stacked = board_stacks(None, fit, width, height);
+                    Some(this.render_board_columns(&name, held, columns, compact, stacked, cx))
+                })?;
+                board.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+                Some(board)
+            },
+            |_, board, window, cx| {
+                if let Some(mut board) = board {
+                    board.paint(window, cx);
+                }
+            },
+        )
+        .size_full()
+        .into_any_element()
+    }
+
+    fn render_board_columns(
+        &self,
+        view: &str,
+        held: &PluginViewSnapshot,
+        columns: &[PluginViewColumn],
+        compact: bool,
+        stacked: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        // Why an id for each: they scroll along different axes, and one
+        // must not start where the other was left.
+        let id = if stacked { "stack" } else { "board" };
         div()
-            .id(SharedString::from(format!("plugin-board-{view}")))
+            .id(SharedString::from(format!("plugin-{id}-{view}")))
             .size_full()
             .flex()
             .gap_2()
             .p_1()
-            .overflow_x_scroll()
+            .map(|this| {
+                if stacked {
+                    this.flex_col().overflow_y_scroll()
+                } else {
+                    this.overflow_x_scroll()
+                }
+            })
             .children(columns.iter().enumerate().map(|(index, column)| {
-                self.render_board_column(view, held, index, column, compact, cx)
+                self.render_board_column(view, held, index, column, compact, stacked, cx)
             }))
             .into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)] // Why: one call site, and a struct would only rename them.
     fn render_board_column(
         &self,
         view: &str,
@@ -59,6 +124,7 @@ impl HerdrApp {
         index: usize,
         column: &PluginViewColumn,
         compact: bool,
+        stacked: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let count = column
@@ -106,8 +172,13 @@ impl HerdrApp {
                 "plugin-board-{view}-column-{index}"
             )))
             .flex_none()
-            .w(px(COLUMN_WIDTH))
-            .h_full()
+            .map(|this| {
+                if stacked {
+                    this.w_full()
+                } else {
+                    this.w(px(COLUMN_WIDTH)).h_full()
+                }
+            })
             .flex()
             .flex_col()
             .p_1p5()
@@ -119,13 +190,11 @@ impl HerdrApp {
                     .id(SharedString::from(format!(
                         "plugin-board-{view}-cards-{index}"
                     )))
-                    .flex_1()
-                    .min_h_0()
                     .flex()
                     .flex_col()
+                    .when(!stacked, |this| this.flex_1().min_h_0().overflow_y_scroll())
                     .when(compact, |this| this.gap_0p5())
                     .when(!compact, |this| this.gap_1p5())
-                    .overflow_y_scroll()
                     .children(cards),
             )
             .when(held.movable, |this| {

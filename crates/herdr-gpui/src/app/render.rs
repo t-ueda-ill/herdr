@@ -561,7 +561,7 @@ impl HerdrApp {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let main = self.model.main_tab();
-        let vertical = options.vertical;
+        let vertical = options.vertical == Some(true);
         let tab = |id: SharedString, label: String, active: bool, dirty: bool| {
             div()
                 .id(id)

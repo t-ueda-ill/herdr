@@ -219,7 +219,13 @@ impl ClientShellState {
                     }
                     // Why taken: a press between cards must not reach what
                     // lies under the view.
-                    ViewTarget::Column(_) => {}
+                    ViewTarget::Column(_) | ViewTarget::StackedColumn { .. } => {}
+                    ViewTarget::StackScroll(scroll) => {
+                        let ui = self.layout_view_uis.entry(hit.view).or_default();
+                        ui.scroll = scroll;
+                        ui.reveal = false;
+                        outcome.repaint = true;
+                    }
                     ViewTarget::Fold(id) => {
                         let ui = self.layout_view_uis.entry(hit.view).or_default();
                         if !ui.toggled.remove(&id) {
@@ -300,22 +306,35 @@ impl ClientShellState {
                 let name = slot.view.name();
                 let up = mouse.kind == MouseEventKind::ScrollUp;
                 // Why by column: each board column scrolls on its own, one
-                // card a step.
-                let column = self
+                // card a step, unless they are stacked and scroll as one.
+                // Why the last: an overlay draws over the slots, and may
+                // show the same board arranged the other way.
+                let over = self
                     .layout_view_hits
                     .iter()
+                    .rev()
+                    .filter(|hit| hit.view == name && super::contains(hit.rect, point))
                     .find_map(|hit| match &hit.target {
-                        ViewTarget::Column(id)
-                            if hit.view == name && super::contains(hit.rect, point) =>
-                        {
-                            Some(id.clone())
+                        target @ (ViewTarget::Column(_) | ViewTarget::StackedColumn { .. }) => {
+                            Some(target.clone())
                         }
                         _ => None,
                     });
                 let ui = self.layout_view_uis.entry(name).or_default();
-                if let Some(column) = column {
+                let scroll = match over {
+                    Some(ViewTarget::Column(id)) => Some(ui.column_scroll.entry(id).or_default()),
+                    Some(ViewTarget::StackedColumn { from, .. }) => {
+                        // Why from where it draws: the wheel may have gone
+                        // on past the end, and one step up must move.
+                        if up {
+                            ui.scroll = ui.scroll.min(from);
+                        }
+                        Some(&mut ui.scroll)
+                    }
+                    _ => None,
+                };
+                if let Some(scroll) = scroll {
                     ui.reveal = false;
-                    let scroll = ui.column_scroll.entry(column).or_default();
                     *scroll = if up {
                         scroll.saturating_sub(1)
                     } else {
@@ -392,7 +411,8 @@ impl ClientShellState {
                     .filter(|hit| hit.view == view)
                     .and_then(|hit| match hit.target {
                         ViewTarget::Item { id, .. } => Some(id),
-                        ViewTarget::Column(column) => {
+                        ViewTarget::Column(column)
+                        | ViewTarget::StackedColumn { id: column, .. } => {
                             let move_to = PluginViewMoveTarget {
                                 parent_id: Some(column),
                                 before_id: None,
@@ -400,7 +420,9 @@ impl ClientShellState {
                             self.choose_plugin_item(&view, &item_id, Some(move_to), outcome);
                             None
                         }
-                        ViewTarget::Fold(_) | ViewTarget::FirstColumn(_) => None,
+                        ViewTarget::Fold(_)
+                        | ViewTarget::FirstColumn(_)
+                        | ViewTarget::StackScroll(_) => None,
                     });
                 match dropped_on {
                     Some(target) if target != item_id => {
@@ -423,21 +445,23 @@ impl ClientShellState {
             }
             (Some(ClientChromeDrag::LayoutItem { view, .. }), MouseEventKind::Drag(_)) => {
                 // Why page on the marks: a narrow board shows one column,
-                // and a held card must still reach the others.
+                // and a stacked one the first few; a held card must still
+                // reach the others.
                 let view = view.clone();
-                if let Some(ViewHit {
-                    target: ViewTarget::FirstColumn(first),
-                    ..
-                }) = self
+                let target = self
                     .view_hit_at((mouse.column, mouse.row))
                     .filter(|hit| hit.view == view)
-                {
-                    let ui = self.layout_view_uis.entry(view).or_default();
-                    if ui.first_column != first {
-                        ui.first_column = first;
-                        ui.reveal = false;
-                        outcome.repaint = true;
-                    }
+                    .map(|hit| hit.target);
+                let ui = self.layout_view_uis.entry(view).or_default();
+                let (place, to) = match target {
+                    Some(ViewTarget::FirstColumn(first)) => (&mut ui.first_column, first),
+                    Some(ViewTarget::StackScroll(scroll)) => (&mut ui.scroll, scroll),
+                    _ => return Some(true),
+                };
+                if *place != to {
+                    *place = to;
+                    ui.reveal = false;
+                    outcome.repaint = true;
                 }
                 Some(true)
             }

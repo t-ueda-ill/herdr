@@ -235,6 +235,14 @@ pub enum Length {
     Cells(u16),
 }
 
+/// Whether a board draws its columns one over the other in a slot of `width`
+/// by `height` window pixels. Why unset needs both: a tall slot that holds
+/// every column side by side shows more of each, and a low one has no rows to
+/// stack them in.
+pub fn board_stacks(vertical: Option<bool>, columns_fit: bool, width: f32, height: f32) -> bool {
+    vertical.unwrap_or(!columns_fit && width < height)
+}
+
 impl Length {
     pub fn px(self, axis: Axis) -> f32 {
         match self {
@@ -311,8 +319,10 @@ pub enum Side {
 pub struct SlotOptions {
     /// Numbers the spaces or tabs from 1.
     pub numbers: bool,
-    /// Draws the tabs down a column.
-    pub vertical: bool,
+    /// Draws the tabs down a column, or a plugin board's columns one over
+    /// the other. Unset, the tabs go across and a board follows its slot's
+    /// shape.
+    pub vertical: Option<bool>,
     /// Marks each space with these colours in turn.
     pub colors: Vec<u32>,
     /// Draws a plugin board's cards one row each, for a low slot.
@@ -919,7 +929,8 @@ fn visit_tree<'a>(root: &'a Node, mut each: impl FnMut(&[usize], &'a Node)) {
     walk(root, &mut Vec::new(), &mut each);
 }
 
-/// What each built-in view accepts; a plugin view takes none.
+/// What each view accepts. Why a plugin view of any kind takes the board's
+/// options: its kind is not known here.
 fn check_options(view: &ViewRef, options: &SlotOptions, at: &str, errors: &mut Vec<String>) {
     let builtin = match view {
         ViewRef::Builtin(builtin) => Some(*builtin),
@@ -930,8 +941,10 @@ fn check_options(view: &ViewRef, options: &SlotOptions, at: &str, errors: &mut V
             "{at}: numbers suits builtin:spaces and builtin:tabs"
         ));
     }
-    if options.vertical && builtin != Some(BuiltinView::Tabs) {
-        errors.push(format!("{at}: vertical suits builtin:tabs"));
+    if options.vertical == Some(true) && builtin.is_some_and(|view| view != BuiltinView::Tabs) {
+        errors.push(format!(
+            "{at}: vertical suits builtin:tabs and plugin views"
+        ));
     }
     if !options.colors.is_empty() && builtin != Some(BuiltinView::Spaces) {
         errors.push(format!("{at}: colors suits builtin:spaces"));

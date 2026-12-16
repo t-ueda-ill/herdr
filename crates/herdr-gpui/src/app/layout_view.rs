@@ -772,7 +772,7 @@ impl HerdrApp {
                 BuiltinView::Agents | BuiltinView::Sidebar => div().into_any_element(),
             },
             ViewRef::Plugin { plugin_id, view_id } => {
-                self.render_plugin_view(plugin_id, view_id, options.compact, cx)
+                self.render_plugin_view(plugin_id, view_id, options, cx)
             }
         }
     }

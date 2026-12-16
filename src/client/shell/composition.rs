@@ -158,7 +158,7 @@ impl ClientShellState {
             // no layout, so it keeps none.
             let cut = self.layout_cut(buffer.area.width, buffer.area.height);
             let tab_options = layout_parts::tab_options(cut.as_deref());
-            if layout.tab_bar.height > 0 && tab_options.vertical {
+            if layout.tab_bar.height > 0 && tab_options.vertical == Some(true) {
                 layout_parts::render_tab_column(
                     &mut buffer,
                     layout.tab_bar,

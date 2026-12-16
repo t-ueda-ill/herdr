@@ -33,11 +33,17 @@ pub(super) enum ViewTarget {
     Column(String),
     /// A ‹ or › mark that shows a board from this column on.
     FirstColumn(usize),
+    /// As [`ViewTarget::Column`], on a board whose columns are stacked: the
+    /// wheel there scrolls the whole board, now drawn from the block `from`.
+    StackedColumn { id: String, from: usize },
+    /// A ↑ or ↓ mark that shows a stacked board from this place on.
+    StackScroll(usize),
 }
 
 /// What the user changed in a view that the server does not keep.
 #[derive(Debug, Default)]
 pub(super) struct ViewUi {
+    /// Rows, or blocks on a board whose columns are stacked.
     pub(super) scroll: usize,
     /// Tree items the user opened or folded, against the item's own default.
     pub(super) toggled: HashSet<String>,
@@ -165,6 +171,8 @@ pub(super) struct ViewDraw<'a> {
     pub(super) palette: &'a Palette,
     /// The slot's `compact` option: a board draws one-row cards.
     pub(super) compact: bool,
+    /// The slot's `vertical` option: a board stacks its columns.
+    pub(super) vertical: Option<bool>,
 }
 
 /// Draws one view into `area` and records its presses.
@@ -230,6 +238,7 @@ pub(super) fn render_view(
                 draw.name,
                 columns,
                 draw.compact,
+                draw.vertical,
                 ui,
                 palette,
                 hits,
@@ -625,6 +634,7 @@ mod tests {
                 clock_ms: 0,
                 palette: &palette,
                 compact: false,
+                vertical: None,
             },
             ui,
             &mut hits,
