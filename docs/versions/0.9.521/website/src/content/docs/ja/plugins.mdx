@@ -1,0 +1,665 @@
+---
+title: プラグイン
+description: マニフェストのアクション、イベントフック、ペインを備えたローカル Herdr プラグインを作成します。
+---
+
+Herdr プラグインは、共有可能で実行可能なワークフローパッケージです。プラグインは
+Bash スクリプト、JavaScript アプリ、Lua スクリプト、Rust バイナリ、その他マシンで
+実行できる任意の argv コマンドにできます。Herdr はホスト側の面を担います:
+インストール、マニフェスト検証、キーバインド、ターミナルペイン、イベント、
+呼び出しコンテキスト、ソケットアクセスです。プラグインは自分の実装言語、依存関係、
+ファイル、永続状態を担います。
+
+プラグインは Herdr を軽量に保つために存在します。コアはターミナルワークスペース、
+ペイン、エージェント、安定した CLI/ソケット API に集中し続けます。プラグインは
+その既存の拡張面を、あらゆるワークフローを Herdr 本体に追加することなく、
+誰もが作成・インストール・共有できる再利用可能なワークフローに変えます。
+
+プラグインは SDK インテグレーションではありません。`herdr-plugin.toml`
+マニフェストと、Herdr が起動できるコマンドを持つディレクトリです。Herdr は
+マニフェストを検証し、ランタイムコンテキストを注入し、宣言されたコマンドを起動し、
+ログを記録します。コマンドはさらに作業が必要なときに、CLI またはソケット経由で
+Herdr を呼び出します。
+
+独立したプラグイン SDK や制限付きコマンドセットはありません。Herdr CLI 全体が
+プラグイン API です: [CLI リファレンス](/ja/docs/cli-reference/)のすべてのコマンドを
+プラグインから使えます。自分で `herdr ...` として実行できるものは、プラグインも
+実行できます。ほとんどのプラグインは、実行中の Herdr バイナリを指す
+`HERDR_BIN_PATH` を通じて Herdr を呼び出すべきです。これにより、Unix ソケットと
+Windows 名前付きパイプの両方でプラグインの移植性が保たれます。生の JSON リクエストを
+自分で送りたいときは[ソケット API](/ja/docs/socket-api/)を使ってください。
+
+ランタイムでのアクション登録と、ターミナル以外のネイティブなプラグイン UI は
+プラグイン v1 の範囲外です。アクション、イベントフック、ペイン、リンクハンドラーは
+すべてマニフェストで宣言します。
+
+## 信頼とセキュリティ
+
+プラグインはあなたのマシンで動く普通のコードです。インストールまたはリンクすると、
+そのビルドコマンドとランタイムコマンドはあなたのユーザーとして、あなたの環境で
+実行され、Herdr CLI 全体を呼び出せます — エディタ、シェル、コーディングエージェントに
+追加する拡張機能と同じです。この開放性こそが狙いであり、少しの判断力があれば
+安全に保てます。
+
+信頼できる作者とリポジトリからプラグインをインストールし、新しいプラグインが
+何をするのか先に目を通してください: `herdr-plugin.toml` マニフェストと、実行される
+スクリプトやバイナリです。`herdr plugin install` は対話的なターミナルでソースと
+実行されるコマンドのプレビューを表示するので、確定する前に確認できます。すでに
+信頼しているソースには `--yes` を使い、特定のリビジョンが欲しいときは `--ref` で
+固定してください。
+
+Herdr はマニフェストを検証し、各プラグインの設定と状態を専用ディレクトリに
+保ちますが、プラグインの動作をレビューしたりサンドボックス化したりはしません。
+サードパーティのプラグインは Herdr ではなく作者のものです。検証と実行の判断は
+あなた自身に委ねられます。
+
+## マニフェスト
+
+マニフェストは Herdr とプラグインの間の契約です。パッケージのメタデータ、対応
+プラットフォーム、任意のビルドコマンド、Herdr が実行できるエントリーポイントを
+宣言します。
+
+```toml
+id = "example.layout"
+name = "Layout"
+version = "0.1.0"
+min_herdr_version = "0.7.0"
+description = "Apply project layouts"
+platforms = ["linux", "macos", "windows"]
+
+[[build]]
+command = ["npm", "ci"]
+
+[[build]]
+command = ["npm", "run", "build"]
+platforms = ["linux", "macos"]
+
+[[startup]]
+command = ["node", "dist/restore.js"]
+
+[[actions]]
+id = "apply"
+title = "Apply layout"
+contexts = ["workspace"]
+command = ["node", "dist/apply.js"]
+
+[[events]]
+on = "worktree.created"
+command = ["herdr", "workspace", "list"]
+
+[[panes]]
+id = "board"
+title = "Project board"
+placement = "overlay"
+command = ["herdr-board"]
+
+[[link_handlers]]
+id = "github-issue"
+title = "Open GitHub issue"
+pattern = "^https://github\\.com/[^/]+/[^/]+/(issues|pull)/[0-9]+$"
+action = "apply"
+```
+
+トップレベルの `id`、`name`、`version`、`min_herdr_version` は必須です。
+`min_herdr_version` には、プラグインが使うプラグイン API、イベント名、
+マニフェストフィールドをサポートする最も古い Herdr バージョンを設定してください。
+プラグインの最低バージョンが現在のバイナリより新しい場合、Herdr はリンクや
+インストールを拒否します。`description` は任意です。プラグイン id には ASCII の
+英字、数字、ドット、コロン、アンダースコア、ハイフンが使えます。
+
+アクション id、ペイン id、リンクハンドラー id はプラグイン内部のローカル id です。
+ASCII の英字、数字、コロン、アンダースコア、ハイフンが使えますが、ドットは
+使えません。各 id の種類はプラグイン内で一意でなければなりません。グローバルに
+一意な名前が必要なとき、Herdr はアクション id を `plugin.id.action` の形に修飾します。
+
+プラグインが動作する場所は `platforms = ["linux", "macos", "windows"]` で宣言します。
+ビルドコマンド、スタートアップフック、アクション、イベントフック、ペイン、
+リンクハンドラーも独自の `platforms` を宣言でき、項目レベルの platforms は
+トップレベルのリストを上書きします。トップレベルの `platforms` がないローカル
+プラグインは警告付きでリンクされます。
+
+`command` の値は argv 配列です。Herdr はこれをシェル経由で実行しないため、
+コマンド自身がシェルを起動しない限りシェル展開はありません。言語固有の挙動は
+スクリプトやバイナリの側に置いてください。
+
+## 最初のプラグイン
+
+`herdr-plugin.toml` と実行可能なスクリプトまたはプログラムをひとつ含む
+ディレクトリから始めます:
+
+```text
+my-plugin/
+  herdr-plugin.toml
+  index.js
+```
+
+```toml
+id = "example.workspace-tools"
+name = "Workspace Tools"
+version = "0.1.0"
+min_herdr_version = "0.7.0"
+description = "Small workspace helpers"
+platforms = ["linux", "macos", "windows"]
+
+[[actions]]
+id = "list-workspaces"
+title = "List workspaces"
+contexts = ["workspace"]
+command = ["node", "index.js"]
+```
+
+コマンドの中からは `HERDR_BIN_PATH` で Herdr を呼び出します:
+
+```js
+const { spawnSync } = require("node:child_process");
+
+const herdr = process.env.HERDR_BIN_PATH ?? "herdr";
+const result = spawnSync(herdr, ["workspace", "list"], {
+  encoding: "utf8",
+  stdio: ["ignore", "pipe", "pipe"],
+});
+
+process.stdout.write(result.stdout);
+process.stderr.write(result.stderr);
+process.exit(result.status ?? 1);
+```
+
+この例は Node を使っていますが、プラグインに Node は必須ではありません。
+マニフェストは Bash、PowerShell、Python、Rust、Go、Lua、Bun など、ユーザーの
+マシンで使える任意のコマンドを起動できます。
+
+## インストールとリンク
+
+サンプルプラグインをインストールします:
+
+```bash
+herdr plugin install ogulcancelik/herdr-plugin-examples/agent-telegram-notify
+herdr plugin update
+herdr plugin config-dir examples.agent-telegram-notify
+herdr plugin list
+herdr plugin action list --plugin examples.agent-telegram-notify
+```
+
+ローカルでプラグインを作成しているときは、代わりに作業ディレクトリをリンクします:
+
+```bash
+herdr plugin link /path/to/plugin
+herdr plugin config-dir example.layout
+herdr plugin action list --plugin example.layout
+herdr plugin action invoke example.layout.apply
+herdr plugin pane open --plugin example.layout --entrypoint board
+herdr plugin log list --plugin example.layout
+```
+
+`plugin install` は `owner/repo/subdir` のような GitHub 省略記法のみを受け付けます。
+`git` でクローンし、対話的なターミナルではプレビューを表示し、新しい Herdr 管理の
+インストールディレクトリでビルドして登録します。非対話的なインストールには
+`--yes` を使ってください。更新や再インストール後も、実行中のコマンドとペインは
+元のファイルを使い続け、新しい呼び出しは設定の再読み込みなしで新しい版を使います。
+既存のプロセスは再起動されず、起動フックは通常どおり次のサーバー起動時に実行されます。
+`plugin update` は対象を省略すると GitHub 管理の全プラグインを更新します。
+プラグイン id または GitHub ソースを指定すれば、その対象だけを更新します。
+インストール時の ref を再取得し、コミットが変わっていなければスキップします。
+一括更新ではローカルにリンクされたプラグインを無視します。非対話的な更新には `--yes` を使います。
+インストール済みおよびリンク済みのプラグインと、その有効・無効の状態は現在の
+ユーザー全体で共有され、すべての Herdr セッションから利用できます。Herdr サーバーが
+動作していないときでも `plugin install` と `plugin link` で登録できます。
+Herdr 0.7.3 の名前付きセッションだけにインストールしたプラグインは、再度 install
+または link してください。既存のプラグイン設定と状態はそのまま残ります。
+ローカルにリンクされたプラグインへの上書きインストールは拒否されます。先に
+ローカルプラグインを unlink または uninstall してください。`plugin install` と
+`plugin link` はプラグインの設定・状態ディレクトリを作成し、
+`plugin config-dir <id>` はセットアップドキュメントやシェルスクリプト向けに
+設定ディレクトリを表示します。
+
+`plugin uninstall <id-or-source>` は登録を解除し、プラグイン id または install と同じ
+`owner/repo[/subdir...]` 省略記法を受け付けます。更新、再インストール、アンインストール後も
+実行中のプラグインが完了できるようファイルを保持します。使用中のサーバーが終了した後、
+次に成功したインストール／更新、またはサーバー起動時に、不要な管理インストールを削除します。
+設定の再読み込みでは古いインストールを解放しません。サーバー停止前にプラグインの作業を
+止めてください。サーバー終了後も残るプロセスは削除から保護されません。プラグインは
+親コマンドやペインが終了する前に、切り離したバックグラウンドプロセスを停止する必要があります。
+削除追跡のない旧インストール、設定、状態は保持されます。
+`plugin unlink <id>` は登録解除のみを行いファイルには触れないため、ローカル開発に便利です。
+
+サンプル集のリポジトリは `ogulcancelik/herdr-plugin-examples` です。
+`agent-telegram-notify`、`github-link-preview`、`dev-layout-bootstrap` を含む
+独立したサンプルプラグインがサブディレクトリに入っています。これらはコピーする
+ためのサンプルであり、メンテナンスされる公式プラグインではありません。
+
+## ビルドコマンド
+
+ビルドコマンドは GitHub からの `plugin install` 中、確認の後、Herdr がプラグインを
+登録する前に実行されます。ビルドコマンドが失敗するとインストールは中止され、
+プラグインは登録されません。`plugin link` はビルドコマンドを実行しません。
+ローカルの作者は自分で作業ツリーをビルドします。ビルドコマンドはファイルを生成して
+構いませんが、インストールプレビュー後に `herdr-plugin.toml` を変更すると
+インストールは中止されます。ビルド失敗時には、プラグイン id、ビルドのインデックス、
+作業ディレクトリ、コマンド、終了ステータスまたは spawn エラー、上限付きの
+stdout/stderr が、ツールの出力を解釈せずに表示されます。
+
+ビルドコマンドも素の argv コマンドですが、ランタイムのプラグインコンテキストや
+Herdr のソケット環境変数は受け取りません。プラグインの作者は `cargo`、`npm`、
+`bun`、`lua` といった必要なシステムツールをドキュメントに書いてください。Herdr は
+ビルドの失敗を報告しますが、足りないツールチェーンをインストールすることはありません。
+
+## スタートアップフック
+
+`[[startup]]` コマンドは、Herdr がセッションを復元し、API ソケットの準備が整った後に、
+有効なプラグインごとに一度実行されます。ライブハンドオフで新しいサーバーが引き継いだ
+ときにも再実行されますが、クライアントの接続、設定の再読み込み、プラグインの link や
+enable では実行されません。Herdr はこれらを非同期で開始し、完了を通常のプラグイン
+コマンドログに記録します。スタートアップの失敗でサーバーが停止することはありません。
+
+スタートアップフックは一度限りの初期化コマンドであり、監視されるデーモンではありません。
+フックはプラグインが所有する状態を復元し、必要な Herdr API を呼び出して終了してください。
+たとえば宣言型の Agent ビューを `HERDR_PLUGIN_STATE_DIR` に保存し、スタートアップフックで
+読み込んで再適用できます。
+
+スタートアップフックは通常のランタイムプラグイン環境と
+`HERDR_PLUGIN_EVENT=startup` を受け取ります。インストールプレビューには、自動実行される
+コードを確認できるよう、すべてのスタートアップコマンドが表示されます。
+
+## コマンドと環境
+
+ランタイムコマンドは、プラグインディレクトリを作業ディレクトリとして実行されます。
+Herdr は `HERDR_SOCKET_PATH`、`HERDR_BIN_PATH`、`HERDR_ENV=1`、
+`HERDR_PLUGIN_ID`、`HERDR_PLUGIN_ROOT`、`HERDR_PLUGIN_CONFIG_DIR`、
+`HERDR_PLUGIN_STATE_DIR`、`HERDR_PLUGIN_CONTEXT_JSON`、そして利用可能なら
+`HERDR_WORKSPACE_ID`、`HERDR_TAB_ID`、`HERDR_PANE_ID` を注入します。アクション
+コマンドは加えて `HERDR_PLUGIN_ACTION_ID` を受け取ります。スタートアップフックと
+イベントフックは `HERDR_PLUGIN_EVENT`（スタートアップフックでは `startup`）を受け取り、
+イベントフックはさらに `HERDR_PLUGIN_EVENT_JSON` を、ペインコマンドは
+`HERDR_PLUGIN_ENTRYPOINT_ID` を受け取ります。
+
+`HERDR_PLUGIN_ROOT` は、インストールまたはリンクされたプラグインディレクトリです。
+GitHub からインストールされたプラグインのルートは管理されたソースチェックアウト
+なので、そこにユーザーの認証情報や永続状態を保存しないでください。`.env` ファイルの
+ようなユーザーが編集する設定は `HERDR_PLUGIN_CONFIG_DIR` の下に、ローカルの
+ランタイム状態は `HERDR_PLUGIN_STATE_DIR` の下に置いてください。Herdr はこれらの
+ディレクトリを作成し、レガシーなプラグイン設定の場所が存在すれば
+`HERDR_PLUGIN_CONFIG_DIR` に初期内容を移しますが、その中身の検証、同期、削除は
+しません。ファイル形式とライフサイクルはプラグインが所有します。
+
+`HERDR_PLUGIN_CONTEXT_JSON` には、その呼び出しで利用可能な場合、ワークスペース、
+タブ、フォーカス中のペイン、worktree、エージェント、選択テキスト、クリックされた
+URL、リンクハンドラーのフィールドが含まれます。シェルプラグインは、よく使う id は
+個別の環境変数から読み、完全な形が必要ならコンテキスト JSON をパースできます。
+
+Node、PowerShell、Bash など別のランタイムから移植性を保って Herdr を呼び出す必要が
+あるときは `HERDR_BIN_PATH` を使ってください。`HERDR_SOCKET_PATH` の背後にある生の
+ソケットトランスポートは OS 固有です: Unix クライアントは Unix ソケットパスに、
+Windows クライアントは名前付きパイプに接続します。`HERDR_BIN_PATH` を通じた CLI
+呼び出しなら、そのトランスポートの違いを気にせずに済みます。利用可能なコマンドは
+[CLI リファレンス](/ja/docs/cli-reference/)、生のリクエスト形式は
+[ソケット API](/ja/docs/socket-api/)を参照してください。
+
+## ペイン
+
+マニフェストのペイン `placement` のデフォルトは `overlay` で、アクティブなペインの
+上に一時的なズームオーバーレイを開き、閉じるときに以前のフォーカスとズームを
+復元します。`plugin.pane.open` リクエストは、マニフェストの placement を
+`overlay`、`popup`、`split`、`tab`、`zoomed` で上書きできます。
+
+`placement = "popup"` は、タイルレイアウトを変更せずにセッションモーダルなターミナルポップアップを開きます。
+マニフェストまたは open リクエストで任意の `width` と `height` を指定できます。
+省略するとデフォルトの半分のサイズになり、数値なら外側のターミナルセル数、`"80%"` のような文字列ならターミナル領域に対する割合になります。
+Escape を含むすべてのターミナル入力を受け取り、コマンドが終了するか `popup.close` リクエストが送られると閉じます。
+最小サイズより小さい寸法は最小値に制限されます。
+
+ペインを常に一時的にしたい場合は、プラグインペインのエントリーポイントに placement を直接宣言します:
+
+```toml
+[[panes]]
+id = "picker"
+title = "Picker"
+platforms = ["linux", "macos"]
+placement = "popup"
+width = "80%"
+height = 20
+command = ["sh", "picker.sh"]
+```
+
+split、tab、zoomed、overlay のプラグインペインは、開いた後は通常の Herdr ペインです。プラグインはソケットや CLI を
+通じて `pane.move`、`pane.swap`、`pane.resize`、`pane.zoom` といった標準のペイン
+API を呼び出せます。ペインがタブやワークスペースをまたいで移動しても、Herdr は
+プラグインペインの所有権を元のペインに結び付けたまま維持します。
+ポップアップは Herdr ペインではなく、セッションに 1 つだけ存在できるリソースです。
+ペイン id を持たず、プラグインのフォーカスコンテキストを変更せず、ペインのライフサイクルイベントを発行せず、pane、layout、永続化、エージェント API に参加しません。
+そのプロセスには `HERDR_PANE_ID` が渡されず、背後のタイルペインは `HERDR_PLUGIN_CONTEXT_JSON` から参照できます。
+Settings、コピーモード、または別の Herdr モーダルが開いている間にポップアップを開くと `ui_busy` が返り、起動後の `plugin.pane.open` は `ok` を返します。
+
+Windows では、ビルドコマンド、アクションコマンド、イベントコマンドは、素の
+コマンドが `PATH` にあれば `npm.cmd`、`bun.cmd`、`pnpm.cmd` のような一般的な
+`PATHEXT` shim を解決します。ペインコマンドは Herdr の通常の Windows ペイン
+ランチャーを使うため、引き続き有効な Windows の argv コマンドでなければなりません。
+
+## ビューとレイアウト
+
+デスクトップクライアントの herdr-gpui は、ウィンドウをレイアウトから描きます。
+ターミナルのクライアントも、画面をレイアウトから描けます。
+プラグインは、レイアウトに置くビューと、それを置いたレイアウトを追加できます。
+ターミナルでの描き方の違いは、後の「ターミナルでは」にまとめます。
+
+```toml
+[[views]]
+id = "prs"
+title = "Pull requests"
+kind = "list"              # list、markdown、tree、buttons、image、board のいずれか
+command = ["sh", "prs.sh"]
+interval_seconds = 60      # 省略可。5 以上
+events = ["worktree.created"]
+on_select = "open"         # 省略可。アクション id
+menu = ["open", "close"]   # 省略可。右クリックで出すアクション
+on_move = "reorder"        # 省略可。書くと項目をドラッグできる
+
+[[layouts]]
+id = "review"
+title = "Review"
+file = "layouts/review.toml"
+```
+
+ビューのコマンドは、標準出力に JSON を 1 つ出します。
+
+```json
+{"schema": 1, "kind": "list", "items": [
+  {"id": "158", "label": "#158 layouts", "detail": "issue/157", "badge": "CI ok", "tone": "ok"}
+]}
+```
+
+`kind` は `list`、`markdown`（`text` フィールドを持つ）、`tree`、`buttons`、
+`image`、`board` のいずれかです。項目の `id` は子も含めて重複させません。`tone` は `ok`、
+`warn`、`bad`、`dim` のいずれかです。項目にはほかに、`badges`（`{text, tone}` の
+リスト）、`section`（同じ値が続く最初の項目の上に出す見出し）、`icon`（絵文字など
+短い文字）、`color`（`#rrggbb`。点で描く）、`action`（`on_select` の代わりに動かす
+アクション。`on_select` か `menu` にあるもの）、`client`（後述のレイアウトコマンド。
+プラグインに頼まず herdr-gpui が自分で実行する）を書けます。
+
+- `tree` の項目は `children` を持てて、`collapsed = true` で畳んだ状態から始まります。空のグループにも `collapsed = false` を付けると、ドロップがその中に入ります。
+  利用者が開いたり畳んだりした状態は、読み直しても herdr-gpui が保ちます。
+- `buttons` は項目をボタンの列で描きます。`detail` はツールチップになります。
+- `board` は `columns` を出し、列を横に並べた（縦長の枠では
+  上から下へ積んだ）カンバンで描きます。列は
+  `{id, title, items}` で、ほかに `count`（題名の後ろに、カードの数の代わりに
+  出す文字）、`tone`、`empty`（カードがないときに出す文字）を書けます。列の
+  `id` は重複させません。`items` はカードで、題名は 3 行まで折り返します。カード
+  には `progress`（0〜1。バーで描く）と `footer`（薄い文字の最後の行）も書けます。
+  列はそれぞれ縦にスクロールします。
+- `image` は `frames` を出します。各フレームは `{"svg": "<svg …>"}` か
+  `{"png": "<base64>"}` です。ほかに、フレームを順に見せる `frame_ms`（100 以上）、
+  `fit`（`contain`、`cover`、`fill`）、`hotspots` を書けます。ホットスポットは
+  `{id, label, x, y, w, h}` で、ビューの左上からの割合で書きます。クリックすると
+  項目と同じように選ばれます。`fit = "fill"` なら、この割合は絵の割合と同じです。
+  デスクトップクライアントが表示するのは 24 フレーム、合わせて約 2400 万ピクセル
+  までで、それを超えたフレームは表示しません。フレームには `text` も書けます。
+  ターミナルのクライアントは、絵の代わりにこの文字の行を描きます。そのときの
+  ホットスポットの割合は、文字の幅と行数に対する割合です。`text` のフレームが
+  なければ、ターミナルのクライアントはホットスポットの `label` を一覧で示します。
+
+Herdr がビューのコマンドを動かすのは、
+クライアントがそのビューを表示している間だけです。表示が始まったときに 1 回、
+その後は `interval_seconds` ごとと、`events` のイベントのたびに動かします。
+1 つのビューで同時に動くコマンドは 1 つで、30 秒で止め、出力は 1 MiB まで
+受け取ります。失敗したときは直前の内容を残してエラーを表示し、プラグインの
+ログに記録します。成功した実行はログに残しません。
+
+`on_select` にアクションを書くと、項目のクリックでそのアクションが動きます。
+アクションは `HERDR_PLUGIN_VIEW_ID`（`plugin.id.view`）と
+`HERDR_PLUGIN_VIEW_ITEM_JSON`（出力した項目。`children` は除く）を受け取ります。ビューの
+コマンドも `HERDR_PLUGIN_VIEW_ID` を受け取ります。`menu` には、項目の右クリックで
+出すアクションを並べます。メニューの文言はアクションの `title` です。`on_move` を
+書くと、項目を同じビューのほかの項目へドラッグできます。そのアクションは
+`HERDR_PLUGIN_VIEW_MOVE_JSON` も受け取ります。子を持つ tree の項目に落としたときは
+`{"parent_id": "…"}`、それ以外は `{"before_id": "…"}` です。board では、
+`parent_id` が落とした列、`before_id` が落とした先のカードです。列のカードより
+下に落としたときは `before_id` がありません。Herdr は、ビューが
+宣言したアクションしか動かしません。
+
+レイアウトの `file` はプラグインのフォルダーの中に置きます。各クライアントは、
+表示しているマシンのビューとレイアウトを読みます。クライアントは
+`plugin.view.read`、`plugin.view.select`、`plugin.layout.list`、
+`plugin.layout.read` のソケットメソッドを使います。Herdr のリポジトリには
+サンプルのプラグインが 3 つあります。`examples/plugins/board-views` は list と
+markdown のビューとレイアウトの例です。`examples/plugins/agent-desk` は、herdr の
+エージェント一覧（クリックでフォーカス）とフォーカス中のペインの最近のコミットを、
+スペースを右に置いたレイアウトで表示し、エージェントとそのタスクを状態ごとの列に
+振り分けるボードも持ちます（まだ送っていないタスクを停滞の列へ落とすと取り消します）。
+ボードのレイアウトでは、サイドバーの代わりにスペースとファイルの列を置き、ターミナルの
+上にボードとエージェントごとの使用量を並べるので、エージェントは 1 か所にだけ並びます。`examples/plugins/gallery` は
+[herdr のギャラリー](https://herdr.dev/gallery/)の作品にならった 5 つのレイアウト
+（カードテーブル、トリアージボード、ウィンドウ全体のページを持つプルリクエスト
+デスク、エージェントが泳ぐ水槽、スモークガラス）です。各ビューの出力例は
+`outputs/` フォルダーにあります。
+
+### レイアウトファイル
+
+レイアウトはノードを木にした TOML です。`view` を持つノードはスロットです。
+それ以外のノードは `row`、`column`、`stack` のいずれかで、`stack` は子を 1 つずつ
+表示し、`tabs` で切り替えのタブを出せます。
+
+```toml
+title = "Review"
+
+[root]
+type = "column"
+children = [
+  { view = "builtin:title_bar" },
+  { type = "row", resizable = true, children = [
+    { type = "column", id = "rail", size = { px = 260 }, background = "rail", children = [
+      { view = "builtin:layer_switch" },
+      { type = "stack", id = "layer", children = [
+        { type = "column", id = "spaces", children = [{ view = "builtin:spaces" }, { view = "builtin:usage" }] },
+        { id = "files", view = "builtin:files" },
+      ] },
+    ] },
+    { type = "column", children = [{ view = "builtin:tabs" }, { view = "builtin:main" }] },
+    { type = "stack", id = "board", tabs = true, size = { px = 300 }, children = [
+      { id = "prs", title = "PRs", view = "example.board.prs" },
+      { id = "notes", title = "Notes", view = "example.board.notes" },
+    ] },
+  ] },
+  { view = "builtin:status" },
+]
+```
+
+組み込みのビューは `title_bar`、`layer_switch`、`spaces`、`files`、`usage`、
+`tabs`、`main`、`status`、`agents`、`sidebar` です。`builtin:main` はちょうど
+1 回、ほかの組み込みビューは 1 回まで置けます。`title_bar` はウィンドウだけ、
+`agents`（エージェント一覧）と `sidebar`（ターミナルのサイドバー全体。
+`layer_switch`、`spaces`、`files`、`usage`、`agents` の代わりに置く）は
+ターミナルだけが描きます。描かない枠は、各クライアントが隠します。プラグインの
+ビューは `plugin.id.view` と書きます。
+
+ノードには `id`、`title`、`size`（`{ px = n }`、`{ cells = n }`、`{ weight = n }`
+のどれか）、`min`、
+`max`、`hidden`、`background`、`border`（`width`、`color`、`edges`）、`radius`、
+`padding` を書けます。row と column は `gap` と `resizable` を持てます。
+`resizable` の子の大きさは `px` で書き、ドラッグした大きさは herdr-gpui が
+レイアウトごとに覚えます。stack には `id` が必要で、`active` と `tabs` を持てます。
+`hidden` の子は表示しません。スペースとファイルのキー操作は、
+`focus_group = "rail"` を書いたノード、なければ両方を含む最も近いノードが
+受けます。そのノードに `builtin:main` を含めることはできません。色はトークン（`bg`、`rail`、`panel`、`border`、`text`、`muted`、
+`accent`、`selected`、`hover`）か `#rrggbb` で、最上位の `[colors]` テーブルで
+ウィンドウ全体のトークンの色を変えられます。
+
+レイアウトの最上位には、ほかに次のものを書けます。
+
+```toml
+[fonts]
+ui = "IBM Plex Mono"   # ウィンドウの文字。ターミナルは自分のフォントのまま
+size = 14              # 文字と余白の基準のピクセル数。8 から 32。既定は 16
+
+[window]
+background = "blurred" # opaque、transparent、blurred のいずれか
+opacity = 0.75         # 背景の濃さ。0.2 から 1
+backdrop = "example.gallery.backdrop"   # ウィンドウの後ろに描くプラグインのビュー
+
+[keys]
+"alt-shift-g" = "overlay:prs-page"
+"alt-shift-b" = "collapse:side"
+
+[prefix_keys]          # ターミナルのクライアントで、プレフィックスキーの後に押すキー
+"u" = "overlay:prs-page"
+
+[[overlays]]
+id = "prs-page"
+title = "Pull requests"
+width = 96             # ウィンドウに対する %
+height = 94
+root = { view = "example.gallery.prs" }
+```
+
+レイアウトコマンドは `layout:<name>`、`layout:next`、`overlay:<id>`（開閉）、
+`stack:<stack>/<child>`、`collapse:<stack>` のいずれかです。キーと、`client` を
+持つ項目がこれを実行します。キーには Cmd か Super、または Shift と Ctrl か Alt の
+組み合わせが必要です。シェルが読むキーをターミナルから奪わないためです。herdr-gpui
+自身のキーとも重ねられません。herdr の
+設定でサーバーのコマンドに割り当てたキーが優先されます。重ね表示にはプラグインの
+ビューだけを置けて、Escape か外側のクリックで閉じます。`background` を `opaque`
+以外にすると、Windows でだけウィンドウが透けます。ほかの OS ではウィンドウは
+不透明のままです。`opacity` は、パネルが後ろのものをどれだけ隠すかを決めます。
+後ろにあるのは、どの OS でも `backdrop`、Windows ではデスクトップもです。
+ターミナルは不透明のままです。
+
+stack には `tab_style = "icons"`（各子に `icon` を書き、`title` はツールチップに
+なる）、`tab_side`（`top`、`left`、`right`、`bottom`）、`collapsible = true` を
+書けます。`collapsible` の stack は、表示中のタブをもう一度クリックするとタブだけに
+畳みます。`collapsible` には `tabs` が必要で、`resizable` の row や column の中には
+置けません。スペースとファイルとほかの子を持ち、ほかの子が先頭の stack は、その子を
+表示して始まります。
+
+スロットには `options` を書けます。`builtin:spaces` は `numbers` と `colors`
+（`#rrggbb` のリスト。スペースに順に割り当てて帯で描く）、`builtin:tabs` は
+`numbers` と `vertical`（タブを縦の列で描く）を受け付けます。プラグインのビューの
+スロットは `compact` を受け付けます。そこに置いた board は、カードを tone の印・
+題名・最初のバッジの 1 行で描くので、低い枠でも多くのカードが見えます。同じビューを
+`compact` なしの重ね表示で開くと、普通のカードで描きます。board には `vertical` も
+書けます。`true` は列を上から下へ積み、`false` は横に並べます。書かなければ、
+ウィンドウの左右に置いた枠のように、縦長で、すべての列が横に入りきらない枠では
+列を積みます。
+
+`default` のほかに、どちらのクライアントにも組み込みのレイアウト `herdr.focus`
+（タブとターミナルだけ）、`herdr.right`（横の列を右に置く）、`herdr.split`
+（スペースの下にファイル。エージェント一覧なし）があります。ほかのレイアウトと
+同じように選べて、複製して編集もできます。ターミナルの `herdr.focus` には
+メニューのボタンがないので、プレフィックスキーのあと Shift+B で `default` に戻ります。`herdr.` で始まる名前は、ファイルにも
+プラグインのレイアウトにも使えません。
+
+自分のレイアウトは、herdr-gpui の `settings.json` と同じ場所の
+`herdr-gpui/layouts/<name>.toml` に置きます。コマンドパレットの **Layout:** で
+選ぶか、Ctrl+Alt+L で順に切り替えます。**Copy this layout to edit** は、表示中の
+レイアウトをそのフォルダーに書き出します。ファイルが変わると herdr-gpui は
+読み直し、読めないときは直前のレイアウトのまま理由を知らせます。
+herdr-gpui は `prefix_keys` を読まず、`builtin:agents` と `builtin:sidebar` を
+描きません。この 2 つを含むレイアウトを描くときは、そのことを知らせます。
+
+### 画面で編集する
+
+herdr-gpui のコマンドパレットの **Edit this layout on screen**、ターミナルの
+メニューの **layouts** にある **edit on screen**（ランチャーでは **Layout: edit
+the shown one on screen**）で、表示中のレイアウトをその場で編集できます。
+組み込みやプラグインのレイアウトは、先に自分のレイアウトのフォルダーへ複製し、
+その複製を書き換えます。
+
+各部品に見出しが付きます。見出しを別の部品にドラッグすると、その辺に落とせば
+隣に並び、中央に落とせば 2 つをタブの stack にまとめます。見出しの × で部品を
+外します。**+ add** は足せるビューの一覧を出します。herdr-gpui では一覧から
+部品にドラッグし、ターミナルでは選んでから置く場所をクリックします。
+**↶ undo** で直前の変更を戻し、**✓ done** で編集を終えます（ターミナルでは
+Esc か Enter でも終わり、`u` か Ctrl+Z で戻せます）。
+
+変更はそのつどファイルに書き込みます。書き換えるのは動かした部品だけで、
+ファイルの残りとコメント、書き方はそのまま残ります。レイアウトとして読めなく
+なる変更は理由を示して断ります。ほかでファイルが変わると、次の変更を 1 度
+断ってファイルから描き直し、それより前の変更は戻せなくなります。`[[…children]]` の表で書いた部品は、その一覧を変えるときに
+インラインの書き方に直し、表の中のコメントは消えます。
+
+### ターミナルでは
+
+herdr の `config.toml` の `[ui]` でレイアウトを指定します。
+
+```toml
+[ui]
+layout = "review"                     # herdr の設定フォルダーの layouts/review.toml
+# layout = "example.gallery.triage"   # プラグインのレイアウトも指定できる
+```
+
+指定しなければ、ターミナルのクライアントは従来の配置のままです。メニューの
+**layouts** は描けるレイアウトを一覧にし、表示中のものに印を付けます。そこで
+選んだものは、クライアントを終えるか `[ui] layout` が変わるまで続きます。
+**copy to edit** は、表示中のレイアウトを herdr の設定フォルダー（既定で
+`config.toml` がある場所。Linux では `~/.config/herdr`）の `layouts/` に
+書き出します。組み込みのレイアウトなら、ターミナルの従来の配置と
+同じになる定義が書き出されます。クライアントはファイルを 2 秒ごとに読み直し、
+読めないときは従来の配置のまま理由を知らせます。
+`herdr layout check FILE` は、サーバーなしでレイアウトをターミナルと
+herdr-gpui と同じように読み、それぞれでどうなるかを出します。
+
+ターミナルはセル単位で数えます。`{ cells = n }` は n セルです。`px` の大きさ、
+`gap`、`padding`、枠は、8 ピクセルを 1 列、16 ピクセルを 1 行として数えます。
+枠は 1 セルを使い、`radius` が 0 より大きければ角を丸めます。色のトークンは
+ターミナルのテーマの色を置き換えます。`bg` は、それを指定したレイアウトの
+隙間だけを塗ります。
+
+ターミナルが描くのは `list`、`tree`、`buttons`、`markdown`、`board` のビューと、
+`image` のビューの `text` のフレームです。board は 1 列 16 セル以上で入るだけの
+列を並べ、見出しの `‹` と `›` でほかの列を出します。ホイールはポインターの下の
+列をスクロールします。列を積んだ board は全体が 1 つとしてスクロールし、
+`↑` と `↓` で上と下の続きを出します。項目をクリックすると選ばれ、右クリックで
+`menu` が開き、`on_move` のあるビューではドラッグで動かせます。開いた重ね表示の
+中では、矢印キーか `j`/`k` で項目を移り、`h`/`l` でツリーを畳んだり開いたり
+board の列を移ったりし、
+Enter で選び、Escape で閉じます。
+
+ターミナルから送れる `keys`（Cmd と Super を含まないもの）はターミナルでも
+使え、`prefix_keys` はプレフィックスキーの後に使えます。herdr の `[keys]` が
+すでに割り当てているキーは herdr のものとして残り、クライアントがどのキーかを
+知らせます。ターミナルは `fonts`、`[window]`、`builtin:title_bar`、Cmd か
+Super を含むキーを使わず、タイトルバー以外はそのことを知らせます。
+幅が `ui.mobile_width_threshold` 以下の画面では、コンパクトな配置のままです。
+
+## キーバインド
+
+インストール済みプラグインのアクションにキーを割り当てます:
+
+```toml
+[[keys.command]]
+key = "prefix+l"
+type = "plugin_action"
+command = "example.layout.apply"
+description = "apply layout"
+```
+
+## リンクハンドラー
+
+`[[link_handlers]]` を使うと、マッチしたターミナル URL への修飾キー付きクリックを、
+ブラウザで URL を開く代わりにプラグインのアクションにルーティングできます。
+修飾キー付きクリックの修飾キーは macOS を含むすべてのプラットフォームで Control
+です。キャプチャされたターミナルのマウスレポートは、Command/Super を通常のクリックと
+区別して伝えないからです。`pattern` はクリックされた URL に対してマッチする Rust の
+正規表現で、`action` には同じプラグインが宣言したアクション名を指定します。リンク
+ハンドラーのアクションは `HERDR_PLUGIN_CONTEXT_JSON` で
+`invocation_source = "link_click"`、`clicked_url`、`link_handler_id` を受け取ります。
+シェルプラグインは `HERDR_PLUGIN_CLICKED_URL` と `HERDR_PLUGIN_LINK_HANDLER_ID` も
+読めます。ハンドラーは各プラグイン内でマニフェストの順にチェックされます。
+
+リンクのクリックでプラグインを呼び出すのは、`ui.mouse_capture` が有効な場合だけです。一致するハンドラーが先に実行され、起動に失敗するとエラーを表示して停止します。一致するハンドラーがない場合、外部で開くのは HTTP(S) リンクだけです。キャプチャが無効な場合、外側のターミナルが通常のショートカットと警告で明示的なハイパーリンクを処理します。Windows Terminal の URL 検出の注意点は[マウス操作](/ja/docs/quick-start/#マウスを使う)を参照してください。
+
+## ストレージ
+
+v1 には Herdr が管理するプラグインストレージ API はありません。永続状態が必要な
+プラグインは、自分のファイルやデータベースを持ってください。
+
+## マーケットプレイス
+
+コミュニティ製プラグインは[マーケットプレイス](/plugins/)で探せます。これは
+GitHub トピック `herdr-plugin` が付いており、必須メタデータを解析できる
+`herdr-plugin.toml` が 1 つ以上ある公開 GitHub リポジトリの自動インデックスです。
+プラグインは普通の GitHub リポジトリのままです: 公開して
+`herdr plugin install owner/repo[/subdir]` を共有してください。
+
+プラグインを掲載するには、公開リポジトリに GitHub トピック `herdr-plugin` を追加し、
+デフォルトブランチのルートまたはサブディレクトリにマニフェストを置きます。
+1 つのリポジトリカードに複数のプラグインを掲載できます。インデックスは 30 分ごとに
+更新されます。発見の仕組みは
+[マーケットプレイス](/ja/docs/marketplace/)を参照してください。
