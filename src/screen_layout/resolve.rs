@@ -476,10 +476,14 @@ impl Boundaries<'_> {
 
     /// The growing panels on the side of the boundary after `index` that
     /// does not move: the side of `sized`, other than `sized`.
-    fn still(&self, index: usize, sized: usize, child_after: bool) -> Vec<usize> {
+    fn still(
+        &self,
+        index: usize,
+        sized: usize,
+        child_after: bool,
+    ) -> impl Iterator<Item = usize> + '_ {
         (0..self.shown.len())
-            .filter(|&at| at != sized && self.grows(at) && (at <= index) != child_after)
-            .collect()
+            .filter(move |&at| at != sized && self.grows(at) && (at <= index) != child_after)
     }
 
     /// Whether a drag can hold every growing panel that must not move. Why
@@ -487,7 +491,6 @@ impl Boundaries<'_> {
     /// it would take up part of the drag.
     fn can_hold(&self, index: usize, sized: usize, child_after: bool) -> bool {
         self.still(index, sized, child_after)
-            .into_iter()
             .all(|at| self.shown[at].id.is_some())
     }
 
@@ -533,7 +536,6 @@ impl Boundaries<'_> {
             });
         let held = self
             .still(index, sized, child_after)
-            .into_iter()
             .filter_map(|at| Some((self.shown[at].id.clone()?, self.sizes[at])))
             .collect();
         let declared = child.max.map_or(u16::MAX, |max| max.cells(self.axis));
