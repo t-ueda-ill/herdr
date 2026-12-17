@@ -696,3 +696,29 @@ children = [
         );
     }
 }
+
+#[test]
+fn a_part_dropped_on_a_sized_one_leaves_its_id_and_size_to_the_wrapper() {
+    let top = "[root]\ntype = \"column\"\nchildren = [\n  { type = \"row\", resizable = true, size = { cells = 10 }, children = [\n    { id = \"board\", view = \"ex.queue\" },\n    { id = \"usage\", view = \"builtin:usage\", size = { cells = 30 } },\n  ] },\n  { view = \"builtin:main\" },\n]\n";
+    let added = apply(
+        top,
+        &Edit::Add {
+            view: "builtin:spaces".into(),
+            to: vec![0, 1],
+            side: Side::Top,
+        },
+    )
+    .expect("wraps");
+    let layout = parse_layout(&added).expect("reads");
+    let row = &layout.root.children()[0];
+    let wrapper = &row.children()[1];
+    assert_eq!(wrapper.id.as_deref(), Some("usage"), "{added}");
+    assert!(wrapper.size.is_some(), "{added}");
+    assert!(
+        wrapper
+            .children()
+            .iter()
+            .all(|child| child.id.as_deref() != Some("usage")),
+        "{added}"
+    );
+}

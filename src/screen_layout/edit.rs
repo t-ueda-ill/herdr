@@ -635,14 +635,27 @@ fn insert(
     if resizes {
         wrapper.insert("resizable", Value::from(true));
     }
-    // Why the target's id moves out: in a stack the wrapper is the tab now,
-    // and the stack's `active` and every other child need it to have one.
-    if parent_kind.as_deref() == Some("stack") && !wrapper.contains_key("id") {
+    // Why the target's id moves out: the wrapper takes the target's place
+    // and size, and the id is what names that size, both for the boundary
+    // beside it and for a size a client saved. In a stack the wrapper is
+    // the tab now, and the stack's `active` names it by that id. Why a
+    // stack elsewhere keeps its own: commands name it to switch its layer.
+    if !wrapper.contains_key("id") {
+        let in_stack = parent_kind.as_deref() == Some("stack");
+        let named = target
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|kind| kind == "stack");
         match target.remove("id") {
-            Some(id) => {
+            Some(id) if in_stack || !named => {
                 wrapper.insert("id", id);
             }
-            None => give_id(&mut wrapper, &mut taken),
+            kept => {
+                if let Some(id) = kept {
+                    target.insert("id", id);
+                }
+                give_id(&mut wrapper, &mut taken);
+            }
         }
     }
     // Why after the wrapper took the target's id: the target needs another.

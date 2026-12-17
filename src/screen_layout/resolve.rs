@@ -448,23 +448,47 @@ impl Boundaries<'_> {
         let grows_before = (0..next).any(|at| self.grows(at));
         let grows_after = (next..self.shown.len()).any(|at| self.grows(at));
         let takes = |at: usize| self.shown[at].id.is_some() && !self.keeps_its_size(at);
-        // Why the panels with a size first: the growing ones keep filling
-        // the room when the terminal is resized.
-        if takes(index) && !self.grows(index) && grows_after {
-            Some((index, false))
-        } else if takes(next) && !self.grows(next) && grows_before {
-            Some((next, true))
-        } else if takes(index) && grows_after {
-            Some((index, false))
-        } else if takes(next) && grows_before {
-            Some((next, true))
-        } else if takes(index) && !grows_before && !grows_after {
-            // Why this one: with no growing panel the rest of the row is
-            // blank, and the panels after it move along.
-            Some((index, false))
+        // Why only the one before with blank room: the blank is at the end,
+        // so the panels after it move along, while a panel after it would
+        // grow into the blank and leave the boundary where it was.
+        let choices = if self.spare > 0 {
+            vec![(index, false, takes(index))]
         } else {
-            None
-        }
+            // Why the panels with a size first: the growing ones keep
+            // filling the room when the terminal is resized.
+            vec![
+                (
+                    index,
+                    false,
+                    takes(index) && !self.grows(index) && grows_after,
+                ),
+                (next, true, takes(next) && !self.grows(next) && grows_before),
+                (index, false, takes(index) && grows_after),
+                (next, true, takes(next) && grows_before),
+                (index, false, takes(index) && !grows_before && !grows_after),
+            ]
+        };
+        choices
+            .into_iter()
+            .find(|&(sized, after, ok)| ok && self.can_hold(index, sized, after))
+            .map(|(sized, after, _)| (sized, after))
+    }
+
+    /// The growing panels on the side of the boundary after `index` that
+    /// does not move: the side of `sized`, other than `sized`.
+    fn still(&self, index: usize, sized: usize, child_after: bool) -> Vec<usize> {
+        (0..self.shown.len())
+            .filter(|&at| at != sized && self.grows(at) && (at <= index) != child_after)
+            .collect()
+    }
+
+    /// Whether a drag can hold every growing panel that must not move. Why
+    /// one without an id fails: nothing can name it to keep its size, and
+    /// it would take up part of the drag.
+    fn can_hold(&self, index: usize, sized: usize, child_after: bool) -> bool {
+        self.still(index, sized, child_after)
+            .into_iter()
+            .all(|at| self.shown[at].id.is_some())
     }
 
     /// The boundary after `index` and its cell from that child's start.
@@ -502,13 +526,13 @@ impl Boundaries<'_> {
                 .min
                 .map_or(1, |min| min.cells(self.axis).max(1))
         };
-        let (moving, still): (Vec<usize>, Vec<usize>) = (0..self.shown.len())
-            .filter(|&at| at != sized && self.grows(at))
-            .partition(|&at| (at <= index) == child_after);
-        let room = moving.iter().fold(self.spare, |sum, &at| {
-            sum.saturating_add(self.sizes[at].saturating_sub(least(at)))
-        });
-        let held = still
+        let room = (0..self.shown.len())
+            .filter(|&at| at != sized && self.grows(at) && (at <= index) == child_after)
+            .fold(self.spare, |sum, at| {
+                sum.saturating_add(self.sizes[at].saturating_sub(least(at)))
+            });
+        let held = self
+            .still(index, sized, child_after)
             .into_iter()
             .filter_map(|at| Some((self.shown[at].id.clone()?, self.sizes[at])))
             .collect();
@@ -1042,6 +1066,29 @@ mod tests {
         let after = drag_boundary(text, 1, at + 10);
         assert_eq!(after.dividers[1].rect.x, at + 10);
         assert_eq!(after.dividers[0].rect.x, before.dividers[0].rect.x);
+    }
+
+    #[test]
+    fn a_boundary_before_blank_room_moves_the_panel_before_it() {
+        let text = "[root]\ntype = \"row\"\nresizable = true\nchildren = [\n  { id = \"a\", view = \"p.a\", max = { cells = 40 } },\n  { id = \"b\", view = \"builtin:main\", size = { cells = 20 } },\n]\n";
+        let before = cut_up(text, 100, 30, &Plain::default());
+        assert_eq!(before.dividers[0].child, "a");
+        let at = before.dividers[0].rect.x;
+        assert_eq!(drag_boundary(text, 0, at - 10).dividers[0].rect.x, at - 10);
+    }
+
+    #[test]
+    fn a_boundary_that_would_move_a_growing_panel_without_an_id_sizes_the_other_side() {
+        let text = "[root]\ntype = \"row\"\nresizable = true\nchildren = [\n  { view = \"builtin:main\" },\n  { id = \"a\", view = \"p.a\" },\n  { id = \"b\", view = \"p.b\" },\n]\n";
+        let before = cut_up(text, 100, 30, &Plain::default());
+        let divider = before
+            .dividers
+            .iter()
+            .position(|divider| divider.child == "b")
+            .expect("the boundary of a and b sizes b");
+        let at = before.dividers[divider].rect.x;
+        let after = drag_boundary(text, divider, at + 10);
+        assert_eq!(after.dividers[divider].rect.x, at + 10);
     }
 
     #[test]

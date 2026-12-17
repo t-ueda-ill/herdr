@@ -765,6 +765,45 @@ children = [
 }
 
 #[test]
+fn dragging_a_boundary_away_from_the_terminals_repaints_without_a_resize() {
+    const BESIDE: &str = r#"[root]
+type = "column"
+children = [
+  { type = "row", resizable = true, size = { cells = 10 }, children = [
+    { id = "board", view = "ex.queue" },
+    { id = "usage", view = "builtin:usage", size = { cells = 30 } },
+  ] },
+  { view = "builtin:main" },
+]
+"#;
+    let mut state = state_choosing("ex.desk");
+    give_plugin_layout(&mut state, "ex.desk", BESIDE);
+    state.compose(100, 30).expect("compose");
+    let divider = state
+        .layout_hits
+        .as_ref()
+        .and_then(|cut| cut.dividers.first().cloned())
+        .expect("a boundary");
+    let outcome = mouse(
+        &mut state,
+        &[
+            (
+                MouseEventKind::Down(MouseButton::Left),
+                divider.rect.x,
+                divider.rect.y,
+            ),
+            (
+                MouseEventKind::Drag(MouseButton::Left),
+                divider.rect.x - 5,
+                divider.rect.y,
+            ),
+        ],
+    );
+    assert!(outcome.repaint);
+    assert!(!outcome.resize);
+}
+
+#[test]
 fn an_open_overlay_keeps_every_key_from_the_terminals() {
     const PAGED: &str = r#"[root]
 view = "builtin:main"
