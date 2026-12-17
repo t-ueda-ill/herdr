@@ -4,13 +4,14 @@ title = "Spaces over files"
 
 [root]
 type = "row"
+resizable = true
 children = [
-  { type = "column", id = "rail", size = { cells = 30 }, children = [
-    { view = "builtin:spaces" },
-    { view = "builtin:files" },
+  { type = "column", id = "rail", size = { cells = 30 }, min = { cells = 18 }, resizable = true, children = [
+    { id = "spaces", view = "builtin:spaces", min = { cells = 4 } },
+    { id = "files", view = "builtin:files", min = { cells = 4 } },
     { view = "builtin:usage" },
   ] },
-  { type = "column", id = "work", children = [
+  { type = "column", id = "work", min = { cells = 20 }, children = [
     { view = "builtin:tabs" },
     { view = "builtin:main" },
   ] },

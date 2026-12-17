@@ -474,8 +474,9 @@ children = [
 のどれか）、`min`、
 `max`、`hidden`、`background`、`border`（`width`、`color`、`edges`）、`radius`、
 `padding` を書けます。row と column は `gap` と `resizable` を持てます。
-`resizable` の子の大きさは `px` で書き、ドラッグした大きさは herdr-gpui が
-レイアウトごとに覚えます。stack には `id` が必要で、`active` と `tabs` を持てます。
+`resizable` の子の大きさは `px` か `cells` で書き、ドラッグした大きさは herdr-gpui が
+レイアウトごとに覚えます。ターミナルは、ドラッグできる境界に線を描きます。大きさを
+変える子には `id` が必要です。画面での編集は、置いた部品との境界を `resizable` にします。stack には `id` が必要で、`active` と `tabs` を持てます。
 `hidden` の子は表示しません。スペースとファイルのキー操作は、
 `focus_group = "rail"` を書いたノード、なければ両方を含む最も近いノードが
 受けます。そのノードに `builtin:main` を含めることはできません。色はトークン（`bg`、`rail`、`panel`、`border`、`text`、`muted`、

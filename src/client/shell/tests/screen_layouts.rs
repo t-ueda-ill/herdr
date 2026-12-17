@@ -754,7 +754,11 @@ children = [
         ],
     );
     assert!(outcome.resize);
-    assert_eq!(state.layout(100, 30).sidebar.width, 30);
+    assert_eq!(
+        state.layout(100, 30).sidebar.width,
+        29,
+        "the line takes the last of its 30 columns"
+    );
     assert!(state.chrome_drag.is_none());
 }
 
@@ -1275,5 +1279,82 @@ fn every_built_in_layout_leaves_a_way_back_to_the_layout_list() {
         let shown = state.screen_layout.as_ref().expect("drawn");
         let keyed = shown.keys.taken.is_empty() && !shown.layout.prefix_keys.is_empty();
         assert!(!state.hits.global_launcher.is_empty() || keyed, "{name}");
+    }
+}
+
+/// The symbol drawn at a cell of the composed frame.
+fn symbol_at(state: &mut ClientShellState, x: u16, y: u16) -> String {
+    let frame = state.compose(100, 40).expect("compose").frame;
+    frame.cells[usize::from(y) * usize::from(frame.width) + usize::from(x)]
+        .symbol
+        .clone()
+}
+
+#[test]
+fn a_layouts_boundaries_show_a_line_that_lights_up_under_the_pointer_and_drags() {
+    for (name, text) in [
+        (
+            "ex.board",
+            Some(include_str!(
+                "../../../../examples/plugins/agent-desk/layouts/board.toml"
+            )),
+        ),
+        ("herdr.split", None),
+    ] {
+        let mut state = state_choosing(name);
+        if let Some(text) = text {
+            give_plugin_layout(&mut state, name, text);
+        }
+        state.compose(100, 40).expect("compose");
+        let dividers = state.layout_hits.as_ref().expect("a cut").dividers.clone();
+        let children: Vec<&str> = dividers.iter().map(|d| d.child.as_str()).collect();
+        let expected: &[&str] = if text.is_some() {
+            &["rail", "top", "usage"]
+        } else {
+            &["rail", "spaces"]
+        };
+        for child in expected {
+            assert!(children.contains(child), "{name}: {child} in {children:?}");
+        }
+        for divider in dividers {
+            let (x, y) = (divider.rect.x, divider.rect.y);
+            let (light, heavy) = if divider.rect.width == 1 {
+                ("│", "┃")
+            } else {
+                ("─", "━")
+            };
+            assert_eq!(symbol_at(&mut state, x, y), light, "{name} {divider:?}");
+            mouse(&mut state, &[(MouseEventKind::Moved, x, y)]);
+            assert_eq!(symbol_at(&mut state, x, y), heavy, "{name} {divider:?}");
+            let (to_x, to_y) = if divider.rect.width == 1 {
+                (x - 2, y)
+            } else {
+                (x, y - 2)
+            };
+            mouse(
+                &mut state,
+                &[
+                    (MouseEventKind::Down(MouseButton::Left), x, y),
+                    (MouseEventKind::Drag(MouseButton::Left), to_x, to_y),
+                ],
+            );
+            assert_eq!(
+                symbol_at(&mut state, to_x, to_y),
+                heavy,
+                "{name}: the line follows the pointer {divider:?}"
+            );
+            assert!(
+                state.pane_surface.is_none(),
+                "{name}: drawn while the resized terminals are awaited"
+            );
+            mouse(
+                &mut state,
+                &[
+                    (MouseEventKind::Drag(MouseButton::Left), x, y),
+                    (MouseEventKind::Up(MouseButton::Left), x, y),
+                    (MouseEventKind::Moved, 99, 39),
+                ],
+            );
+        }
     }
 }

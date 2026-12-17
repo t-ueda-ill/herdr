@@ -455,6 +455,82 @@ fn reorder(
     })
 }
 
+/// Whether `parts` beside each other along `axis` can each take any size:
+/// the rules a layout puts on a resizable row or column, and none that
+/// shows as a bar of its own height.
+fn can_resize<'a>(axis: Option<Axis>, mut parts: impl Iterator<Item = &'a InlineTable>) -> bool {
+    const BARS: [&str; 5] = [
+        "builtin:title_bar",
+        "builtin:layer_switch",
+        "builtin:usage",
+        "builtin:tabs",
+        "builtin:status",
+    ];
+    axis.is_some()
+        && parts.all(|part| {
+            let weighted = part
+                .get("size")
+                .and_then(Value::as_inline_table)
+                .is_some_and(|size| size.contains_key("weight"));
+            let folds = part.get("collapsible").and_then(Value::as_bool) == Some(true);
+            let bar = axis == Some(Axis::Column)
+                && !part.contains_key("size")
+                && part
+                    .get("view")
+                    .and_then(Value::as_str)
+                    .is_some_and(|view| BARS.contains(&view));
+            !weighted && !folds && !bar
+        })
+}
+
+/// What a drop beside a part in a row or column does to that list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Joins {
+    /// The part joins the list as it is.
+    Plain,
+    /// The part joins, and the list's boundaries drag from now on.
+    Resizable,
+    /// The list has a part that keeps its size, such as the tab bar, so the
+    /// two share a resizable list of their own in its place.
+    Apart,
+}
+
+fn how_to_join(
+    node: &mut dyn TableLike,
+    index: usize,
+    part: &InlineTable,
+) -> Result<Joins, String> {
+    let axis = axis_of(node);
+    // Why as written: the file's author said whether it resizes.
+    if axis.is_none() {
+        return Ok(Joins::Plain);
+    }
+    if let Some(resizable) = node.get("resizable") {
+        return Ok(if resizable.as_bool() == Some(true) {
+            Joins::Resizable
+        } else {
+            Joins::Plain
+        });
+    }
+    let list = children(node)?;
+    let parts = || list.iter().filter_map(Value::as_inline_table);
+    if can_resize(axis, parts().chain([part])) {
+        return Ok(Joins::Resizable);
+    }
+    let target = list
+        .get(index)
+        .and_then(Value::as_inline_table)
+        .ok_or_else(|| format!("no part {index} there"))?;
+    // Why without its size: that goes to the new list.
+    let mut target = target.clone();
+    target.remove("size");
+    Ok(if can_resize(axis, [&target, part].into_iter()) {
+        Joins::Apart
+    } else {
+        Joins::Plain
+    })
+}
+
 /// Puts `part` on `side` of the part at `to`. `came_from` is the axis of
 /// the row or column the part left, if it was moved.
 fn insert(
@@ -488,7 +564,13 @@ fn insert(
     if side == Side::Center {
         give_id(&mut part, &mut taken);
     }
-    if let (true, Some(parent), Some(index)) = (sibling_fits, &parent, to.last()) {
+    let joins = match (sibling_fits, &parent, to.last()) {
+        (true, Some(parent), Some(index)) => {
+            with_node(doc, parent, |node| how_to_join(node, *index, &part))?
+        }
+        _ => Joins::Apart,
+    };
+    if let (false, Some(parent), Some(index)) = (joins == Joins::Apart, &parent, to.last()) {
         let at = if side.after() { index + 1 } else { *index };
         return with_node(doc, parent, |node| {
             let list = children(node)?;
@@ -498,6 +580,13 @@ fn insert(
             set_spacing_like(&mut part, list, *index);
             // Why formatted: plain insert overwrites the spacing just copied.
             list.insert_formatted(at, Value::InlineTable(part));
+            if joins == Joins::Resizable {
+                // Why ids: a dragged size is kept under its part's id.
+                for part in list.iter_mut().filter_map(Value::as_inline_table_mut) {
+                    give_id(part, &mut taken);
+                }
+                node.insert("resizable", Item::Value(Value::from(true)));
+            }
             Ok(())
         });
     }
@@ -542,6 +631,10 @@ fn insert(
             wrapper.insert(key, value);
         }
     }
+    let resizes = can_resize(side.axis(), [&target, &part].into_iter());
+    if resizes {
+        wrapper.insert("resizable", Value::from(true));
+    }
     // Why the target's id moves out: in a stack the wrapper is the tab now,
     // and the stack's `active` and every other child need it to have one.
     if parent_kind.as_deref() == Some("stack") && !wrapper.contains_key("id") {
@@ -551,6 +644,11 @@ fn insert(
             }
             None => give_id(&mut wrapper, &mut taken),
         }
+    }
+    // Why after the wrapper took the target's id: the target needs another.
+    if resizes {
+        give_id(&mut target, &mut taken);
+        give_id(&mut part, &mut taken);
     }
     // Why the target's comments go: they stay before the new container,
     // which takes the target's place and its spacing.

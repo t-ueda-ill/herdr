@@ -480,7 +480,10 @@ A node can set `id`, `title`, `size` (`{ px = n }`, `{ cells = n }`, or
 `{ weight = n }`), `min`,
 `max`, `hidden`, `background`, `border` (`width`, `color`, `edges`), `radius`,
 and `padding`. A row or column can set `gap` and `resizable`; the children of a
-resizable one take `px` sizes, and herdr-gpui keeps dragged sizes per layout. A
+resizable one take `px` or `cells` sizes, and herdr-gpui keeps dragged sizes per
+layout. The terminal draws a line on each boundary that drags and needs an `id`
+on the child it sizes. Editing on screen makes the boundaries around a dropped
+part resizable. A
 stack needs an `id` and can set `active` and `tabs`; it skips `hidden` children.
 The spaces and files keys go to the node marked `focus_group = "rail"`, or else
 to the nearest node that holds both; that node must not hold `builtin:main`. Colors are a token

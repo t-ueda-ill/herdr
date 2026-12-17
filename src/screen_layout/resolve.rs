@@ -41,17 +41,47 @@ pub struct StripRegion {
 }
 
 /// A boundary of a resizable row or column. Dragging it sizes `child`, the
-/// panel before it.
+/// panel on one side of it, and the growing panels take up the difference.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DividerRegion {
     pub child: String,
     pub axis: Axis,
     /// The cell column or row a drag grabs.
     pub rect: Rect,
-    /// Where `child` starts along `axis`, to turn a drag into a size.
-    pub start: u16,
+    /// Whether `rect` is a cell of its own to draw a line in. A border
+    /// already marks the boundary otherwise.
+    pub line: bool,
+    /// Cells `child` takes along `axis` now.
+    pub size: u16,
+    /// Whether `child` comes after the boundary, so a drag towards it
+    /// makes it smaller.
+    pub child_after: bool,
+    /// Growing panels on the side that does not move, with their sizes now.
+    /// A drag keeps these, or they would take up part of the difference
+    /// and the boundary would fall behind the pointer.
+    pub held: Vec<(String, u16)>,
     pub min: u16,
     pub max: u16,
+}
+
+impl DividerRegion {
+    /// Cells `child` takes once this boundary, grabbed where it is here, is
+    /// dragged to the cell `at` along its axis.
+    pub fn dragged_to(&self, at: u16) -> u16 {
+        let from = match self.axis {
+            Axis::Row => self.rect.x,
+            Axis::Column => self.rect.y,
+        };
+        let (grown, shrunk) = if self.child_after {
+            (from, at)
+        } else {
+            (at, from)
+        };
+        self.size
+            .saturating_add(grown)
+            .saturating_sub(shrunk)
+            .clamp(self.min, self.max.max(self.min))
+    }
 }
 
 /// A node with a look to paint: its background, border and title.
@@ -351,31 +381,152 @@ fn split(
         sizes[index] = cells;
         free -= cells;
     }
+    let boundaries = Boundaries {
+        axis,
+        shown: &shown,
+        wants: &wants,
+        sizes: &sizes,
+        spare: free,
+        choices,
+    };
     let mut offset = 0u16;
     for (index, child) in shown.iter().enumerate() {
-        let rect = cut(area, axis, offset, sizes[index]);
-        if resizable && index + 1 < shown.len() && sizes[index] > 0 {
-            if let Some(id) = &child.id {
-                let edge = offset + sizes[index] - 1;
-                out.dividers.push(DividerRegion {
-                    child: id.clone(),
-                    axis,
-                    rect: cut(area, axis, edge, 1),
-                    start: match axis {
-                        Axis::Row => area.x + offset,
-                        Axis::Column => area.y + offset,
-                    },
-                    min: child.min.map_or(1, |min| min.cells(axis).max(1)),
-                    max: child
-                        .max
-                        .map_or(total.saturating_sub(1), |max| max.cells(axis)),
-                });
+        let mut rect = cut(area, axis, offset, sizes[index]);
+        let boundary = if resizable {
+            boundaries.after(index, gap)
+        } else {
+            None
+        };
+        if let Some((at, divider)) = boundary {
+            // Why only then: a line with no cell of its own would cover the
+            // last cell of what the panel shows.
+            if divider.line && at < sizes[index] {
+                rect = cut(area, axis, offset, sizes[index] - 1);
             }
+            out.dividers.push(DividerRegion {
+                rect: cut(area, axis, offset + at, 1),
+                ..divider
+            });
         }
         path.push(places[index]);
         node(child, rect, choices, path, out);
         path.pop();
         offset = offset.saturating_add(sizes[index]).saturating_add(gap);
+    }
+}
+
+/// The children of a resizable row or column as they were cut.
+struct Boundaries<'a> {
+    axis: Axis,
+    shown: &'a [&'a Node],
+    wants: &'a [Want],
+    sizes: &'a [u16],
+    /// Cells no child took.
+    spare: u16,
+    choices: &'a dyn Choices,
+}
+
+impl Boundaries<'_> {
+    fn grows(&self, index: usize) -> bool {
+        matches!(self.wants[index], Want::Grow(_))
+    }
+
+    /// Whether the child takes the size its view or its fold asks for, such
+    /// as the tab bar's one row, which a drag does not change.
+    fn keeps_its_size(&self, index: usize) -> bool {
+        let child = self.shown[index];
+        let dragged = child.id.as_deref().and_then(|id| self.choices.dragged(id));
+        is_folded(child, self.choices)
+            || (dragged.is_none() && child.size.is_none() && !self.grows(index))
+    }
+
+    /// The child the boundary after `index` sizes, and whether it is the
+    /// one after it. Why a growing panel must be on the other side: it
+    /// takes up the difference, so the boundary stays under the pointer.
+    fn sized_by(&self, index: usize) -> Option<(usize, bool)> {
+        let next = index + 1;
+        let grows_before = (0..next).any(|at| self.grows(at));
+        let grows_after = (next..self.shown.len()).any(|at| self.grows(at));
+        let takes = |at: usize| self.shown[at].id.is_some() && !self.keeps_its_size(at);
+        // Why the panels with a size first: the growing ones keep filling
+        // the room when the terminal is resized.
+        if takes(index) && !self.grows(index) && grows_after {
+            Some((index, false))
+        } else if takes(next) && !self.grows(next) && grows_before {
+            Some((next, true))
+        } else if takes(index) && grows_after {
+            Some((index, false))
+        } else if takes(next) && grows_before {
+            Some((next, true))
+        } else if takes(index) && !grows_before && !grows_after {
+            // Why this one: with no growing panel the rest of the row is
+            // blank, and the panels after it move along.
+            Some((index, false))
+        } else {
+            None
+        }
+    }
+
+    /// The boundary after `index` and its cell from that child's start.
+    fn after(&self, index: usize, gap: u16) -> Option<(u16, DividerRegion)> {
+        let next = index + 1;
+        if next >= self.shown.len() || self.sizes[index] == 0 || self.sizes[next] == 0 {
+            return None;
+        }
+        let (sized, child_after) = self.sized_by(index)?;
+        let child = self.shown[sized];
+        let size = self.sizes[sized];
+        let edges = |at: usize| {
+            self.shown[at]
+                .look
+                .border
+                .map(|border| border.edges)
+                .unwrap_or_default()
+        };
+        let (near, far) = match self.axis {
+            Axis::Row => (edges(index).right, edges(next).left),
+            Axis::Column => (edges(index).bottom, edges(next).top),
+        };
+        let last = self.sizes[index] - 1;
+        let (at, line) = if near {
+            (last, false)
+        } else if far {
+            (self.sizes[index].saturating_add(gap), false)
+        } else if gap > 0 {
+            (self.sizes[index], true)
+        } else {
+            (last, true)
+        };
+        let least = |at: usize| {
+            self.shown[at]
+                .min
+                .map_or(1, |min| min.cells(self.axis).max(1))
+        };
+        let (moving, still): (Vec<usize>, Vec<usize>) = (0..self.shown.len())
+            .filter(|&at| at != sized && self.grows(at))
+            .partition(|&at| (at <= index) == child_after);
+        let room = moving.iter().fold(self.spare, |sum, &at| {
+            sum.saturating_add(self.sizes[at].saturating_sub(least(at)))
+        });
+        let held = still
+            .into_iter()
+            .filter_map(|at| Some((self.shown[at].id.clone()?, self.sizes[at])))
+            .collect();
+        let declared = child.max.map_or(u16::MAX, |max| max.cells(self.axis));
+        Some((
+            at,
+            DividerRegion {
+                child: child.id.clone()?,
+                axis: self.axis,
+                rect: Rect::default(),
+                line,
+                size,
+                child_after,
+                held,
+                min: least(sized),
+                max: declared.min(size.saturating_add(room)),
+            },
+        ))
     }
 }
 
@@ -822,7 +973,10 @@ mod tests {
                 child: "side".into(),
                 axis: Axis::Row,
                 rect: Rect::new(25, 0, 1, 30),
-                start: 0,
+                line: true,
+                size: 26,
+                child_after: false,
+                held: Vec::new(),
                 min: 18,
                 max: 40,
             }]
@@ -833,6 +987,121 @@ mod tests {
         };
         let resolved = cut_up(text, 100, 30, &dragged);
         assert_eq!(rect_of(&resolved, "builtin:main"), Rect::new(33, 0, 67, 30));
+    }
+
+    #[test]
+    fn a_boundary_sizes_the_side_away_from_the_growing_panel() {
+        let text = "[root]\ntype = \"row\"\nresizable = true\nchildren = [\n  { id = \"work\", view = \"builtin:main\", min = { cells = 30 } },\n  { id = \"notes\", view = \"a.b\", size = { cells = 20 } },\n  { id = \"todo\", view = \"a.c\", size = { cells = 20 } },\n]\n";
+        let resolved = cut_up(text, 100, 30, &Plain::default());
+        let at: Vec<(&str, u16, bool)> = resolved
+            .dividers
+            .iter()
+            .map(|d| (d.child.as_str(), d.rect.x, d.child_after))
+            .collect();
+        assert_eq!(at, vec![("notes", 59, true), ("todo", 79, true)]);
+        let notes = &resolved.dividers[0];
+        assert_eq!(notes.dragged_to(49), 30);
+        assert_eq!(notes.dragged_to(0), 50, "the terminals keep their minimum");
+        let wider = Plain {
+            dragged: vec![("notes", 30)],
+            ..Plain::default()
+        };
+        let resolved = cut_up(text, 100, 30, &wider);
+        assert_eq!(resolved.dividers[0].rect.x, 49);
+    }
+
+    /// Drags the boundary after the child `index` to `to`, and cuts again.
+    fn drag_boundary(text: &str, index: usize, to: u16) -> Resolved {
+        let before = cut_up(text, 100, 30, &Plain::default());
+        let divider = &before.dividers[index];
+        let mut dragged: Vec<(&'static str, u16)> = Vec::new();
+        for (child, cells) in divider
+            .held
+            .iter()
+            .cloned()
+            .chain([(divider.child.clone(), divider.dragged_to(to))])
+        {
+            dragged.push((Box::leak(child.into_boxed_str()), cells));
+        }
+        cut_up(
+            text,
+            100,
+            30,
+            &Plain {
+                dragged,
+                ..Plain::default()
+            },
+        )
+    }
+
+    #[test]
+    fn a_boundary_among_growing_panels_stays_under_the_pointer_and_moves_no_other() {
+        let text = "[root]\ntype = \"row\"\nresizable = true\nchildren = [\n  { id = \"a\", view = \"p.a\" },\n  { id = \"b\", view = \"p.b\" },\n  { id = \"work\", view = \"builtin:main\" },\n]\n";
+        let before = cut_up(text, 100, 30, &Plain::default());
+        let at = before.dividers[1].rect.x;
+        let after = drag_boundary(text, 1, at + 10);
+        assert_eq!(after.dividers[1].rect.x, at + 10);
+        assert_eq!(after.dividers[0].rect.x, before.dividers[0].rect.x);
+    }
+
+    #[test]
+    fn a_boundary_between_panels_of_set_sizes_drags_both_ways_in_the_blank_space() {
+        let text = "[root]\ntype = \"row\"\nresizable = true\nchildren = [\n  { id = \"a\", view = \"p.a\", size = { cells = 20 } },\n  { id = \"work\", view = \"builtin:main\", size = { cells = 60 } },\n]\n";
+        for to in [9, 34] {
+            assert_eq!(drag_boundary(text, 0, to).dividers[0].rect.x, to);
+        }
+        let full = text.replace("cells = 60", "cells = 80");
+        let smaller = cut_up(
+            &full,
+            100,
+            30,
+            &Plain {
+                dragged: vec![("a", 10)],
+                ..Plain::default()
+            },
+        );
+        assert_eq!(smaller.dividers[0].dragged_to(19), 20, "back to its size");
+    }
+
+    #[test]
+    fn a_boundary_line_takes_a_cell_of_its_own_unless_a_border_or_gap_marks_it() {
+        let cut = |gap: &str, left: &str, right: &str| {
+            cut_up(
+                &format!("[root]\ntype = \"row\"\nresizable = true\n{gap}\nchildren = [\n  {{ id = \"list\", view = \"a.b\", size = {{ cells = 20 }}{left} }},\n  {{ view = \"builtin:main\"{right} }},\n]\n"),
+                100,
+                30,
+                &Plain::default(),
+            )
+        };
+        let border = |edge: &str| {
+            format!(", border = {{ width = 1, color = \"border\", edges = [\"{edge}\"] }}")
+        };
+        for (resolved, x, line, width) in [
+            (cut("", "", ""), 19, true, 19),
+            (cut("gap = 8", "", ""), 20, true, 20),
+            (cut("", &border("right"), ""), 19, false, 19),
+            (cut("", "", &border("left")), 20, false, 20),
+        ] {
+            let divider = &resolved.dividers[0];
+            assert_eq!((divider.rect.x, divider.line), (x, line));
+            assert_eq!(rect_of(&resolved, "a.b").width, width);
+        }
+    }
+
+    #[test]
+    fn a_boundary_beside_a_view_of_its_own_height_sizes_the_panel_past_it() {
+        let text = "[root]\ntype = \"column\"\nresizable = true\nchildren = [\n  { id = \"tabs\", view = \"builtin:tabs\" },\n  { id = \"work\", view = \"builtin:main\" },\n  { id = \"notes\", view = \"a.b\" },\n  { id = \"status\", view = \"builtin:status\" },\n]\n";
+        let thin = Plain {
+            natural: vec![
+                (BuiltinView::Tabs, Axis::Column, 2),
+                (BuiltinView::Status, Axis::Column, 1),
+            ],
+            ..Plain::default()
+        };
+        let resolved = cut_up(text, 100, 40, &thin);
+        let children: Vec<&str> = resolved.dividers.iter().map(|d| d.child.as_str()).collect();
+        assert_eq!(children, vec!["work"]);
+        assert_eq!(rect_of(&resolved, "builtin:tabs").height, 2);
     }
 
     #[test]

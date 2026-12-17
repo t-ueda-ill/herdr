@@ -371,16 +371,18 @@ impl ClientShellState {
                     Axis::Row => mouse.column,
                     Axis::Column => mouse.row,
                 };
-                let cells = at
-                    .saturating_add(1)
-                    .saturating_sub(divider.start)
-                    .clamp(divider.min, divider.max.max(divider.min));
+                let cells = divider.dragged_to(at);
                 let child = divider.child.clone();
-                if self
-                    .screen_layout
-                    .as_mut()
-                    .is_some_and(|shown| shown.choices.drag(&child, cells))
-                {
+                let held = divider.held.clone();
+                if self.screen_layout.as_mut().is_some_and(|shown| {
+                    let moved = shown.choices.drag(&child, cells);
+                    if moved {
+                        for (still, cells) in &held {
+                            shown.choices.drag(still, *cells);
+                        }
+                    }
+                    moved
+                }) {
                     self.layout_changed_regions(outcome);
                 }
                 Some(true)
