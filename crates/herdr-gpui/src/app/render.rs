@@ -427,8 +427,10 @@ impl HerdrApp {
             .into_any_element()
     }
 
-    /// The shown machine's agent accounts with their 5h and 1w usage, kept
-    /// at the bottom of the spaces so it does not scroll away with them.
+    /// The shown machine's agent accounts with their 5h and 1w usage. Why
+    /// at the top of its place: under the spaces a column gives it its own
+    /// height already, and beside the board it lines up with the columns as
+    /// in the terminal.
     pub(super) fn render_agent_usage(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let usage = &self.model.snapshot.as_ref()?.agent_usage;
         if usage.is_empty() {
@@ -470,7 +472,6 @@ impl HerdrApp {
                 this.save_settings();
                 cx.notify();
             }))
-            .mt_auto()
             .flex()
             .flex_col()
             .gap_px()
