@@ -146,11 +146,23 @@ impl App {
     }
 
     /// Cancels a task still in herdr's queue; one already sent stays.
-    pub(super) fn cancel_queued_task(&mut self, task_id: &str) {
-        if let Some(Ok(effects)) =
-            TaskId::parse(task_id).map(|task| self.state.tasks.cancel(task, task_now()))
-        {
-            self.run_task_effects(effects);
+    /// Cancels a task herdr has not sent, or says why it cannot, as
+    /// `task.cancel` does.
+    pub(super) fn cancel_queued_task(&mut self, id: &str, task_id: &str) -> Option<String> {
+        let Some(task) = TaskId::parse(task_id) else {
+            return Some(task_not_found(id.to_string(), task_id));
+        };
+        match self.state.tasks.cancel(task, task_now()) {
+            Ok(effects) => {
+                self.run_task_effects(effects);
+                None
+            }
+            Err(CancelError::NotFound) => Some(task_not_found(id.to_string(), task_id)),
+            Err(CancelError::AlreadySent(state)) => Some(encode_error(
+                id.to_string(),
+                "task_already_sent",
+                format!("task {task_id} is {state:?}; only queued tasks can be cancelled"),
+            )),
         }
     }
 
@@ -177,19 +189,8 @@ impl App {
         let Some(task) = TaskId::parse(&target.task_id) else {
             return task_not_found(id, &target.task_id);
         };
-        match self.state.tasks.cancel(task, task_now()) {
-            Ok(effects) => self.run_task_effects(effects),
-            Err(CancelError::NotFound) => return task_not_found(id, &target.task_id),
-            Err(CancelError::AlreadySent(state)) => {
-                return encode_error(
-                    id,
-                    "task_already_sent",
-                    format!(
-                        "task {} is {state:?}; only queued tasks can be cancelled",
-                        target.task_id
-                    ),
-                );
-            }
+        if let Some(refused) = self.cancel_queued_task(&id, &target.task_id) {
+            return refused;
         }
         match self.task_info(task) {
             Some(task) => encode_success(id, ResponseResult::TaskInfo { task }),
@@ -874,6 +875,25 @@ mod tests {
         assert!(stale.contains("plugin_view_changed"), "{stale}");
         choose_on_board(&mut fixture, &task.task_id, revision, Some("stalled"));
         assert_eq!(fixture.get(&task.task_id).state, TaskState::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn a_sent_task_runs_on_the_board_and_a_drop_on_stalled_says_it_stays() {
+        let mut fixture = fixture(AgentState::Idle);
+        let task = fixture.submit("fix");
+        assert_eq!(task.state, TaskState::Submitted);
+        let view = read_board(&mut fixture);
+        let Some(crate::api::schema::PluginViewContent::Board { columns }) = &view.content else {
+            panic!("expected a board: {view:?}");
+        };
+        let running = columns
+            .iter()
+            .find(|column| column.id == "running")
+            .unwrap();
+        assert_eq!(running.items[0].id, task.task_id);
+        assert!(columns.iter().all(|column| column.id != "queued"));
+        let refused = choose_on_board(&mut fixture, &task.task_id, view.revision, Some("stalled"));
+        assert!(refused.contains("task_already_sent"), "{refused}");
     }
 
     #[tokio::test]

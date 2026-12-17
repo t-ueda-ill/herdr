@@ -255,7 +255,8 @@ impl App {
             .plugin_views
             .entry(board::BOARD_VIEW.into())
             .or_default();
-        runtime.last_read = Some(now);
+        // Why not marked as read: a read view runs its command on events,
+        // and a plugin `herdr` with a view `board` would overwrite this one.
         // Why no interval: it costs a read and no command, so nothing has
         // to run between the reads.
         runtime.finish(Ok(content), None, now);
@@ -287,7 +288,9 @@ impl App {
             if let (board::Card::Task(task), Some(board::STALLED)) =
                 (board::card(&params.item_id), to.parent_id.as_deref())
             {
-                self.cancel_queued_task(task);
+                if let Some(refused) = self.cancel_queued_task(&id, task) {
+                    return refused;
+                }
             }
             "move"
         } else {

@@ -83,7 +83,9 @@ pub(super) fn board(facts: &BoardFacts<'_>) -> PluginViewContent {
             .filter(|task| states.contains(&task.state))
             .map(|task| task_card(task))
     };
-    let waiting: Vec<_> = tasks(&[TaskState::Queued, TaskState::Submitted]).collect();
+    // Why a submitted task runs: it is in the pane already, and no drop can
+    // take it back.
+    let waiting: Vec<_> = tasks(&[TaskState::Queued]).collect();
     let stalled: Vec<_> = tasks(&[TaskState::Stalled, TaskState::Lost]).collect();
     let mut finished: Vec<&Task> = facts
         .tasks
@@ -124,7 +126,7 @@ pub(super) fn board(facts: &BoardFacts<'_>) -> PluginViewContent {
         "Running",
         PluginViewTone::Warn,
         agents(AgentStatus::Working)
-            .chain(tasks(&[TaskState::Running]))
+            .chain(tasks(&[TaskState::Submitted, TaskState::Running]))
             .collect(),
     ));
     // Why also while tasks wait: dropping one on it cancels the task.
