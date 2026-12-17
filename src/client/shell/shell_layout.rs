@@ -31,6 +31,7 @@ children = [
 /// The terminal's built-in layouts besides the default, by name after
 /// `herdr.`.
 pub(crate) const PRESETS: &[(&str, &str)] = &[
+    ("board", include_str!("layouts/board.toml")),
     ("focus", include_str!("layouts/focus.toml")),
     ("right", include_str!("layouts/right.toml")),
     ("split", include_str!("layouts/split.toml")),

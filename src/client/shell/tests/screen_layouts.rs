@@ -226,6 +226,7 @@ fn the_layout_list_marks_the_shown_layout_and_enter_draws_the_highlighted_one() 
         labels,
         vec![
             "● Herdr",
+            "  Agent board",
             "  Focus",
             "  Sidebar on the right",
             "  Spaces over files",
@@ -236,6 +237,7 @@ fn the_layout_list_marks_the_shown_layout_and_enter_draws_the_highlighted_one() 
     );
     let mut outcome = ClientShellInput::default();
     for code in [
+        KeyCode::Down,
         KeyCode::Down,
         KeyCode::Down,
         KeyCode::Down,
@@ -1273,7 +1275,7 @@ fn a_sidebar_right_of_the_terminals_draws_at_any_size_folded_or_with_two_machine
 
 #[test]
 fn every_built_in_layout_leaves_a_way_back_to_the_layout_list() {
-    for name in ["herdr.focus", "herdr.right", "herdr.split"] {
+    for name in ["herdr.board", "herdr.focus", "herdr.right", "herdr.split"] {
         let mut state = state_choosing(name);
         state.compose(100, 30).expect("compose");
         let shown = state.screen_layout.as_ref().expect("drawn");
@@ -1292,27 +1294,14 @@ fn symbol_at(state: &mut ClientShellState, x: u16, y: u16) -> String {
 
 #[test]
 fn a_layouts_boundaries_show_a_line_that_lights_up_under_the_pointer_and_drags() {
-    for (name, text) in [
-        (
-            "ex.board",
-            Some(include_str!(
-                "../../../../examples/plugins/agent-desk/layouts/board.toml"
-            )),
-        ),
-        ("herdr.split", None),
+    for (name, expected) in [
+        ("herdr.board", ["rail", "top", "usage"].as_slice()),
+        ("herdr.split", ["rail", "spaces"].as_slice()),
     ] {
         let mut state = state_choosing(name);
-        if let Some(text) = text {
-            give_plugin_layout(&mut state, name, text);
-        }
         state.compose(100, 40).expect("compose");
         let dividers = state.layout_hits.as_ref().expect("a cut").dividers.clone();
         let children: Vec<&str> = dividers.iter().map(|d| d.child.as_str()).collect();
-        let expected: &[&str] = if text.is_some() {
-            &["rail", "top", "usage"]
-        } else {
-            &["rail", "spaces"]
-        };
         for child in expected {
             assert!(children.contains(child), "{name}: {child} in {children:?}");
         }

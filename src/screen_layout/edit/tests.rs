@@ -194,6 +194,14 @@ fn a_part_dropped_beside_the_root_wraps_the_whole_layout() {
 fn shipped() -> Vec<(&'static str, &'static str)> {
     vec![
         (
+            "terminal board",
+            include_str!("../../client/shell/layouts/board.toml"),
+        ),
+        (
+            "window board",
+            include_str!("../../../crates/herdr-gpui/layouts/board.toml"),
+        ),
+        (
             "terminal focus",
             include_str!("../../client/shell/layouts/focus.toml"),
         ),

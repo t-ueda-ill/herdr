@@ -1,7 +1,7 @@
 # The agents and their tasks sorted into columns by state, over the
 # terminals. A click on a card focuses its agent; a waiting task dropped on
 # Stalled is cancelled. The board also opens over the whole screen.
-title = "Agent board"
+title = "Agent desk board"
 
 [root]
 type = "column"

@@ -256,6 +256,10 @@ impl HeadlessServer {
     pub(super) fn shell_endpoint_claims_geometry(method: &api::schema::Method) -> bool {
         use api::schema::Method;
 
+        if matches!(method, Method::PluginViewSelect(params) if crate::app::App::focuses_from_board(params))
+        {
+            return true;
+        }
         matches!(
             method,
             Method::AgentFocus(_)
@@ -311,6 +315,10 @@ impl HeadlessServer {
     pub(super) fn public_request_may_change_geometry(method: &api::schema::Method) -> bool {
         use api::schema::Method;
 
+        if matches!(method, Method::PluginViewSelect(params) if crate::app::App::focuses_from_board(params))
+        {
+            return true;
+        }
         matches!(
             method,
             Method::AgentFocus(_)
@@ -887,6 +895,7 @@ impl HeadlessServer {
         };
         let agent_focus_target = match &msg.request.method {
             api::schema::Method::AgentFocus(params) => Some(params.target.clone()),
+            api::schema::Method::PluginViewSelect(params) => self.app.board_focus_target(params),
             _ => None,
         };
         let create_focus_requested = match &msg.request.method {

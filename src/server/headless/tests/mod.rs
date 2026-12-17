@@ -9034,3 +9034,100 @@ fn the_deferred_editor_request_claims_geometry_and_reconciles_like_the_host_edit
         assert!(HeadlessServer::public_request_may_change_geometry(method));
     }
 }
+
+#[test]
+fn a_click_on_a_board_card_claims_geometry_like_an_agent_focus_and_a_drop_does_not() {
+    let choice = |view: &str, dropped: bool| {
+        api::schema::Method::PluginViewSelect(api::schema::PluginViewSelectParams {
+            view: view.into(),
+            item_id: "w1:p1".into(),
+            move_to: dropped.then(api::schema::PluginViewMoveTarget::default),
+            ..Default::default()
+        })
+    };
+    for (method, claims) in [
+        (choice("herdr.board", false), true),
+        (choice("herdr.board", true), false),
+        (choice("example.prs.list", false), false),
+    ] {
+        assert_eq!(
+            HeadlessServer::shell_endpoint_claims_geometry(&method),
+            claims
+        );
+        assert_eq!(
+            HeadlessServer::public_request_may_change_geometry(&method),
+            claims
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_click_on_a_board_card_focuses_its_agent_for_every_client_shell() {
+    let mut server = test_headless_server();
+    let first = crate::workspace::Workspace::test_new("first");
+    let first_pane = first.tabs[0].root_pane;
+    let second = crate::workspace::Workspace::test_new("second");
+    server.app.state.workspaces = vec![first, second];
+    server.app.state.ensure_test_terminals();
+    server.app.state.active = Some(1);
+    server.app.state.selected = 1;
+    server.app.state.mode = crate::app::Mode::Terminal;
+    let first_workspace_id = server.app.public_workspace_id(0);
+    let first_pane_id = server.app.public_pane_id(0, first_pane).unwrap();
+    let second_tab_id = server.app.public_tab_id(1, 0).unwrap();
+    let terminal = server.app.state.workspaces[0].tabs[0].panes[&first_pane]
+        .attached_terminal_id
+        .clone();
+    server
+        .app
+        .state
+        .terminals
+        .get_mut(&terminal)
+        .unwrap()
+        .set_detected_state(
+            Some(crate::detect::Agent::Claude),
+            crate::detect::AgentState::Idle,
+        );
+    let (control_rx, _render_rx) = connect_test_shell(&mut server, 9, 80, 23);
+    let _ = client_shell_snapshot(&control_rx);
+    assert!(server.focus_shell_client_on_tab(9, &second_tab_id));
+
+    let mut ask = |method| {
+        let (respond_to, response_rx) = std::sync::mpsc::channel();
+        server.handle_api_request_with_shutdown_check(crate::api::ApiRequestMessage {
+            request: crate::api::schema::Request {
+                id: "board".into(),
+                method,
+            },
+            respond_to,
+            response_write_complete: None,
+        });
+        response_rx.recv().expect("an answer")
+    };
+    let read = ask(crate::api::schema::Method::PluginViewRead(
+        crate::api::schema::PluginViewReadParams {
+            view: "herdr.board".into(),
+            since_revision: None,
+        },
+    ));
+    let read: crate::api::schema::SuccessResponse = serde_json::from_str(&read).unwrap();
+    let crate::api::schema::ResponseResult::PluginView { view } = read.result else {
+        panic!("expected the board");
+    };
+    let chosen = ask(crate::api::schema::Method::PluginViewSelect(
+        crate::api::schema::PluginViewSelectParams {
+            view: "herdr.board".into(),
+            item_id: first_pane_id,
+            revision: Some(view.revision),
+            ..Default::default()
+        },
+    ));
+    assert!(chosen.contains("plugin_view_selected"), "{chosen}");
+    assert_eq!(server.app.state.active, Some(0));
+    let location = server.clients[&9].shell_location.as_ref().unwrap();
+    assert_eq!(
+        location.focused_workspace_id.as_deref(),
+        Some(first_workspace_id.as_str())
+    );
+    shutdown_test_runtimes(&mut server);
+}

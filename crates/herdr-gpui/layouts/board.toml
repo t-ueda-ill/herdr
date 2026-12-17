@@ -1,0 +1,43 @@
+# The agents and their tasks sorted into columns by state, over the
+# terminals. A click on a card focuses its agent; a waiting task dropped on
+# Stalled is cancelled. The board also opens over the whole window.
+title = "Agent board"
+
+[root]
+type = "column"
+children = [
+  { view = "builtin:title_bar" },
+  { type = "row", id = "window", resizable = true, children = [
+    { type = "column", id = "rail", size = { px = 280 }, min = 200, max = 520, background = "rail", border = { width = 1, color = "border", edges = ["right"] }, children = [
+      { view = "builtin:layer_switch" },
+      { type = "stack", id = "layer", children = [
+        { id = "spaces", view = "builtin:spaces" },
+        { id = "files", view = "builtin:files" },
+      ] },
+    ] },
+    { type = "column", id = "desk", min = 320, resizable = true, children = [
+      # The board beside each agent's usage, over the terminals.
+      { type = "row", id = "top", size = { px = 240 }, min = 120, resizable = true, children = [
+        { id = "board", view = "herdr.board", min = 200 },
+        { id = "usage", view = "builtin:usage", size = { px = 260 }, min = 160 },
+      ] },
+      # Why a column of their own: the tabs keep their height while the
+      # boundary above them moves.
+      { type = "column", id = "work", min = 120, children = [
+        { view = "builtin:tabs" },
+        { view = "builtin:main" },
+      ] },
+    ] },
+  ] },
+  { view = "builtin:status" },
+]
+
+[keys]
+"alt-shift-a" = "overlay:board-page"
+
+[[overlays]]
+id = "board-page"
+title = "Agent board"
+width = 96
+height = 90
+root = { view = "herdr.board" }
