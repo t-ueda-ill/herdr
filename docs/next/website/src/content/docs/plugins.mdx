@@ -558,8 +558,9 @@ take a name starting with `herdr.`.
 
 The server makes the board itself, so it needs no plugin: put `herdr.board` in
 any layout as you would a plugin view. A click on a card focuses its agent. The
-Waiting and Stalled columns show only while there are tasks for them, and a
-waiting task dropped on Stalled is cancelled.
+Waiting and Stalled columns show only while there are tasks for them. Waiting
+holds the tasks herdr has not sent yet, and one dropped on Stalled is
+cancelled. A task sent to its agent shows in Running and cannot be cancelled.
 
 Your own layouts go in `herdr-gpui/layouts/<name>.toml` beside herdr-gpui's
 `settings.json`. Choose a layout from the command palette (**Layout:**), or

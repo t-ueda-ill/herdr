@@ -551,7 +551,8 @@ Alt+Shift+A で画面いっぱいに開く）、`herdr.split`
 ボードはサーバーが作るので、プラグインは要りません。プラグインのビューと同じように、
 `herdr.board` をどのレイアウトにも置けます。カードをクリックすると、その
 エージェントにフォーカスします。Waiting と Stalled の列は該当するタスクがあるとき
-だけ出ます。待っているタスクを Stalled に落とすと取り消します。
+だけ出ます。Waiting には herdr がまだ送っていないタスクが並び、Stalled に落とすと
+取り消します。エージェントに送ったタスクは Running に出て、取り消せません。
 
 自分のレイアウトは、herdr-gpui の `settings.json` と同じ場所の
 `herdr-gpui/layouts/<name>.toml` に置きます。コマンドパレットの **Layout:** で

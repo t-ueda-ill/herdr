@@ -146,23 +146,23 @@ impl App {
     }
 
     /// Cancels a task still in herdr's queue; one already sent stays.
-    /// Cancels a task herdr has not sent, or says why it cannot, as
-    /// `task.cancel` does.
-    pub(super) fn cancel_queued_task(&mut self, id: &str, task_id: &str) -> Option<String> {
-        let Some(task) = TaskId::parse(task_id) else {
-            return Some(task_not_found(id.to_string(), task_id));
-        };
-        match self.state.tasks.cancel(task, task_now()) {
-            Ok(effects) => {
-                self.run_task_effects(effects);
-                None
-            }
-            Err(CancelError::NotFound) => Some(task_not_found(id.to_string(), task_id)),
-            Err(CancelError::AlreadySent(state)) => Some(encode_error(
-                id.to_string(),
+    /// Cancels a task herdr has not sent.
+    pub(super) fn cancel_queued_task(&mut self, task_id: &str) -> Result<(), CancelError> {
+        let task = TaskId::parse(task_id).ok_or(CancelError::NotFound)?;
+        let effects = self.state.tasks.cancel(task, task_now())?;
+        self.run_task_effects(effects);
+        Ok(())
+    }
+
+    /// The answer `task.cancel` gives when it cannot cancel.
+    pub(super) fn cancel_refused(id: String, task_id: &str, err: CancelError) -> String {
+        match err {
+            CancelError::NotFound => task_not_found(id, task_id),
+            CancelError::AlreadySent(state) => encode_error(
+                id,
                 "task_already_sent",
                 format!("task {task_id} is {state:?}; only queued tasks can be cancelled"),
-            )),
+            ),
         }
     }
 
@@ -189,8 +189,8 @@ impl App {
         let Some(task) = TaskId::parse(&target.task_id) else {
             return task_not_found(id, &target.task_id);
         };
-        if let Some(refused) = self.cancel_queued_task(&id, &target.task_id) {
-            return refused;
+        if let Err(err) = self.cancel_queued_task(&target.task_id) {
+            return Self::cancel_refused(id, &target.task_id, err);
         }
         match self.task_info(task) {
             Some(task) => encode_success(id, ResponseResult::TaskInfo { task }),
@@ -894,6 +894,18 @@ mod tests {
         assert!(columns.iter().all(|column| column.id != "queued"));
         let refused = choose_on_board(&mut fixture, &task.task_id, view.revision, Some("stalled"));
         assert!(refused.contains("task_already_sent"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_finished_task_dropped_on_stalled_stays_quiet() {
+        let mut fixture = fixture(AgentState::Idle);
+        let task = fixture.submit("fix");
+        fixture.agent_becomes(AgentState::Working);
+        fixture.agent_becomes(AgentState::Idle);
+        assert_eq!(fixture.get(&task.task_id).state, TaskState::Completed);
+        let revision = read_board(&mut fixture).revision;
+        let again = choose_on_board(&mut fixture, &task.task_id, revision, Some("stalled"));
+        assert!(again.contains("plugin_view_selected"), "{again}");
     }
 
     #[tokio::test]

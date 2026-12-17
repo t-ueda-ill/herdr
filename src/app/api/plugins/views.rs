@@ -279,8 +279,9 @@ impl App {
         encode_success(id, ResponseResult::PluginView { view })
     }
 
-    /// A click focuses the card's agent. Only a task herdr has not sent yet,
-    /// dropped on Stalled, does something: it is cancelled. Every other
+    /// A click focuses the card's agent. Only a task dropped on Stalled
+    /// does something: a task herdr has not sent is cancelled, and one sent
+    /// since the read is refused as `task.cancel` refuses it. Every other
     /// drop is left to the next read, which puts the card where its state
     /// says.
     fn choose_on_board(&mut self, id: String, params: &PluginViewSelectParams) -> String {
@@ -288,8 +289,17 @@ impl App {
             if let (board::Card::Task(task), Some(board::STALLED)) =
                 (board::card(&params.item_id), to.parent_id.as_deref())
             {
-                if let Some(refused) = self.cancel_queued_task(&id, task) {
-                    return refused;
+                // Why quiet for the rest: a card already stalled or done
+                // lands here when dropped in its own column.
+                if let Err(
+                    err @ crate::tasks::CancelError::AlreadySent(
+                        crate::api::schema::TaskState::Submitted
+                        | crate::api::schema::TaskState::Running
+                        | crate::api::schema::TaskState::NeedsInput,
+                    ),
+                ) = self.cancel_queued_task(task)
+                {
+                    return Self::cancel_refused(id, task, err);
                 }
             }
             "move"
