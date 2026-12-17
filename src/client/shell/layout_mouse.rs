@@ -371,17 +371,32 @@ impl ClientShellState {
                     Axis::Row => mouse.column,
                     Axis::Column => mouse.row,
                 };
-                let cells = at
-                    .saturating_add(1)
-                    .saturating_sub(divider.start)
-                    .clamp(divider.min, divider.max.max(divider.min));
+                let cells = divider.dragged_to(at);
                 let child = divider.child.clone();
-                if self
-                    .screen_layout
-                    .as_mut()
-                    .is_some_and(|shown| shown.choices.drag(&child, cells))
-                {
-                    self.layout_changed_regions(outcome);
+                let held = divider.held.clone();
+                let terminals = |state: &Self| {
+                    state
+                        .last_composed_size
+                        .map(|(cols, rows)| state.layout(cols, rows).pane_surface)
+                };
+                let before = terminals(self);
+                if self.screen_layout.as_mut().is_some_and(|shown| {
+                    let moved = shown.choices.drag(&child, cells);
+                    if moved {
+                        for (still, cells) in &held {
+                            shown.choices.drag(still, *cells);
+                        }
+                    }
+                    moved
+                }) {
+                    // Why only a repaint: a boundary away from the terminals,
+                    // such as one in an overlay, leaves them their size,
+                    // and a resize would only blank them for a frame.
+                    if terminals(self) == before {
+                        outcome.repaint = true;
+                    } else {
+                        self.layout_changed_regions(outcome);
+                    }
                 }
                 Some(true)
             }

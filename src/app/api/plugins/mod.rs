@@ -1,3 +1,4 @@
+mod board;
 mod context;
 mod env;
 mod manifest;
@@ -5,6 +6,7 @@ mod panes;
 mod runtime;
 mod views;
 
+pub(super) use board::{card, Card, BOARD_VIEW};
 pub(crate) use views::PluginViews;
 
 use super::responses::{encode_error, encode_success};

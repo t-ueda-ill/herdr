@@ -140,6 +140,32 @@ impl App {
         }
     }
 
+    /// The pane of the agent a task went to, while it is open.
+    pub(super) fn task_pane(&self, task_id: &str) -> Option<String> {
+        self.task_info(TaskId::parse(task_id)?)?.pane_id
+    }
+
+    /// Cancels a task still in herdr's queue; one already sent stays.
+    /// Cancels a task herdr has not sent.
+    pub(super) fn cancel_queued_task(&mut self, task_id: &str) -> Result<(), CancelError> {
+        let task = TaskId::parse(task_id).ok_or(CancelError::NotFound)?;
+        let effects = self.state.tasks.cancel(task, task_now())?;
+        self.run_task_effects(effects);
+        Ok(())
+    }
+
+    /// The answer `task.cancel` gives when it cannot cancel.
+    pub(super) fn cancel_refused(id: String, task_id: &str, err: CancelError) -> String {
+        match err {
+            CancelError::NotFound => task_not_found(id, task_id),
+            CancelError::AlreadySent(state) => encode_error(
+                id,
+                "task_already_sent",
+                format!("task {task_id} is {state:?}; only queued tasks can be cancelled"),
+            ),
+        }
+    }
+
     pub(super) fn handle_task_list(&mut self, id: String, params: TaskListParams) -> String {
         let tasks = self
             .state
@@ -163,19 +189,8 @@ impl App {
         let Some(task) = TaskId::parse(&target.task_id) else {
             return task_not_found(id, &target.task_id);
         };
-        match self.state.tasks.cancel(task, task_now()) {
-            Ok(effects) => self.run_task_effects(effects),
-            Err(CancelError::NotFound) => return task_not_found(id, &target.task_id),
-            Err(CancelError::AlreadySent(state)) => {
-                return encode_error(
-                    id,
-                    "task_already_sent",
-                    format!(
-                        "task {} is {state:?}; only queued tasks can be cancelled",
-                        target.task_id
-                    ),
-                );
-            }
+        if let Err(err) = self.cancel_queued_task(&target.task_id) {
+            return Self::cancel_refused(id, &target.task_id, err);
         }
         match self.task_info(task) {
             Some(task) => encode_success(id, ResponseResult::TaskInfo { task }),
@@ -735,6 +750,184 @@ mod tests {
                     _ => None,
                 })
                 .collect()
+        }
+    }
+
+    fn read_board(fixture: &mut Fixture) -> crate::api::schema::PluginViewSnapshot {
+        let response = fixture.app.handle_api_request(crate::api::schema::Request {
+            id: "read".into(),
+            method: crate::api::schema::Method::PluginViewRead(
+                crate::api::schema::PluginViewReadParams {
+                    view: "herdr.board".into(),
+                    since_revision: None,
+                },
+            ),
+        });
+        let success: SuccessResponse = serde_json::from_str(&response)
+            .unwrap_or_else(|_| panic!("the board was refused: {response}"));
+        let ResponseResult::PluginView { view } = success.result else {
+            panic!("expected a view: {response}");
+        };
+        view
+    }
+
+    /// Each column's title with the labels of its cards.
+    fn board_columns(view: &crate::api::schema::PluginViewSnapshot) -> Vec<(String, Vec<String>)> {
+        let Some(crate::api::schema::PluginViewContent::Board { columns }) = &view.content else {
+            panic!("expected a board: {view:?}");
+        };
+        columns
+            .iter()
+            .map(|column| {
+                let labels = column.items.iter().map(|item| item.label.clone()).collect();
+                (column.title.clone(), labels)
+            })
+            .collect()
+    }
+
+    fn choose_on_board(
+        fixture: &mut Fixture,
+        item_id: &str,
+        revision: u64,
+        onto: Option<&str>,
+    ) -> String {
+        fixture.app.handle_api_request(crate::api::schema::Request {
+            id: "select".into(),
+            method: crate::api::schema::Method::PluginViewSelect(
+                crate::api::schema::PluginViewSelectParams {
+                    view: "herdr.board".into(),
+                    item_id: item_id.into(),
+                    revision: Some(revision),
+                    move_to: onto.map(|column| crate::api::schema::PluginViewMoveTarget {
+                        parent_id: Some(column.into()),
+                        before_id: None,
+                    }),
+                    ..Default::default()
+                },
+            ),
+        })
+    }
+
+    #[tokio::test]
+    async fn the_board_shows_task_columns_only_while_tasks_need_them() {
+        let mut fixture = fixture(AgentState::Working);
+        let titles = |view: &crate::api::schema::PluginViewSnapshot| -> Vec<String> {
+            board_columns(view)
+                .into_iter()
+                .map(|(title, _)| title)
+                .collect()
+        };
+        let idle = read_board(&mut fixture);
+        assert_eq!(
+            titles(&idle),
+            ["Needs you", "Answered", "Running", "Finished"]
+        );
+        assert_eq!(board_columns(&idle)[2].1.len(), 1, "the working agent");
+        assert_eq!(read_board(&mut fixture).revision, idle.revision);
+
+        let waiting = fixture.submit("fix the test\nwith care");
+        assert_eq!(waiting.state, TaskState::Queued);
+        let view = read_board(&mut fixture);
+        assert!(view.revision > idle.revision);
+        let columns = board_columns(&view);
+        assert_eq!(
+            titles(&view),
+            [
+                "Needs you",
+                "Answered",
+                "Waiting",
+                "Running",
+                "Stalled",
+                "Finished"
+            ]
+        );
+        assert_eq!(columns[2].1, ["fix the test"]);
+        assert_eq!(columns[3].1.len(), 1, "the agent keeps its own card");
+    }
+
+    #[tokio::test]
+    async fn an_agent_on_a_task_shows_as_the_task_in_its_space() {
+        let mut fixture = fixture(AgentState::Idle);
+        let task = fixture.submit("fix the test");
+        assert_eq!(task.state, TaskState::Submitted);
+        let view = read_board(&mut fixture);
+        let Some(crate::api::schema::PluginViewContent::Board { columns }) = &view.content else {
+            panic!("expected a board: {view:?}");
+        };
+        let cards: Vec<&crate::api::schema::PluginViewItem> =
+            columns.iter().flat_map(|column| &column.items).collect();
+        let ids: Vec<&str> = cards.iter().map(|card| card.id.as_str()).collect();
+        assert_eq!(ids, [task.task_id.as_str()], "no card of its own");
+        assert_eq!(
+            cards[0].badges[0].text, "agent",
+            "its space, not its target"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_waiting_task_dropped_on_stalled_is_cancelled_and_no_other_drop_acts() {
+        let mut fixture = fixture(AgentState::Working);
+        let task = fixture.submit("fix");
+        let revision = read_board(&mut fixture).revision;
+        choose_on_board(&mut fixture, &task.task_id, revision, Some("finished"));
+        assert_eq!(fixture.get(&task.task_id).state, TaskState::Queued);
+        let stale = choose_on_board(&mut fixture, &task.task_id, revision - 1, Some("stalled"));
+        assert!(stale.contains("plugin_view_changed"), "{stale}");
+        choose_on_board(&mut fixture, &task.task_id, revision, Some("stalled"));
+        assert_eq!(fixture.get(&task.task_id).state, TaskState::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn a_sent_task_runs_on_the_board_and_a_drop_on_stalled_says_it_stays() {
+        let mut fixture = fixture(AgentState::Idle);
+        let task = fixture.submit("fix");
+        assert_eq!(task.state, TaskState::Submitted);
+        let view = read_board(&mut fixture);
+        let Some(crate::api::schema::PluginViewContent::Board { columns }) = &view.content else {
+            panic!("expected a board: {view:?}");
+        };
+        let running = columns
+            .iter()
+            .find(|column| column.id == "running")
+            .unwrap();
+        assert_eq!(running.items[0].id, task.task_id);
+        assert!(columns.iter().all(|column| column.id != "queued"));
+        let refused = choose_on_board(&mut fixture, &task.task_id, view.revision, Some("stalled"));
+        assert!(refused.contains("task_already_sent"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_finished_task_dropped_on_stalled_stays_quiet() {
+        let mut fixture = fixture(AgentState::Idle);
+        let task = fixture.submit("fix");
+        fixture.agent_becomes(AgentState::Working);
+        fixture.agent_becomes(AgentState::Idle);
+        assert_eq!(fixture.get(&task.task_id).state, TaskState::Completed);
+        let revision = read_board(&mut fixture).revision;
+        let again = choose_on_board(&mut fixture, &task.task_id, revision, Some("stalled"));
+        assert!(again.contains("plugin_view_selected"), "{again}");
+    }
+
+    #[tokio::test]
+    async fn a_click_on_a_card_focuses_its_agent() {
+        let mut fixture = fixture(AgentState::Idle);
+        fixture
+            .app
+            .state
+            .workspaces
+            .push(Workspace::test_new("other"));
+        fixture.app.state.ensure_test_terminals();
+        for click_the_task in [false, true] {
+            let item = if click_the_task {
+                fixture.submit("fix").task_id
+            } else {
+                fixture.own_pane()
+            };
+            fixture.app.state.active = Some(1);
+            let revision = read_board(&mut fixture).revision;
+            let chosen = choose_on_board(&mut fixture, &item, revision, None);
+            assert!(chosen.contains("plugin_view_selected"), "{chosen}");
+            assert_eq!(fixture.app.state.active, Some(0), "{item}");
         }
     }
 

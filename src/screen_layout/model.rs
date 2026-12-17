@@ -390,6 +390,9 @@ impl ViewRef {
     }
 }
 
+/// The agent board the server makes itself, read as a plugin view.
+pub const SERVER_BOARD_VIEW: &str = "herdr.board";
+
 /// The parts of the window that exist today, each placeable once.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BuiltinView {

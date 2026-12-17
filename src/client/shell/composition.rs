@@ -46,10 +46,13 @@ impl ClientShellState {
                     && pending.target.endpoint_id == self.active_endpoint_id
                     && self.navigation_target_valid(&pending.target)
             });
+        let cut = self.layout_cut(cols, rows);
+        let has = |view| cut.as_deref().and_then(|cut| cut.builtin(view)).is_some();
+        let whole_sidebar = cut.is_none() || has(crate::screen_layout::model::BuiltinView::Sidebar);
         // A resize invalidates pane geometry, not the healthy Local workspace chrome.
         let local_snapshot = self.snapshot.as_deref().filter(|_| {
             self.endpoints.len() == 1
-                && !self.sidebar_collapsed
+                && !(self.sidebar_collapsed && whole_sidebar)
                 && layout.sidebar.width > 0
                 && self.endpoint_status(&self.active_endpoint_id)
                     == Some(ClientEndpointStatus::Online)
@@ -68,6 +71,22 @@ impl ClientShellState {
                     && self.endpoint_status(&self.active_endpoint_id)
                         == Some(ClientEndpointStatus::Online)
             });
+        // Why the layout's parts stay with the retired cells: each step of a
+        // boundary drag waits for resized terminals, and parts gone between
+        // the steps flash.
+        let parts = cut.clone().filter(|_| paint_stale);
+        if let Some(cut) = parts.as_deref() {
+            // Why reset: the layout's gaps show its own `bg` or the
+            // terminal's, as in every other frame.
+            let bg = self
+                .screen_layout
+                .as_ref()
+                .and_then(|shown| shown.background())
+                .unwrap_or(ratatui::style::Color::Reset);
+            let area = buffer.area;
+            buffer.set_style(area, Style::default().bg(bg));
+            layout_parts::paint_frames(&mut buffer, cut, &self.config.palette);
+        }
         // Why no stand-in sidebar under a hidden one: the retired cells
         // cover it, and its hit targets would take presses on them.
         let draw_sidebar = !(paint_stale && layout.sidebar.width == 0);
@@ -94,8 +113,10 @@ impl ClientShellState {
             reveal_navigation_workspace: &mut self.reveal_navigation_workspace,
             reveal_agent_space: &mut self.reveal_agent_space,
             files_layer: false,
-            agents_elsewhere: false,
-            usage_elsewhere: false,
+            agents_elsewhere: parts.is_some()
+                && (has(crate::screen_layout::model::BuiltinView::Agents) || !whole_sidebar),
+            usage_elsewhere: parts.is_some()
+                && has(crate::screen_layout::model::BuiltinView::Usage),
             tab_numbers: false,
             dragged_workspace_id: None,
             workspace_drop_indicator_row: None,
@@ -154,21 +175,10 @@ impl ClientShellState {
             // Why before the message, mode bar and notice: they are drawn
             // over the terminals, and the retired cells must not cover them.
             paint_stale_frame(&mut buffer, &stale.frame, layout.pane_surface);
-            // Why the cut and not the last frame's hits: this frame draws
-            // no layout, so it keeps none.
-            let cut = self.layout_cut(buffer.area.width, buffer.area.height);
             let tab_options = layout_parts::tab_options(cut.as_deref());
-            if layout.tab_bar.height > 0 && tab_options.vertical == Some(true) {
-                layout_parts::render_tab_column(
-                    &mut buffer,
-                    layout.tab_bar,
-                    snapshot,
-                    tab_options.numbers,
-                    0,
-                    &self.config,
-                    &mut self.hits,
-                );
-            } else if layout.tab_bar.height > 0 {
+            // Why not the tabs down a column: they are one of the layout's
+            // parts below.
+            if layout.tab_bar.height > 0 && tab_options.vertical != Some(true) {
                 render::render_tab_bar(
                     &mut buffer,
                     layout.tab_bar,
@@ -181,6 +191,41 @@ impl ClientShellState {
                     &mut self.hits,
                 );
             }
+            if let Some(cut) = parts.as_deref() {
+                layout_parts::render_parts(
+                    &mut buffer,
+                    cut,
+                    layout_parts::PartsContext {
+                        layout: &layout,
+                        whole_sidebar,
+                        files_layer: self.layout_files_layer(),
+                        snapshot,
+                        config: &self.config,
+                    },
+                    &mut self.agent_scroll,
+                    &mut self.hits,
+                );
+                layout_parts::render_plugin_views(
+                    &mut buffer,
+                    cut,
+                    layout_parts::ViewsContext {
+                        cache: &self.layout_plugins.cache,
+                        advertised: self
+                            .endpoint_advertises(&self.active_endpoint_id, "plugin.view.read"),
+                        clock_ms: self.layout_clock.elapsed().as_millis(),
+                        palette: &self.config.palette,
+                    },
+                    &mut self.layout_view_uis,
+                    &mut self.layout_view_hits,
+                );
+            }
+        }
+        // Why not under the full-screen files: they cover the parts, which
+        // must take no press there.
+        if self.investigation_full_screen() {
+            self.layout_view_hits.clear();
+        } else {
+            self.layout_hits = parts;
         }
         if !self.config.mouse_capture {
             self.hits = ShellHitMap::default();
@@ -974,6 +1019,7 @@ impl ClientShellState {
                 &mut self.layout_view_hits,
             );
             layout_parts::render_strips(&mut composed, &cut, &self.config.palette);
+            layout_parts::render_dividers(&mut composed, &cut, &self.config.palette);
         }
         if let Some(cut) = self
             .layout_hits

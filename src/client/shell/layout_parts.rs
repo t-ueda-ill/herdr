@@ -6,7 +6,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::app::state::Palette;
-use crate::screen_layout::model::{BuiltinView, Paint, Side, Token, ViewRef};
+use crate::screen_layout::model::{Axis, BuiltinView, Paint, Side, Token, ViewRef};
 use crate::screen_layout::resolve::{FrameRegion, Resolved, StripRegion};
 
 use super::render::{display_width, put_right_text, put_text};
@@ -95,6 +95,7 @@ pub(super) fn render_parts(
         }
     }
     render_strips(buffer, cut, &config.palette);
+    render_dividers(buffer, cut, &config.palette);
 }
 
 pub(super) struct ViewsContext<'a> {
@@ -240,6 +241,23 @@ fn paint_frame(buffer: &mut Buffer, frame: &FrameRegion, palette: &Palette) {
                 .fg(palette.text)
                 .add_modifier(Modifier::BOLD),
         );
+    }
+}
+
+/// Draws the line of each boundary that drags and has no border to show it.
+pub(super) fn render_dividers(buffer: &mut Buffer, resolved: &Resolved, palette: &Palette) {
+    let style = Style::default().fg(palette.divider_line());
+    for divider in resolved.dividers.iter().filter(|divider| divider.line) {
+        let symbol = match divider.axis {
+            Axis::Row => "│",
+            Axis::Column => "─",
+        };
+        let area = divider.rect.intersection(buffer.area);
+        for y in area.y..area.bottom() {
+            for x in area.x..area.right() {
+                buffer[(x, y)].set_symbol(symbol).set_style(style);
+            }
+        }
     }
 }
 

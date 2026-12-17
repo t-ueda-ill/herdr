@@ -5,15 +5,16 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use super::super::responses::{encode_error, encode_success};
+use super::super::responses::{encode_error, encode_error_body, encode_success};
+use super::board;
 use super::manifest::{effective_platforms, ensure_platform_supported};
 use super::plugin_manifest_available;
 use super::runtime::current_unix_ms;
 use crate::api::schema::{
     parse_plugin_view_output, InstalledPluginInfo, PluginCommandLogInfo, PluginCommandStatus,
     PluginLayoutInfo, PluginLayoutReadParams, PluginManifestView, PluginViewContent,
-    PluginViewItem, PluginViewMenuEntry, PluginViewReadParams, PluginViewSelectParams,
-    PluginViewSnapshot, PluginViewState, ResponseResult,
+    PluginViewItem, PluginViewKind, PluginViewMenuEntry, PluginViewReadParams,
+    PluginViewSelectParams, PluginViewSnapshot, PluginViewState, ResponseResult,
 };
 use crate::app::App;
 
@@ -208,11 +209,121 @@ impl App {
         }
     }
 
+    fn pane_of_card(&self, item_id: &str) -> Option<String> {
+        match board::card(item_id) {
+            board::Card::Pane(pane) => Some(pane.to_string()),
+            board::Card::Task(task) => self.task_pane(task),
+        }
+    }
+
+    /// Whether `params` chooses a card of the agent board, which focuses an
+    /// agent as `agent.focus` does.
+    pub(crate) fn focuses_from_board(params: &PluginViewSelectParams) -> bool {
+        params.view == board::BOARD_VIEW && params.move_to.is_none()
+    }
+
+    /// The agent target such a choice focuses.
+    pub(crate) fn board_focus_target(&self, params: &PluginViewSelectParams) -> Option<String> {
+        Self::focuses_from_board(params)
+            .then(|| self.pane_of_card(&params.item_id))
+            .flatten()
+    }
+
+    /// Makes the agent board from the server's state for this read.
+    fn read_board(&mut self, id: String, since_revision: Option<u64>) -> String {
+        let now = Instant::now();
+        let now_ms = current_unix_ms();
+        let agents = self.collect_agent_infos();
+        let tasks: Vec<&crate::tasks::Task> = self.state.tasks.iter().collect();
+        let spaces = self
+            .state
+            .workspaces
+            .iter()
+            .enumerate()
+            .map(|(index, _)| self.workspace_info(index))
+            .map(|info| (info.workspace_id, info.label))
+            .collect();
+        let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"));
+        let content = board::board(&board::BoardFacts {
+            agents: &agents,
+            tasks: &tasks,
+            spaces: &spaces,
+            home: home.as_deref().ok(),
+            now_ms,
+        });
+        let runtime = self
+            .plugin_views
+            .entry(board::BOARD_VIEW.into())
+            .or_default();
+        // Why not marked as read: a read view runs its command on events,
+        // and a plugin `herdr` with a view `board` would overwrite this one.
+        // Why no interval: it costs a read and no command, so nothing has
+        // to run between the reads.
+        runtime.finish(Ok(content), None, now);
+        let view = PluginViewSnapshot {
+            view: board::BOARD_VIEW.into(),
+            title: board::BOARD_TITLE.into(),
+            kind: PluginViewKind::Board,
+            revision: runtime.revision,
+            state: PluginViewState::Ready,
+            content: runtime
+                .content
+                .clone()
+                .filter(|_| since_revision != Some(runtime.revision)),
+            error: None,
+            refreshed_unix_ms: runtime.refreshed_unix_ms,
+            selectable: true,
+            menu: Vec::new(),
+            movable: true,
+        };
+        encode_success(id, ResponseResult::PluginView { view })
+    }
+
+    /// A click focuses the card's agent. Only a task dropped on Stalled
+    /// does something: a task herdr has not sent is cancelled, and one sent
+    /// since the read is refused as `task.cancel` refuses it. Every other
+    /// drop is left to the next read, which puts the card where its state
+    /// says.
+    fn choose_on_board(&mut self, id: String, params: &PluginViewSelectParams) -> String {
+        let action = if let Some(to) = &params.move_to {
+            if let (board::Card::Task(task), Some(board::STALLED)) =
+                (board::card(&params.item_id), to.parent_id.as_deref())
+            {
+                // Why quiet for the rest: a card already stalled or done
+                // lands here when dropped in its own column.
+                if let Err(
+                    err @ crate::tasks::CancelError::AlreadySent(
+                        crate::api::schema::TaskState::Submitted
+                        | crate::api::schema::TaskState::Running
+                        | crate::api::schema::TaskState::NeedsInput,
+                    ),
+                ) = self.cancel_queued_task(task)
+                {
+                    return Self::cancel_refused(id, task, err);
+                }
+            }
+            "move"
+        } else {
+            // Why quiet with none: a finished task outlives its pane.
+            if let Some(pane) = self.pane_of_card(&params.item_id) {
+                if let Err(err) = self.focus_agent_target(&pane) {
+                    return encode_error_body(id, self.agent_target_error_body(err));
+                }
+            }
+            "focus"
+        };
+        let log = board::chosen(action, current_unix_ms());
+        encode_success(id, ResponseResult::PluginViewSelected { log })
+    }
+
     pub(in crate::app::api) fn handle_plugin_view_read(
         &mut self,
         id: String,
         params: PluginViewReadParams,
     ) -> String {
+        if params.view == board::BOARD_VIEW {
+            return self.read_board(id, params.since_revision);
+        }
         // Why only when unknown: clients read every two seconds, and the
         // registry is a file.
         if self.find_plugin_view(&params.view).is_err() {
@@ -250,9 +361,13 @@ impl App {
         id: String,
         params: PluginViewSelectParams,
     ) -> String {
-        let (plugin, view) = match self.find_plugin_view(&params.view) {
-            Ok(found) => found,
-            Err((code, message)) => return encode_error(id, code, message),
+        let declared = if params.view == board::BOARD_VIEW {
+            None
+        } else {
+            match self.find_plugin_view(&params.view) {
+                Ok(found) => Some(found),
+                Err((code, message)) => return encode_error(id, code, message),
+            }
         };
         let item = self
             .plugin_views
@@ -278,6 +393,9 @@ impl App {
                 "plugin_view_item_not_found",
                 format!("view {} has no item {}", params.view, params.item_id),
             );
+        };
+        let Some((plugin, view)) = declared else {
+            return self.choose_on_board(id, &params);
         };
         let action_id = match choose_view_action(&view, &item, &params) {
             Ok(action) => action,

@@ -11,11 +11,24 @@ pub(super) enum ChromeDivider {
     Files,
     /// An index into `ShellHitMap::pane_splits` of the frame it was found in.
     PaneSplit(usize),
+    /// An index into the dividers of the layout cut presses go to.
+    Layout(usize),
 }
 
 impl ClientShellState {
     /// The divider whose hit area holds `point`, in the order presses test them.
     fn divider_at(&self, point: (u16, u16)) -> Option<ChromeDivider> {
+        if let Some(index) = self
+            .layout_dividers()
+            .iter()
+            .position(|divider| contains(divider.rect, point))
+        {
+            return Some(ChromeDivider::Layout(index));
+        }
+        // Why none under it: an open layout overlay takes every press.
+        if self.layout_overlay_hits.is_some() {
+            return None;
+        }
         if contains(self.hits.files_divider, point) {
             return Some(ChromeDivider::Files);
         }
@@ -32,11 +45,24 @@ impl ClientShellState {
             .map(ChromeDivider::PaneSplit)
     }
 
+    /// The boundaries a press can drag in the layout, or in its overlay
+    /// while one is open.
+    fn layout_dividers(&self) -> &[crate::screen_layout::resolve::DividerRegion] {
+        self.layout_overlay_hits
+            .as_deref()
+            .or(self.layout_hits.as_deref())
+            .map_or(&[], |cut| &cut.dividers)
+    }
+
     /// Highlights are off while something drawn over the dividers takes the
     /// mouse: an overlay, or a terminal popup, whose own box lines a
     /// highlight would otherwise recolor.
     fn highlight_allowed(&self) -> bool {
-        self.overlay.is_none() && self.popup_terminal_id.is_none() && !self.popup_pending
+        self.overlay.is_none()
+            && self.layout_menu.is_none()
+            && self.layout_edit.is_none()
+            && self.popup_terminal_id.is_none()
+            && !self.popup_pending
     }
 
     /// Hover is also off under a files dialog, whose menu can lie across a
@@ -81,6 +107,7 @@ impl ClientShellState {
                     | ClientChromeDrag::SidebarSection
                     | ClientChromeDrag::FilesDivider
                     | ClientChromeDrag::PaneSplit { .. }
+                    | ClientChromeDrag::LayoutDivider(_)
             )
         );
         match mouse.kind {
@@ -122,6 +149,13 @@ impl ClientShellState {
                 .iter()
                 .position(|split| split.path == hit.path)
                 .map(ChromeDivider::PaneSplit),
+            Some(ClientChromeDrag::LayoutDivider(held)) => self
+                .layout_dividers()
+                .iter()
+                .position(|divider| {
+                    divider.child == held.child && divider.child_after == held.child_after
+                })
+                .map(ChromeDivider::Layout),
             Some(_) => None,
             None => self.divider_under_pointer(),
         }
@@ -133,6 +167,10 @@ impl ClientShellState {
             ChromeDivider::SidebarWidth => self.hits.sidebar_divider,
             ChromeDivider::SidebarSection => self.hits.sidebar_section_divider,
             ChromeDivider::Files => self.hits.files_divider,
+            ChromeDivider::Layout(index) => self
+                .layout_dividers()
+                .get(index)
+                .map_or(Rect::default(), |divider| divider.rect),
             ChromeDivider::PaneSplit(index) => {
                 self.hits
                     .pane_splits

@@ -1,6 +1,7 @@
 # Sorts the agents and the tasks sent to them into the columns of a board.
 # An agent working on a task shows as that task's card; finished tasks show
-# the last ten.
+# the last ten. Waiting and Stalled hold only tasks, so they show only while
+# there are some.
 herdr="${HERDR_BIN_PATH:-herdr}"
 agents=$("$herdr" agent list) || exit 1
 tasks=$("$herdr" task list) || exit 1
@@ -38,12 +39,15 @@ jq -n --argjson a "$agents" --argjson t "$tasks" --argjson s "$spaces" \
       | agent_card];
     def tasks($states): [$t.result.tasks[] | select(.state as $s | $states | index($s)) | task_card];
     def col($id; $title; $tone; $items): {id: $id, title: $title, tone: $tone, items: $items};
-  {schema: 1, kind: "board", columns: [
+  tasks(["queued", "submitted"]) as $waiting
+  | tasks(["stalled", "lost"]) as $stalled
+  | {schema: 1, kind: "board", columns: [
     col("needs"; "Needs you"; "bad"; agents("blocked") + tasks(["needs_input"])),
     col("done"; "Answered"; "ok"; agents("done")),
-    col("queued"; "Waiting"; "dim"; tasks(["queued", "submitted"])),
+    (if ($waiting | length) > 0 then col("queued"; "Waiting"; "dim"; $waiting) else empty end),
     col("running"; "Running"; "warn"; agents("working") + tasks(["running"])),
-    col("stalled"; "Stalled"; "bad"; tasks(["stalled", "lost"])),
+    # Why also while tasks wait: dropping one on Stalled cancels it.
+    (if ($waiting + $stalled | length) > 0 then col("stalled"; "Stalled"; "bad"; $stalled) else empty end),
     (col("finished"; "Finished"; "dim";
       agents("idle") + ([$t.result.tasks[] | select(.state == "completed")]
         | sort_by(-(.finished_at_ms // 0)) | .[:10] | map(task_card)))

@@ -480,7 +480,10 @@ A node can set `id`, `title`, `size` (`{ px = n }`, `{ cells = n }`, or
 `{ weight = n }`), `min`,
 `max`, `hidden`, `background`, `border` (`width`, `color`, `edges`), `radius`,
 and `padding`. A row or column can set `gap` and `resizable`; the children of a
-resizable one take `px` sizes, and herdr-gpui keeps dragged sizes per layout. A
+resizable one take `px` or `cells` sizes, and herdr-gpui keeps dragged sizes per
+layout. The terminal draws a line on each boundary that drags and needs an `id`
+on the child it sizes. Editing on screen makes the boundaries around a dropped
+part resizable. A
 stack needs an `id` and can set `active` and `tabs`; it skips `hidden` children.
 The spaces and files keys go to the node marked `focus_group = "rail"`, or else
 to the nearest node that holds both; that node must not hold `builtin:main`. Colors are a token
@@ -546,10 +549,18 @@ all side by side, such as a panel at the left or right of the window.
 
 Besides `default`, both clients have the built-in layouts `herdr.focus` (the
 tabs and the terminals only), `herdr.right` (the side column on the right),
+`herdr.board` (the agents and their tasks in columns by state, over the
+terminals; Alt+Shift+A opens the board over the whole screen),
 and `herdr.split` (the spaces over the files, with no agent list). Choose them
 like any other layout, or copy one to edit. In the terminal, `herdr.focus`
 has no menu button, so the prefix key then Shift+B goes back to `default`. A file or a plugin layout cannot
 take a name starting with `herdr.`.
+
+The server makes the board itself, so it needs no plugin: put `herdr.board` in
+any layout as you would a plugin view. A click on a card focuses its agent. The
+Waiting and Stalled columns show only while there are tasks for them. Waiting
+holds the tasks herdr has not sent yet, and one dropped on Stalled is
+cancelled. A task sent to its agent shows in Running and cannot be cancelled.
 
 Your own layouts go in `herdr-gpui/layouts/<name>.toml` beside herdr-gpui's
 `settings.json`. Choose a layout from the command palette (**Layout:**), or

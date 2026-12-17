@@ -256,6 +256,13 @@ pub(crate) fn api_refs(method: &Method) -> Vec<ApiRef<'_>> {
                     .map_or(ActiveWorkspace, Workspace),
             ]
         }
+        // The server's own board acts on the card's agent or task itself.
+        Method::PluginViewSelect(params) if params.view == super::plugins::BOARD_VIEW => {
+            vec![match super::plugins::card(&params.item_id) {
+                super::plugins::Card::Task(task) => Task(task),
+                super::plugins::Card::Pane(pane) => Pane(pane),
+            }]
+        }
         // The action runs with the context of the focused pane, as an
         // action invoked without a context does.
         Method::PluginViewSelect(_) => vec![FocusedPane, ActiveTab, ActiveWorkspace],

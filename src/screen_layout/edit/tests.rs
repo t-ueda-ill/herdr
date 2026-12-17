@@ -58,7 +58,7 @@ fn moving_a_part_along_its_row_keeps_every_other_line_and_comment() {
 }
 
 #[test]
-fn a_part_dropped_below_another_in_a_column_joins_that_column_and_leaves_its_width() {
+fn a_part_dropped_below_the_terminals_shares_their_place_under_the_tabs_and_leaves_its_width() {
     let moved = apply(
         RAIL,
         &Edit::Move {
@@ -78,7 +78,11 @@ fn a_part_dropped_below_another_in_a_column_joins_that_column_and_leaves_its_wid
         "a width is no height: {moved}"
     );
     let path = path_of(&layout, &ViewRef::parse("ex.notes").expect("view")).expect("placed");
-    assert_eq!(path, vec![1, 2], "under main in its column: {moved}");
+    assert_eq!(
+        path,
+        vec![1, 1, 1],
+        "under main, apart from the tabs: {moved}"
+    );
 }
 
 #[test]
@@ -189,6 +193,14 @@ fn a_part_dropped_beside_the_root_wraps_the_whole_layout() {
 /// Every layout herdr ships, by name.
 fn shipped() -> Vec<(&'static str, &'static str)> {
     vec![
+        (
+            "terminal board",
+            include_str!("../../client/shell/layouts/board.toml"),
+        ),
+        (
+            "window board",
+            include_str!("../../../crates/herdr-gpui/layouts/board.toml"),
+        ),
         (
             "terminal focus",
             include_str!("../../client/shell/layouts/focus.toml"),
@@ -554,5 +566,159 @@ children = [
     assert!(
         matches!(children[0].kind, NodeKind::Stack { tabs: true, .. }),
         "{stacked}"
+    );
+}
+
+/// Whether the parts `a` and `b` share a row or column whose boundary drags,
+/// each with an id to keep its size under.
+fn share_a_draggable_boundary(text: &str, a: &str, b: &str) -> bool {
+    let layout = parse_layout(text).unwrap_or_else(|err| panic!("{err}\n{text}"));
+    let (a, b) = (
+        ViewRef::parse(a).expect("view"),
+        ViewRef::parse(b).expect("view"),
+    );
+    let found = layout.every_node().into_iter().any(|node| {
+        let holds = |view: &ViewRef| {
+            node.children().iter().any(|child| {
+                child.id.is_some()
+                    && matches!(&child.kind, NodeKind::Slot(shown, _) if shown == view)
+            })
+        };
+        matches!(
+            node.kind,
+            NodeKind::Split {
+                resizable: true,
+                ..
+            }
+        ) && holds(&a)
+            && holds(&b)
+    });
+    found
+}
+
+#[test]
+fn a_part_dropped_beside_another_can_be_resized_by_their_boundary() {
+    let add = |to: Vec<usize>, side| {
+        apply(
+            RAIL,
+            &Edit::Add {
+                view: "ex.todo".into(),
+                to,
+                side,
+            },
+        )
+        .expect("adds")
+    };
+    for (to, side, beside) in [
+        (vec![1, 1], Side::Left, "builtin:main"),
+        (vec![1, 1], Side::Bottom, "builtin:main"),
+        (vec![0, 1], Side::Bottom, "builtin:files"),
+        (vec![2], Side::Right, "ex.notes"),
+    ] {
+        let added = add(to, side);
+        assert!(
+            share_a_draggable_boundary(&added, "ex.todo", beside),
+            "{side:?} of {beside}: {added}"
+        );
+        assert!(
+            has_a_boundary_between(&added, "ex.todo", beside),
+            "{side:?} of {beside}: {added}"
+        );
+    }
+    // The tab bar keeps its own height.
+    let added = add(vec![1, 1], Side::Bottom);
+    assert!(
+        !share_a_draggable_boundary(&added, "builtin:tabs", "builtin:main"),
+        "{added}"
+    );
+}
+
+/// Whether the terminal offers a boundary between the parts `a` and `b`.
+fn has_a_boundary_between(text: &str, a: &str, b: &str) -> bool {
+    use crate::screen_layout::model::{Axis, BuiltinView};
+    use crate::screen_layout::resolve::{resolve, Choices};
+    struct Plain;
+    impl Choices for Plain {
+        fn natural(&self, view: BuiltinView, axis: Axis) -> Option<u16> {
+            (axis == Axis::Column && view == BuiltinView::Tabs).then_some(2)
+        }
+        fn stack_child(&self, _: &str) -> Option<&str> {
+            None
+        }
+        fn folded(&self, _: &str) -> bool {
+            false
+        }
+        fn dragged(&self, _: &str) -> Option<u16> {
+            None
+        }
+    }
+    let layout = parse_layout(text).unwrap_or_else(|err| panic!("{err}\n{text}"));
+    let cut = resolve(&layout, ratatui::layout::Rect::new(0, 0, 200, 60), &Plain);
+    let rect = |name: &str| {
+        cut.slot(&ViewRef::parse(name).expect("view"))
+            .expect("placed")
+            .rect
+    };
+    let (a, b) = (rect(a), rect(b));
+    let found = cut.dividers.iter().any(|divider| {
+        let line = divider.rect;
+        match divider.axis {
+            Axis::Row => line.x + 1 == a.x.max(b.x) && line.x == a.right().min(b.right()),
+            Axis::Column => line.y + 1 == a.y.max(b.y) && line.y == a.bottom().min(b.bottom()),
+        }
+    });
+    found
+}
+
+#[test]
+fn a_part_dropped_into_a_row_that_already_resizes_gets_a_boundary() {
+    let unnamed = r#"[root]
+type = "row"
+resizable = true
+children = [
+  { view = "ex.notes" },
+  { view = "builtin:main" },
+]
+"#;
+    for side in [Side::Left, Side::Right] {
+        let added = apply(
+            unnamed,
+            &Edit::Add {
+                view: "ex.todo".into(),
+                to: vec![1],
+                side,
+            },
+        )
+        .expect("adds");
+        assert!(
+            has_a_boundary_between(&added, "ex.todo", "builtin:main"),
+            "{side:?}: {added}"
+        );
+    }
+}
+
+#[test]
+fn a_part_dropped_on_a_sized_one_leaves_its_id_and_size_to_the_wrapper() {
+    let top = "[root]\ntype = \"column\"\nchildren = [\n  { type = \"row\", resizable = true, size = { cells = 10 }, children = [\n    { id = \"board\", view = \"ex.queue\" },\n    { id = \"usage\", view = \"builtin:usage\", size = { cells = 30 } },\n  ] },\n  { view = \"builtin:main\" },\n]\n";
+    let added = apply(
+        top,
+        &Edit::Add {
+            view: "builtin:spaces".into(),
+            to: vec![0, 1],
+            side: Side::Top,
+        },
+    )
+    .expect("wraps");
+    let layout = parse_layout(&added).expect("reads");
+    let row = &layout.root.children()[0];
+    let wrapper = &row.children()[1];
+    assert_eq!(wrapper.id.as_deref(), Some("usage"), "{added}");
+    assert!(wrapper.size.is_some(), "{added}");
+    assert!(
+        wrapper
+            .children()
+            .iter()
+            .all(|child| child.id.as_deref() != Some("usage")),
+        "{added}"
     );
 }

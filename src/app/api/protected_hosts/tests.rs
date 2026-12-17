@@ -596,3 +596,20 @@ async fn the_scrollback_of_a_protected_pane_never_opens_in_an_editor() {
     assert_eq!(error_code(&response), "protected_host");
     assert!(app.open_focused_scrollback_in_editor().is_err());
 }
+
+#[test]
+fn a_board_card_of_a_protected_pane_cannot_be_chosen() {
+    let (app, prod, local) = app_with(Kind::Ssh("noref_prod"), Kind::Local);
+    let choose = |item: &str| {
+        request(Method::PluginViewSelect(
+            crate::api::schema::PluginViewSelectParams {
+                view: "herdr.board".into(),
+                item_id: item.into(),
+                ..Default::default()
+            },
+        ))
+    };
+
+    assert!(app.protected_host_denial(&choose(&prod)).is_some());
+    assert_eq!(app.protected_host_denial(&choose(&local)), None);
+}

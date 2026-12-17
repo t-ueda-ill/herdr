@@ -474,8 +474,9 @@ children = [
 のどれか）、`min`、
 `max`、`hidden`、`background`、`border`（`width`、`color`、`edges`）、`radius`、
 `padding` を書けます。row と column は `gap` と `resizable` を持てます。
-`resizable` の子の大きさは `px` で書き、ドラッグした大きさは herdr-gpui が
-レイアウトごとに覚えます。stack には `id` が必要で、`active` と `tabs` を持てます。
+`resizable` の子の大きさは `px` か `cells` で書き、ドラッグした大きさは herdr-gpui が
+レイアウトごとに覚えます。ターミナルは、ドラッグできる境界に線を描きます。大きさを
+変える子には `id` が必要です。画面での編集は、置いた部品との境界を `resizable` にします。stack には `id` が必要で、`active` と `tabs` を持てます。
 `hidden` の子は表示しません。スペースとファイルのキー操作は、
 `focus_group = "rail"` を書いたノード、なければ両方を含む最も近いノードが
 受けます。そのノードに `builtin:main` を含めることはできません。色はトークン（`bg`、`rail`、`panel`、`border`、`text`、`muted`、
@@ -539,11 +540,19 @@ stack には `tab_style = "icons"`（各子に `icon` を書き、`title` はツ
 列を積みます。
 
 `default` のほかに、どちらのクライアントにも組み込みのレイアウト `herdr.focus`
-（タブとターミナルだけ）、`herdr.right`（横の列を右に置く）、`herdr.split`
+（タブとターミナルだけ）、`herdr.right`（横の列を右に置く）、`herdr.board`
+（エージェントとタスクを状態ごとの列に並べたボードをターミナルの上に置く。
+Alt+Shift+A で画面いっぱいに開く）、`herdr.split`
 （スペースの下にファイル。エージェント一覧なし）があります。ほかのレイアウトと
 同じように選べて、複製して編集もできます。ターミナルの `herdr.focus` には
 メニューのボタンがないので、プレフィックスキーのあと Shift+B で `default` に戻ります。`herdr.` で始まる名前は、ファイルにも
 プラグインのレイアウトにも使えません。
+
+ボードはサーバーが作るので、プラグインは要りません。プラグインのビューと同じように、
+`herdr.board` をどのレイアウトにも置けます。カードをクリックすると、その
+エージェントにフォーカスします。Waiting と Stalled の列は該当するタスクがあるとき
+だけ出ます。Waiting には herdr がまだ送っていないタスクが並び、Stalled に落とすと
+取り消します。エージェントに送ったタスクは Running に出て、取り消せません。
 
 自分のレイアウトは、herdr-gpui の `settings.json` と同じ場所の
 `herdr-gpui/layouts/<name>.toml` に置きます。コマンドパレットの **Layout:** で

@@ -6,6 +6,7 @@ pub const DEFAULT_TOML: &str = include_str!("../../layouts/default.toml");
 /// The window's built-in layouts besides the default, by name after
 /// `herdr.`; the terminal has its own of the same names.
 pub const PRESETS: &[(&str, &str)] = &[
+    ("board", include_str!("../../layouts/board.toml")),
     ("focus", include_str!("../../layouts/focus.toml")),
     ("right", include_str!("../../layouts/right.toml")),
     ("split", include_str!("../../layouts/split.toml")),
@@ -56,7 +57,7 @@ mod tests {
         let names: Vec<&str> = PRESETS.iter().map(|(name, _)| *name).collect();
         assert_eq!(
             names,
-            ["focus", "right", "split"],
+            ["board", "focus", "right", "split"],
             "the terminal has the same"
         );
     }

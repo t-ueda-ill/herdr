@@ -279,6 +279,10 @@ fn list(sources: &Sources<'_>) -> String {
         ));
     }
     out.push_str("\nplugin views:\n");
+    out.push_str(&format!(
+        "  {}\tboard \"Agent board\" (the server's own)\n",
+        crate::screen_layout::model::SERVER_BOARD_VIEW
+    ));
     let views = sources.views();
     if views.is_empty() {
         out.push_str("  (none; enable a plugin with views)\n");
@@ -375,6 +379,7 @@ fn check(text: &str, config: &crate::config::Config, views: &[String]) -> Report
         .unwrap_or_default()
         .into_iter()
         .filter(|view| !views.contains(view))
+        .filter(|view| view != crate::screen_layout::model::SERVER_BOARD_VIEW)
         .collect();
     unknown_views.sort();
     unknown_views.dedup();
@@ -417,6 +422,8 @@ children = [
         );
         let known = check(GOOD, &config(), &["ex.queue".to_string()]);
         assert!(known.unknown_views.is_empty());
+        let board = check(&GOOD.replace("ex.queue", "herdr.board"), &config(), &[]);
+        assert!(board.unknown_views.is_empty(), "the server makes it");
     }
 
     #[test]
