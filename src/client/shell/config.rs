@@ -83,7 +83,35 @@ impl ClientShellState {
         )
     }
 
+    /// Saves the chrome preferences and leaves the layout pick in the file
+    /// as it is. Why not this client's pick: another client attached to the
+    /// same server may have picked since, and this write is about something
+    /// else.
     pub(super) fn persist_chrome_preferences(&mut self, outcome: &mut ClientShellInput) {
+        let Some(path) = self.config.preferences_path.as_deref() else {
+            return;
+        };
+        let layout = preferences::load(path).and_then(|saved| saved.layout);
+        self.store_chrome_preferences(layout, outcome);
+    }
+
+    /// Saves the chrome preferences with this client's layout pick.
+    pub(super) fn persist_layout_choice(&mut self, outcome: &mut ClientShellInput) {
+        let layout = self
+            .layout_override
+            .clone()
+            .map(|name| preferences::SavedLayoutChoice {
+                name,
+                over: self.config.layout.clone(),
+            });
+        self.store_chrome_preferences(layout, outcome);
+    }
+
+    fn store_chrome_preferences(
+        &mut self,
+        layout: Option<preferences::SavedLayoutChoice>,
+        outcome: &mut ClientShellInput,
+    ) {
         let Some(path) = self.config.preferences_path.as_deref() else {
             return;
         };
@@ -128,11 +156,29 @@ impl ClientShellState {
             files_placement: self.workbench.placement.save(),
             hide_files_details: self.workbench.hide_details.then_some(true),
             recording: super::recording::saved_choices(&self.recording_choices),
+            layout,
         };
         if let Err(error) = preferences::store(path, preferences) {
             self.set_endpoint_error(error);
             outcome.repaint = true;
         }
+    }
+
+    /// Forgets a command's pick once `[ui] layout` moved from `before`.
+    /// Why a changed `[ui] layout` wins over a command's pick: the user just
+    /// wrote which layout they want. Why written even without a pick in
+    /// memory: another client attached to the same server may have saved
+    /// one.
+    pub(super) fn config_layout_written(
+        &mut self,
+        before: Option<&str>,
+        outcome: &mut ClientShellInput,
+    ) {
+        if self.config.layout.as_deref() == before {
+            return;
+        }
+        self.layout_override = None;
+        self.persist_layout_choice(outcome);
     }
 
     /// Reads the config again. True when the chosen layout moved the
@@ -166,13 +212,9 @@ impl ClientShellState {
                 self.set_local_config_diagnostic(self.config.local_config_diagnostic(&diagnostics));
                 // Why again: the reload put the theme's palette back, and
                 // may have bound a layout key or chosen another layout.
-                // Why a changed `[ui] layout` wins over a command's pick:
-                // the user just wrote which layout they want.
-                if self.config.layout != chosen_layout {
-                    self.layout_override = None;
-                }
-                self.apply_layout_colors();
                 let mut outcome = ClientShellInput::default();
+                self.config_layout_written(chosen_layout.as_deref(), &mut outcome);
+                self.apply_layout_colors();
                 self.apply_layout(&mut outcome);
                 moved = outcome.resize;
                 self.bind_layout_keys(&mut outcome);
@@ -315,6 +357,21 @@ impl ClientShellConfig {
 
     pub(super) fn with_preferences_path(mut self, path: std::path::PathBuf) -> Self {
         self.preferences = preferences::load(&path).unwrap_or_default();
+        // Why dropped from the file too, not only here: kept there, the pick
+        // would come back once `[ui] layout` returns to what it was picked
+        // over. Why the loaded preferences are written back: they are the
+        // file as it is, so nothing else in it moves.
+        if self
+            .preferences
+            .layout
+            .as_ref()
+            .is_some_and(|choice| choice.over != self.layout)
+        {
+            self.preferences.layout = None;
+            if let Err(error) = preferences::store(&path, self.preferences.clone()) {
+                tracing::warn!(%error, "failed to forget a layout pick over another [ui] layout");
+            }
+        }
         self.preferences_path = Some(path);
         self
     }

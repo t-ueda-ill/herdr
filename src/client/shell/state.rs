@@ -1652,6 +1652,10 @@ impl ClientShellState {
         let tab_bar_position = config.tab_bar_position;
         let preferences = config.preferences.clone();
         let saved_investigations = preferences.investigations.clone();
+        let layout_override = preferences
+            .layout
+            .as_ref()
+            .map(|choice| choice.name.clone());
         let local_config_diagnostic = config.startup_config_diagnostic.take();
         let overlay = config
             .startup_onboarding
@@ -1726,7 +1730,7 @@ impl ClientShellState {
             .with_presets(super::shell_layout::PRESETS),
             layout_plugins: Default::default(),
             layouts_scanned_at: None,
-            layout_override: None,
+            layout_override,
             layout_overlay: None,
             layout_overlay_hits: None,
             layout_base_palette: None,

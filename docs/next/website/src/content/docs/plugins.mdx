@@ -604,8 +604,9 @@ layout = "review"                     # layouts/review.toml in herdr's config fo
 ```
 
 Unset, the terminal client keeps its own arrangement. **layouts** in the menu
-lists the layouts to draw; the shown one is marked. A choice there lasts until
-the client quits or `[ui] layout` changes. **copy to edit** writes the shown
+lists the layouts to draw; the shown one is marked. A choice there is kept for
+each server, so the next attach draws it again, until `[ui] layout` changes.
+**copy to edit** writes the shown
 layout to `layouts/` in herdr's config folder, where `config.toml` is by
 default (`~/.config/herdr` on Linux); for the built-in layout this is the
 text that matches the terminal's own arrangement. The client reads the files

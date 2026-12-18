@@ -1386,3 +1386,176 @@ fn a_layouts_boundaries_show_a_line_that_lights_up_under_the_pointer_and_drags()
         }
     }
 }
+
+fn preferences_file(test: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!(
+        "herdr-layout-choice-{test}-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
+fn attach(path: &std::path::Path, config_layout: Option<&str>) -> ClientShellState {
+    let mut config = Config::default();
+    config.ui.layout = config_layout.map(str::to_string);
+    let mut state = ClientShellState::new(
+        ClientShellConfig::from_config(&config).with_preferences_path(path.to_path_buf()),
+    );
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state
+}
+
+fn run(state: &mut ClientShellState, command: crate::screen_layout::model::Command) {
+    state.run_layout_command(&command, &mut ClientShellInput::default());
+}
+
+#[test]
+fn a_picked_layout_is_drawn_again_after_a_detach() {
+    let path = preferences_file("picked");
+    let mut first = attach(&path, None);
+    run(
+        &mut first,
+        crate::screen_layout::model::Command::Layout("herdr.focus".into()),
+    );
+    drop(first);
+
+    let again = attach(&path, None);
+
+    assert_eq!(again.chosen_layout_name(), "herdr.focus");
+    assert!(again.screen_layout.is_some());
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn the_next_layout_key_is_remembered_too() {
+    let path = preferences_file("next");
+    let mut first = attach(&path, None);
+    run(&mut first, crate::screen_layout::model::Command::NextLayout);
+    let picked = first.chosen_layout_name().to_string();
+    drop(first);
+
+    assert_ne!(picked, "default");
+    assert_eq!(attach(&path, None).chosen_layout_name(), picked);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn going_back_to_the_shell_arrangement_is_remembered_over_the_config_layout() {
+    let path = preferences_file("back");
+    let mut first = attach(&path, Some("herdr.right"));
+    run(
+        &mut first,
+        crate::screen_layout::model::Command::Layout("default".into()),
+    );
+    drop(first);
+
+    let again = attach(&path, Some("herdr.right"));
+
+    assert_eq!(again.chosen_layout_name(), "default");
+    assert!(again.screen_layout.is_none());
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_config_layout_written_while_detached_wins_over_the_remembered_pick() {
+    let path = preferences_file("config");
+    let mut first = attach(&path, None);
+    run(
+        &mut first,
+        crate::screen_layout::model::Command::Layout("herdr.focus".into()),
+    );
+    drop(first);
+
+    let again = attach(&path, Some("herdr.right"));
+
+    assert_eq!(again.chosen_layout_name(), "herdr.right");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_remembered_layout_that_is_gone_draws_the_shell_arrangement_and_stays_remembered() {
+    let path = preferences_file("gone");
+    let mut first = attach(&path, None);
+    run(
+        &mut first,
+        crate::screen_layout::model::Command::Layout("gone".into()),
+    );
+    drop(first);
+
+    let mut again = attach(&path, None);
+    again.persist_chrome_preferences(&mut ClientShellInput::default());
+
+    assert_eq!(again.chosen_layout_name(), "gone");
+    assert!(again.screen_layout.is_none());
+    assert_eq!(attach(&path, None).chosen_layout_name(), "gone");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn writing_the_config_layout_while_attached_forgets_the_pick() {
+    let path = preferences_file("reload");
+    let mut state = attach(&path, None);
+    run(
+        &mut state,
+        crate::screen_layout::model::Command::Layout("herdr.focus".into()),
+    );
+
+    state.config.layout = Some("herdr.right".into());
+    state.config_layout_written(None, &mut ClientShellInput::default());
+    drop(state);
+
+    assert_eq!(attach(&path, None).chosen_layout_name(), "default");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_pick_dropped_at_attach_stays_dropped_when_the_config_layout_goes_back() {
+    let path = preferences_file("dropped");
+    let mut first = attach(&path, None);
+    run(
+        &mut first,
+        crate::screen_layout::model::Command::Layout("herdr.focus".into()),
+    );
+    drop(first);
+    let mut second = attach(&path, Some("herdr.right"));
+
+    second.config.layout = None;
+    second.config_layout_written(Some("herdr.right"), &mut ClientShellInput::default());
+    drop(second);
+
+    assert_eq!(attach(&path, None).chosen_layout_name(), "default");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_pick_dropped_at_attach_stays_dropped_without_any_other_write() {
+    let path = preferences_file("quiet");
+    let mut first = attach(&path, None);
+    run(
+        &mut first,
+        crate::screen_layout::model::Command::Layout("herdr.focus".into()),
+    );
+    drop(first);
+    drop(attach(&path, Some("herdr.right")));
+
+    assert_eq!(attach(&path, None).chosen_layout_name(), "default");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn another_clients_unrelated_write_keeps_the_layout_picked_here() {
+    let path = preferences_file("two");
+    let mut here = attach(&path, None);
+    let mut there = attach(&path, None);
+    run(
+        &mut here,
+        crate::screen_layout::model::Command::Layout("herdr.focus".into()),
+    );
+
+    there.persist_chrome_preferences(&mut ClientShellInput::default());
+
+    assert_eq!(attach(&path, None).chosen_layout_name(), "herdr.focus");
+    let _ = std::fs::remove_file(path);
+}
