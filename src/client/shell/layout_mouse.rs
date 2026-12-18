@@ -456,6 +456,22 @@ impl ClientShellState {
             }
             (Some(ClientChromeDrag::LayoutDivider(_)), MouseEventKind::Up(MouseButton::Left)) => {
                 self.chrome_drag = None;
+                // Why on release and not on every step: a drag moves
+                // through many sizes, and only the last is the user's.
+                if let Some(shown) = self.screen_layout.as_ref() {
+                    let name = shown.name.clone();
+                    let known = self.layout_sizes.entry(name.clone()).or_default();
+                    let changed: std::collections::BTreeMap<String, u16> = shown
+                        .choices
+                        .dragged_sizes()
+                        .into_iter()
+                        .filter(|(child, cells)| known.get(child) != Some(cells))
+                        .collect();
+                    if !changed.is_empty() {
+                        known.extend(changed.clone());
+                        self.persist_layout_sizes(&name, changed, outcome);
+                    }
+                }
                 Some(true)
             }
             (Some(ClientChromeDrag::LayoutItem { view, .. }), MouseEventKind::Drag(_)) => {

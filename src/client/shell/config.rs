@@ -83,38 +83,64 @@ impl ClientShellState {
         )
     }
 
-    /// Saves the chrome preferences and leaves the layout pick in the file
-    /// as it is. Why not this client's pick: another client attached to the
-    /// same server may have picked since, and this write is about something
-    /// else.
+    /// Saves the chrome preferences and leaves the layout pick and sizes in
+    /// the file as they are. Why not this client's: another client attached
+    /// to the same server may have changed them since, and this write is
+    /// about something else.
     pub(super) fn persist_chrome_preferences(&mut self, outcome: &mut ClientShellInput) {
-        let Some(path) = self.config.preferences_path.as_deref() else {
-            return;
-        };
-        let layout = preferences::load(path).and_then(|saved| saved.layout);
-        self.store_chrome_preferences(layout, outcome);
+        self.store_chrome_preferences(|_, _| {}, outcome);
     }
 
     /// Saves the chrome preferences with this client's layout pick.
     pub(super) fn persist_layout_choice(&mut self, outcome: &mut ClientShellInput) {
-        let layout = self
-            .layout_override
-            .clone()
-            .map(|name| preferences::SavedLayoutChoice {
-                name,
-                over: self.config.layout.clone(),
-            });
-        self.store_chrome_preferences(layout, outcome);
+        self.store_chrome_preferences(
+            |state, saved| {
+                saved.layout =
+                    state
+                        .layout_override
+                        .clone()
+                        .map(|name| preferences::SavedLayoutChoice {
+                            name,
+                            over: state.config.layout.clone(),
+                        });
+            },
+            outcome,
+        );
     }
 
-    fn store_chrome_preferences(
+    /// Saves the chrome preferences with `changed` sizes of layout `name`
+    /// put over the ones in the file. Why only the changed ones: another
+    /// client attached to the same server may have dragged other
+    /// boundaries since.
+    pub(super) fn persist_layout_sizes(
         &mut self,
-        layout: Option<preferences::SavedLayoutChoice>,
+        name: &str,
+        changed: std::collections::BTreeMap<String, u16>,
         outcome: &mut ClientShellInput,
     ) {
-        let Some(path) = self.config.preferences_path.as_deref() else {
+        self.store_chrome_preferences(
+            |_, saved| {
+                saved
+                    .layout_sizes
+                    .entry(name.to_string())
+                    .or_default()
+                    .extend(changed);
+            },
+            outcome,
+        );
+    }
+
+    /// Writes the chrome preferences from this client, with the layout
+    /// parts as the file has them until `edit` changes them.
+    fn store_chrome_preferences(
+        &mut self,
+        edit: impl FnOnce(&Self, &mut preferences::ClientChromePreferences),
+        outcome: &mut ClientShellInput,
+    ) {
+        let Some(path) = self.config.preferences_path.clone() else {
             return;
         };
+        let on_disk = preferences::load(&path).unwrap_or_default();
         let mut collapsed_groups = self.collapsed_groups.iter().cloned().collect::<Vec<_>>();
         collapsed_groups.sort();
         let mut remote_collapsed_groups = self
@@ -133,7 +159,7 @@ impl ClientShellState {
             })
             .collect::<Vec<_>>();
         remote_collapsed_groups.sort_by(|left, right| left.profile_id.cmp(&right.profile_id));
-        let preferences = preferences::ClientChromePreferences {
+        let mut preferences = preferences::ClientChromePreferences {
             investigations: self.persisted_investigations(),
             sidebar_width: self.sidebar_width_manual.then_some(self.sidebar_width),
             files_sidebar_width: self.files_sidebar_width,
@@ -156,9 +182,11 @@ impl ClientShellState {
             files_placement: self.workbench.placement.save(),
             hide_files_details: self.workbench.hide_details.then_some(true),
             recording: super::recording::saved_choices(&self.recording_choices),
-            layout,
+            layout: on_disk.layout,
+            layout_sizes: on_disk.layout_sizes,
         };
-        if let Err(error) = preferences::store(path, preferences) {
+        edit(self, &mut preferences);
+        if let Err(error) = preferences::store(&path, preferences) {
             self.set_endpoint_error(error);
             outcome.repaint = true;
         }

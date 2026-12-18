@@ -181,7 +181,13 @@ impl ClientShellState {
             }
         }
         self.layout_overlay = None;
-        self.screen_layout = next.map(|layout| ShellScreenLayout::new(name, layout));
+        self.screen_layout = next.map(|layout| {
+            let mut shown = ShellScreenLayout::new(name, layout);
+            if let Some(sizes) = self.layout_sizes.get(&shown.name) {
+                shown.choices.restore_dragged(sizes);
+            }
+            shown
+        });
         self.bind_layout_keys(outcome);
         self.apply_layout_colors();
         outcome.repaint = true;

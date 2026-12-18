@@ -107,6 +107,21 @@ impl LayoutChoices {
         true
     }
 
+    /// The sizes dragged so far, by child id.
+    pub(super) fn dragged_sizes(&self) -> std::collections::BTreeMap<String, u16> {
+        self.dragged
+            .iter()
+            .map(|(child, cells)| (child.clone(), *cells))
+            .collect()
+    }
+
+    /// Takes sizes dragged earlier, such as in a past attach.
+    pub(super) fn restore_dragged(&mut self, sizes: &std::collections::BTreeMap<String, u16>) {
+        self.dragged
+            .extend(sizes.iter().map(|(child, cells)| (child.clone(), *cells)));
+        self.generation += 1;
+    }
+
     pub(super) fn shown_child(&self, stack: &str) -> Option<&str> {
         self.stack_active.get(stack).map(String::as_str)
     }

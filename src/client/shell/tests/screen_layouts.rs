@@ -1559,3 +1559,202 @@ fn another_clients_unrelated_write_keeps_the_layout_picked_here() {
     assert_eq!(attach(&path, None).chosen_layout_name(), "herdr.focus");
     let _ = std::fs::remove_file(path);
 }
+
+const RESIZABLE_DESK: &str = r#"[root]
+type = "row"
+resizable = true
+children = [
+  { id = "list", view = "builtin:spaces", size = { cells = 20 }, min = { cells = 10 }, max = { cells = 40 } },
+  { type = "column", children = [ { view = "builtin:tabs" }, { view = "builtin:main" } ] },
+]
+"#;
+
+fn attach_desk(path: &std::path::Path) -> ClientShellState {
+    let mut state = attach(path, Some("ex.desk"));
+    give_plugin_layout(&mut state, "ex.desk", RESIZABLE_DESK);
+    state.compose(100, 30).expect("compose");
+    state
+}
+
+fn drag_first_boundary_to(state: &mut ClientShellState, column: u16) {
+    let divider = state
+        .layout_hits
+        .as_ref()
+        .and_then(|cut| cut.dividers.first().cloned())
+        .expect("a boundary");
+    mouse(
+        state,
+        &[
+            (
+                MouseEventKind::Down(MouseButton::Left),
+                divider.rect.x,
+                divider.rect.y,
+            ),
+            (
+                MouseEventKind::Drag(MouseButton::Left),
+                column,
+                divider.rect.y,
+            ),
+            (
+                MouseEventKind::Up(MouseButton::Left),
+                column,
+                divider.rect.y,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_dragged_layout_size_is_drawn_again_after_a_detach() {
+    let path = preferences_file("sizes");
+    let mut first = attach_desk(&path);
+    drag_first_boundary_to(&mut first, 29);
+    drop(first);
+
+    let again = attach_desk(&path);
+
+    assert_eq!(again.layout(100, 30).sidebar.width, 29);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_dragged_size_stays_with_its_layout() {
+    let path = preferences_file("sizes-other");
+    let mut first = attach_desk(&path);
+    drag_first_boundary_to(&mut first, 29);
+    drop(first);
+
+    let mut other = attach(&path, Some("ex.other"));
+    give_plugin_layout(&mut other, "ex.other", RESIZABLE_DESK);
+    other.compose(100, 30).expect("compose");
+
+    let fresh_path = preferences_file("sizes-fresh");
+    let fresh = attach_desk(&fresh_path).layout(100, 30).sidebar.width;
+    assert_eq!(other.layout(100, 30).sidebar.width, fresh);
+    assert_ne!(fresh, 29);
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_file(fresh_path);
+}
+
+#[test]
+fn another_clients_unrelated_write_keeps_the_sizes_dragged_here() {
+    let path = preferences_file("sizes-two");
+    let mut here = attach_desk(&path);
+    let mut there = attach_desk(&path);
+    drag_first_boundary_to(&mut here, 29);
+
+    there.persist_chrome_preferences(&mut ClientShellInput::default());
+
+    assert_eq!(attach_desk(&path).layout(100, 30).sidebar.width, 29);
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn sizes_dragged_in_two_clients_both_stay() {
+    const TWO_BOUNDARIES: &str = r#"[root]
+type = "row"
+resizable = true
+children = [
+  { id = "list", view = "builtin:spaces", size = { cells = 20 }, min = { cells = 10 }, max = { cells = 40 } },
+  { type = "column", children = [ { view = "builtin:tabs" }, { view = "builtin:main" } ] },
+  { id = "side", view = "builtin:usage", size = { cells = 20 }, min = { cells = 10 }, max = { cells = 40 } },
+]
+"#;
+    let open = |path: &std::path::Path| {
+        let mut state = attach(path, Some("ex.desk"));
+        give_plugin_layout(&mut state, "ex.desk", TWO_BOUNDARIES);
+        state.compose(100, 30).expect("compose");
+        state
+    };
+    let boundary = |state: &ClientShellState, child: &str| {
+        state
+            .layout_hits
+            .as_ref()
+            .and_then(|cut| cut.dividers.iter().find(|d| d.child == child).cloned())
+            .expect("a boundary")
+    };
+    let drag = |state: &mut ClientShellState, child: &str, by: i32| {
+        let divider = boundary(state, child);
+        let to = u16::try_from(i32::from(divider.rect.x) + by).expect("on screen");
+        mouse(
+            state,
+            &[
+                (
+                    MouseEventKind::Down(MouseButton::Left),
+                    divider.rect.x,
+                    divider.rect.y,
+                ),
+                (MouseEventKind::Drag(MouseButton::Left), to, divider.rect.y),
+                (MouseEventKind::Up(MouseButton::Left), to, divider.rect.y),
+            ],
+        );
+    };
+    let path = preferences_file("sizes-both");
+    let mut here = open(&path);
+    let mut there = open(&path);
+
+    drag(&mut here, "list", 5);
+    drag(&mut there, "side", -5);
+
+    let saved = preferences::load(&path).expect("saved").layout_sizes;
+    let desk = saved.get("ex.desk").expect("desk sizes");
+    assert!(desk.contains_key("list"), "{desk:?}");
+    assert!(desk.contains_key("side"), "{desk:?}");
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_wider_terminal_after_a_detach_still_widens_the_growing_part() {
+    const NAMED_GROWER: &str = r#"[root]
+type = "row"
+resizable = true
+children = [
+  { id = "list", view = "builtin:spaces" },
+  { id = "side", view = "builtin:usage" },
+  { type = "column", id = "work", children = [ { view = "builtin:tabs" }, { view = "builtin:main" } ] },
+]
+"#;
+    let open = |path: &std::path::Path| {
+        let mut state = attach(path, Some("ex.desk"));
+        give_plugin_layout(&mut state, "ex.desk", NAMED_GROWER);
+        state.compose(100, 30).expect("compose");
+        state
+    };
+    let path = preferences_file("sizes-wider");
+    let mut first = open(&path);
+    let dividers = first
+        .layout_hits
+        .as_ref()
+        .map(|cut| cut.dividers.clone())
+        .unwrap_or_default();
+    for divider in dividers {
+        mouse(
+            &mut first,
+            &[
+                (
+                    MouseEventKind::Down(MouseButton::Left),
+                    divider.rect.x,
+                    divider.rect.y,
+                ),
+                (
+                    MouseEventKind::Drag(MouseButton::Left),
+                    divider.rect.x + 2,
+                    divider.rect.y,
+                ),
+                (
+                    MouseEventKind::Up(MouseButton::Left),
+                    divider.rect.x + 2,
+                    divider.rect.y,
+                ),
+            ],
+        );
+    }
+    let narrow = first.layout(100, 30).pane_surface.width;
+    drop(first);
+
+    let mut again = open(&path);
+    again.compose(160, 40).expect("compose");
+
+    assert_eq!(again.layout(160, 40).pane_surface.width, narrow + 60);
+    let _ = std::fs::remove_file(path);
+}

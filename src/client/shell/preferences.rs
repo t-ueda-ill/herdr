@@ -68,7 +68,18 @@ pub(super) struct ClientChromePreferences {
         skip_serializing_if = "Option::is_none"
     )]
     pub(super) layout: Option<SavedLayoutChoice>,
+    /// Cells each layout's boundaries were dragged to: layout name, then
+    /// the child's id.
+    #[serde(
+        default,
+        deserialize_with = "super::investigation::lenient",
+        skip_serializing_if = "LayoutSizes::is_empty"
+    )]
+    pub(super) layout_sizes: LayoutSizes,
 }
+
+pub(super) type LayoutSizes =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, u16>>;
 
 /// A layout picked by a command, with the `[ui] layout` it was picked over.
 /// Why the config too: a `[ui] layout` written while detached is the newer

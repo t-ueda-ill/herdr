@@ -1462,8 +1462,10 @@ pub(crate) struct ClientShellState {
     pub(super) layout_store: crate::screen_layout::store::LayoutStore,
     pub(super) layout_plugins: super::layout_runtime::LayoutPlugins,
     pub(super) layouts_scanned_at: Option<std::time::Instant>,
-    /// A layout a command chose this session, over `[ui] layout`.
+    /// A layout a command chose, over `[ui] layout`, kept across attaches.
     pub(super) layout_override: Option<String>,
+    /// Cells each layout's boundaries were dragged to, kept across attaches.
+    pub(super) layout_sizes: super::preferences::LayoutSizes,
     /// The layout overlay open, by id.
     pub(super) layout_overlay: Option<String>,
     /// The open overlay's cut the last frame drew.
@@ -1731,6 +1733,7 @@ impl ClientShellState {
             layout_plugins: Default::default(),
             layouts_scanned_at: None,
             layout_override,
+            layout_sizes: preferences.layout_sizes.clone(),
             layout_overlay: None,
             layout_overlay_hits: None,
             layout_base_palette: None,
