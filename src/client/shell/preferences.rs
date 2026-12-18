@@ -61,6 +61,34 @@ pub(super) struct ClientChromePreferences {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub(super) recording: Vec<super::recording::SavedRecordingChoice>,
+    /// The layout a command picked; see `SavedLayoutChoice`.
+    #[serde(
+        default,
+        deserialize_with = "super::investigation::lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(super) layout: Option<SavedLayoutChoice>,
+    /// Cells each layout's boundaries were dragged to: layout name, then
+    /// the child's id.
+    #[serde(
+        default,
+        deserialize_with = "super::investigation::lenient",
+        skip_serializing_if = "LayoutSizes::is_empty"
+    )]
+    pub(super) layout_sizes: LayoutSizes,
+}
+
+pub(super) type LayoutSizes =
+    std::collections::BTreeMap<String, std::collections::BTreeMap<String, u16>>;
+
+/// A layout picked by a command, with the `[ui] layout` it was picked over.
+/// Why the config too: a `[ui] layout` written while detached is the newer
+/// wish, so the pick is dropped when the config no longer matches.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) struct SavedLayoutChoice {
+    pub(super) name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) over: Option<String>,
 }
 
 /// Favorites and successful opens of the ssh host, container host and
@@ -138,6 +166,25 @@ pub(super) fn store(path: &Path, preferences: ClientChromePreferences) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preferences_written_before_layout_memory_load_without_a_pick() {
+        let preferences: ClientChromePreferences =
+            serde_json::from_str(r#"{"sidebar_width":30}"#).expect("preferences without layout");
+
+        assert_eq!(preferences.layout, None);
+        assert_eq!(preferences.sidebar_width, Some(30));
+    }
+
+    #[test]
+    fn an_unreadable_layout_pick_loads_as_absent_and_keeps_the_rest() {
+        let preferences: ClientChromePreferences =
+            serde_json::from_str(r#"{"sidebar_width":30,"layout":7}"#)
+                .expect("preferences with an unreadable layout");
+
+        assert_eq!(preferences.layout, None);
+        assert_eq!(preferences.sidebar_width, Some(30));
+    }
 
     #[test]
     fn endpoint_paths_are_stable_and_distinct() {

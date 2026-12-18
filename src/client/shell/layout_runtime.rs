@@ -65,7 +65,7 @@ impl LayoutPlugins {
 }
 
 impl ClientShellState {
-    /// The layout to draw: one a command picked this session, else
+    /// The layout to draw: one a command picked, kept across attaches, else
     /// `[ui] layout`, else the shell's own.
     pub(super) fn chosen_layout_name(&self) -> &str {
         self.layout_override
@@ -181,7 +181,13 @@ impl ClientShellState {
             }
         }
         self.layout_overlay = None;
-        self.screen_layout = next.map(|layout| ShellScreenLayout::new(name, layout));
+        self.screen_layout = next.map(|layout| {
+            let mut shown = ShellScreenLayout::new(name, layout);
+            if let Some(sizes) = self.layout_sizes.get(&shown.name) {
+                shown.choices.restore_dragged(sizes);
+            }
+            shown
+        });
         self.bind_layout_keys(outcome);
         self.apply_layout_colors();
         outcome.repaint = true;
@@ -434,11 +440,13 @@ impl ClientShellState {
         match command {
             Command::Layout(name) => {
                 self.layout_override = Some(name.clone());
+                self.persist_layout_choice(outcome);
                 self.apply_layout(outcome);
             }
             Command::NextLayout => {
                 let next = self.layout_store.next_after(self.chosen_layout_name());
                 self.layout_override = Some(next);
+                self.persist_layout_choice(outcome);
                 self.apply_layout(outcome);
             }
             Command::Overlay(id) => {

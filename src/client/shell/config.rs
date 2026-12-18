@@ -83,10 +83,69 @@ impl ClientShellState {
         )
     }
 
+    /// Saves the chrome preferences and leaves the layout pick and sizes in
+    /// the file as they are. Why not this client's: another client attached
+    /// to the same server may have changed them since, and this write is
+    /// about something else.
     pub(super) fn persist_chrome_preferences(&mut self, outcome: &mut ClientShellInput) {
-        let Some(path) = self.config.preferences_path.as_deref() else {
+        self.store_chrome_preferences(|_, _| {}, outcome);
+    }
+
+    /// Saves the chrome preferences with this client's layout pick.
+    pub(super) fn persist_layout_choice(&mut self, outcome: &mut ClientShellInput) {
+        self.store_chrome_preferences(
+            |state, saved| {
+                saved.layout =
+                    state
+                        .layout_override
+                        .clone()
+                        .map(|name| preferences::SavedLayoutChoice {
+                            name,
+                            over: state.config.layout.clone(),
+                        });
+            },
+            outcome,
+        );
+    }
+
+    /// Saves the chrome preferences with the sizes of layout `name` from a
+    /// drag: `dragged` goes over the file's, and each of `held`, given as
+    /// (size this client knew before, size now), only where the file still
+    /// has the size known before. Why the held ones only then: they are
+    /// this client's view of children the drag kept still, and another
+    /// client attached to the same server may have dragged them since.
+    pub(super) fn persist_layout_sizes(
+        &mut self,
+        name: &str,
+        dragged: Option<(String, u16)>,
+        held: std::collections::BTreeMap<String, (Option<u16>, u16)>,
+        outcome: &mut ClientShellInput,
+    ) {
+        self.store_chrome_preferences(
+            |_, saved| {
+                let sizes = saved.layout_sizes.entry(name.to_string()).or_default();
+                for (child, (before, cells)) in held {
+                    if sizes.get(&child).copied() == before {
+                        sizes.insert(child, cells);
+                    }
+                }
+                sizes.extend(dragged);
+            },
+            outcome,
+        );
+    }
+
+    /// Writes the chrome preferences from this client, with the layout
+    /// parts as the file has them until `edit` changes them.
+    fn store_chrome_preferences(
+        &mut self,
+        edit: impl FnOnce(&Self, &mut preferences::ClientChromePreferences),
+        outcome: &mut ClientShellInput,
+    ) {
+        let Some(path) = self.config.preferences_path.clone() else {
             return;
         };
+        let on_disk = preferences::load(&path).unwrap_or_default();
         let mut collapsed_groups = self.collapsed_groups.iter().cloned().collect::<Vec<_>>();
         collapsed_groups.sort();
         let mut remote_collapsed_groups = self
@@ -105,7 +164,7 @@ impl ClientShellState {
             })
             .collect::<Vec<_>>();
         remote_collapsed_groups.sort_by(|left, right| left.profile_id.cmp(&right.profile_id));
-        let preferences = preferences::ClientChromePreferences {
+        let mut preferences = preferences::ClientChromePreferences {
             investigations: self.persisted_investigations(),
             sidebar_width: self.sidebar_width_manual.then_some(self.sidebar_width),
             files_sidebar_width: self.files_sidebar_width,
@@ -128,11 +187,42 @@ impl ClientShellState {
             files_placement: self.workbench.placement.save(),
             hide_files_details: self.workbench.hide_details.then_some(true),
             recording: super::recording::saved_choices(&self.recording_choices),
+            layout: on_disk.layout,
+            layout_sizes: on_disk.layout_sizes,
         };
-        if let Err(error) = preferences::store(path, preferences) {
+        edit(self, &mut preferences);
+        if let Err(error) = preferences::store(&path, preferences) {
             self.set_endpoint_error(error);
             outcome.repaint = true;
         }
+    }
+
+    /// Forgets a command's pick once `[ui] layout` moved from `before`.
+    /// Why a changed `[ui] layout` wins over a command's pick: the user just
+    /// wrote which layout they want. Why the file's pick only when it was
+    /// made over another `[ui] layout`: another client attached to the same
+    /// server may have read this config first and picked under it.
+    pub(super) fn config_layout_written(
+        &mut self,
+        before: Option<&str>,
+        outcome: &mut ClientShellInput,
+    ) {
+        if self.config.layout.as_deref() == before {
+            return;
+        }
+        self.layout_override = None;
+        self.store_chrome_preferences(
+            |state, saved| {
+                if saved
+                    .layout
+                    .as_ref()
+                    .is_some_and(|choice| choice.over != state.config.layout)
+                {
+                    saved.layout = None;
+                }
+            },
+            outcome,
+        );
     }
 
     /// Reads the config again. True when the chosen layout moved the
@@ -166,13 +256,9 @@ impl ClientShellState {
                 self.set_local_config_diagnostic(self.config.local_config_diagnostic(&diagnostics));
                 // Why again: the reload put the theme's palette back, and
                 // may have bound a layout key or chosen another layout.
-                // Why a changed `[ui] layout` wins over a command's pick:
-                // the user just wrote which layout they want.
-                if self.config.layout != chosen_layout {
-                    self.layout_override = None;
-                }
-                self.apply_layout_colors();
                 let mut outcome = ClientShellInput::default();
+                self.config_layout_written(chosen_layout.as_deref(), &mut outcome);
+                self.apply_layout_colors();
                 self.apply_layout(&mut outcome);
                 moved = outcome.resize;
                 self.bind_layout_keys(&mut outcome);
@@ -315,6 +401,21 @@ impl ClientShellConfig {
 
     pub(super) fn with_preferences_path(mut self, path: std::path::PathBuf) -> Self {
         self.preferences = preferences::load(&path).unwrap_or_default();
+        // Why dropped from the file too, not only here: kept there, the pick
+        // would come back once `[ui] layout` returns to what it was picked
+        // over. Why the loaded preferences are written back: they are the
+        // file as it is, so nothing else in it moves.
+        if self
+            .preferences
+            .layout
+            .as_ref()
+            .is_some_and(|choice| choice.over != self.layout)
+        {
+            self.preferences.layout = None;
+            if let Err(error) = preferences::store(&path, self.preferences.clone()) {
+                tracing::warn!(%error, "failed to forget a layout pick over another [ui] layout");
+            }
+        }
         self.preferences_path = Some(path);
         self
     }

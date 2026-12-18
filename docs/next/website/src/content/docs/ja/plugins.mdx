@@ -474,8 +474,8 @@ children = [
 のどれか）、`min`、
 `max`、`hidden`、`background`、`border`（`width`、`color`、`edges`）、`radius`、
 `padding` を書けます。row と column は `gap` と `resizable` を持てます。
-`resizable` の子の大きさは `px` か `cells` で書き、ドラッグした大きさは herdr-gpui が
-レイアウトごとに覚えます。ターミナルは、ドラッグできる境界に線を描きます。大きさを
+`resizable` の子の大きさは `px` か `cells` で書き、ドラッグした大きさは herdr-gpui と
+ターミナルがレイアウトごとに覚えます。ターミナルは、ドラッグできる境界に線を描きます。大きさを
 変える子には `id` が必要です。画面での編集は、置いた部品との境界を `resizable` にします。stack には `id` が必要で、`active` と `tabs` を持てます。
 `hidden` の子は表示しません。スペースとファイルのキー操作は、
 `focus_group = "rail"` を書いたノード、なければ両方を含む最も近いノードが
@@ -595,7 +595,8 @@ layout = "review"                     # herdr の設定フォルダーの layout
 
 指定しなければ、ターミナルのクライアントは従来の配置のままです。メニューの
 **layouts** は描けるレイアウトを一覧にし、表示中のものに印を付けます。そこで
-選んだものは、クライアントを終えるか `[ui] layout` が変わるまで続きます。
+選んだものはサーバーごとに保存され、次に attach しても同じレイアウトで描きます。
+`[ui] layout` を書き換えると、そちらが優先されます。
 **copy to edit** は、表示中のレイアウトを herdr の設定フォルダー（既定で
 `config.toml` がある場所。Linux では `~/.config/herdr`）の `layouts/` に
 書き出します。組み込みのレイアウトなら、ターミナルの従来の配置と
