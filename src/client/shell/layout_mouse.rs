@@ -455,21 +455,34 @@ impl ClientShellState {
                 Some(true)
             }
             (Some(ClientChromeDrag::LayoutDivider(_)), MouseEventKind::Up(MouseButton::Left)) => {
-                self.chrome_drag = None;
+                let Some(ClientChromeDrag::LayoutDivider(divider)) = self.chrome_drag.take() else {
+                    return Some(true);
+                };
                 // Why on release and not on every step: a drag moves
                 // through many sizes, and only the last is the user's.
                 if let Some(shown) = self.screen_layout.as_ref() {
                     let name = shown.name.clone();
                     let known = self.layout_sizes.entry(name.clone()).or_default();
-                    let changed: std::collections::BTreeMap<String, u16> = shown
+                    let mut held: std::collections::BTreeMap<String, (Option<u16>, u16)> = shown
                         .choices
                         .dragged_sizes()
                         .into_iter()
                         .filter(|(child, cells)| known.get(child) != Some(cells))
+                        .map(|(child, cells)| {
+                            let before = known.get(&child).copied();
+                            (child, (before, cells))
+                        })
                         .collect();
-                    if !changed.is_empty() {
-                        known.extend(changed.clone());
-                        self.persist_layout_sizes(&name, changed, outcome);
+                    let dragged = held
+                        .remove_entry(&divider.child)
+                        .map(|(child, (_, cells))| (child, cells));
+                    if dragged.is_some() || !held.is_empty() {
+                        known.extend(
+                            held.iter()
+                                .map(|(child, (_, cells))| (child.clone(), *cells)),
+                        );
+                        known.extend(dragged.clone());
+                        self.persist_layout_sizes(&name, dragged, held, outcome);
                     }
                 }
                 Some(true)

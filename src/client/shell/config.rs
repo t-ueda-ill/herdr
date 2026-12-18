@@ -108,23 +108,28 @@ impl ClientShellState {
         );
     }
 
-    /// Saves the chrome preferences with `changed` sizes of layout `name`
-    /// put over the ones in the file. Why only the changed ones: another
-    /// client attached to the same server may have dragged other
-    /// boundaries since.
+    /// Saves the chrome preferences with the sizes of layout `name` from a
+    /// drag: `dragged` goes over the file's, and each of `held`, given as
+    /// (size this client knew before, size now), only where the file still
+    /// has the size known before. Why the held ones only then: they are
+    /// this client's view of children the drag kept still, and another
+    /// client attached to the same server may have dragged them since.
     pub(super) fn persist_layout_sizes(
         &mut self,
         name: &str,
-        changed: std::collections::BTreeMap<String, u16>,
+        dragged: Option<(String, u16)>,
+        held: std::collections::BTreeMap<String, (Option<u16>, u16)>,
         outcome: &mut ClientShellInput,
     ) {
         self.store_chrome_preferences(
             |_, saved| {
-                saved
-                    .layout_sizes
-                    .entry(name.to_string())
-                    .or_default()
-                    .extend(changed);
+                let sizes = saved.layout_sizes.entry(name.to_string()).or_default();
+                for (child, (before, cells)) in held {
+                    if sizes.get(&child).copied() == before {
+                        sizes.insert(child, cells);
+                    }
+                }
+                sizes.extend(dragged);
             },
             outcome,
         );
@@ -194,9 +199,9 @@ impl ClientShellState {
 
     /// Forgets a command's pick once `[ui] layout` moved from `before`.
     /// Why a changed `[ui] layout` wins over a command's pick: the user just
-    /// wrote which layout they want. Why written even without a pick in
-    /// memory: another client attached to the same server may have saved
-    /// one.
+    /// wrote which layout they want. Why the file's pick only when it was
+    /// made over another `[ui] layout`: another client attached to the same
+    /// server may have read this config first and picked under it.
     pub(super) fn config_layout_written(
         &mut self,
         before: Option<&str>,
@@ -206,7 +211,18 @@ impl ClientShellState {
             return;
         }
         self.layout_override = None;
-        self.persist_layout_choice(outcome);
+        self.store_chrome_preferences(
+            |state, saved| {
+                if saved
+                    .layout
+                    .as_ref()
+                    .is_some_and(|choice| choice.over != state.config.layout)
+                {
+                    saved.layout = None;
+                }
+            },
+            outcome,
+        );
     }
 
     /// Reads the config again. True when the chosen layout moved the

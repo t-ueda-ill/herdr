@@ -1758,3 +1758,82 @@ children = [
     assert_eq!(again.layout(160, 40).pane_surface.width, narrow + 60);
     let _ = std::fs::remove_file(path);
 }
+
+#[test]
+fn reading_a_new_config_layout_keeps_a_pick_another_client_made_under_it() {
+    let path = preferences_file("reload-two");
+    let mut here = attach(&path, None);
+    let mut there = attach(&path, None);
+    here.config.layout = Some("herdr.right".into());
+    here.config_layout_written(None, &mut ClientShellInput::default());
+    run(
+        &mut here,
+        crate::screen_layout::model::Command::Layout("herdr.focus".into()),
+    );
+
+    there.config.layout = Some("herdr.right".into());
+    there.config_layout_written(None, &mut ClientShellInput::default());
+
+    assert_eq!(
+        attach(&path, Some("herdr.right")).chosen_layout_name(),
+        "herdr.focus"
+    );
+    let _ = std::fs::remove_file(path);
+}
+
+#[test]
+fn a_held_size_never_replaces_one_another_client_dragged() {
+    const GROWERS: &str = r#"[root]
+type = "row"
+resizable = true
+children = [
+  { id = "list", view = "builtin:spaces" },
+  { id = "side", view = "builtin:usage" },
+  { type = "column", id = "work", children = [ { view = "builtin:tabs" }, { view = "builtin:main" } ] },
+]
+"#;
+    let open = |path: &std::path::Path| {
+        let mut state = attach(path, Some("ex.desk"));
+        give_plugin_layout(&mut state, "ex.desk", GROWERS);
+        state.compose(100, 30).expect("compose");
+        state
+    };
+    let drag = |state: &mut ClientShellState, child: &str, by: i32| {
+        let divider = state
+            .layout_hits
+            .as_ref()
+            .and_then(|cut| cut.dividers.iter().find(|d| d.child == child).cloned())
+            .unwrap_or_else(|| panic!("a boundary sizing {child}"));
+        let to = u16::try_from(i32::from(divider.rect.x) + by).expect("on screen");
+        mouse(
+            state,
+            &[
+                (
+                    MouseEventKind::Down(MouseButton::Left),
+                    divider.rect.x,
+                    divider.rect.y,
+                ),
+                (MouseEventKind::Drag(MouseButton::Left), to, divider.rect.y),
+                (MouseEventKind::Up(MouseButton::Left), to, divider.rect.y),
+            ],
+        );
+        divider
+    };
+    let path = preferences_file("held");
+    let mut here = open(&path);
+    let mut there = open(&path);
+    drag(&mut here, "list", 4);
+    let dragged_here = preferences::load(&path).expect("saved").layout_sizes["ex.desk"]["list"];
+
+    let side = drag(&mut there, "side", 4);
+
+    assert!(
+        side.held.iter().any(|(child, _)| child == "list"),
+        "{:?}",
+        side.held
+    );
+    let saved = preferences::load(&path).expect("saved").layout_sizes;
+    assert_eq!(saved["ex.desk"]["list"], dragged_here);
+    assert!(saved["ex.desk"].contains_key("side"));
+    let _ = std::fs::remove_file(path);
+}
