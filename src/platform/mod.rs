@@ -231,8 +231,8 @@ pub(crate) struct FileIdentity {
 
 #[cfg(unix)]
 pub(crate) use unix_common::{
-    classify_child_exit, ensure_shared_ssh_control_dir, poll_fd_readable, read_fd,
-    shared_ssh_control_path,
+    child_has_exited, classify_child_exit, ensure_shared_ssh_control_dir, poll_fd_readable,
+    read_fd, shared_ssh_control_path,
 };
 #[cfg(unix)]
 pub(crate) use unix_common::{

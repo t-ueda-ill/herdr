@@ -2843,6 +2843,11 @@ pub fn signal_processes(pids: &[u32], signal: Signal) {
     }
 }
 
+/// A finished child's exit code already makes `process_exists` report it gone.
+pub(crate) fn child_has_exited(_pid: u32) -> bool {
+    false
+}
+
 pub fn process_exists(pid: u32) -> bool {
     let Some(process) = ProcessHandle::open(pid, PROCESS_QUERY_LIMITED_INFORMATION) else {
         return false;

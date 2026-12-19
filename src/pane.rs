@@ -2066,8 +2066,9 @@ fn wait_for_processes_to_exit(
 ) -> bool {
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        let child_wait_completed =
-            child_wait_completed.is_some_and(|flag| flag.load(Ordering::Acquire));
+        let child_wait_completed = child_wait_completed
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+            || crate::platform::child_has_exited(child_pid);
         if pids.iter().all(|pid| {
             !process_alive_for_shutdown(
                 *pid,
