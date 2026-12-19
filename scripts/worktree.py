@@ -15,7 +15,7 @@ import os
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 
 def seed_target(source_checkout: Path, dest_checkout: Path) -> bool:
@@ -41,17 +41,30 @@ def match_unchanged_mtimes(source_checkout: Path, dest_checkout: Path) -> int:
     # Working tree against the new checkout's commit: uncommitted edits count as
     # different, so a file the source built from other content stays new here.
     differs = set(git(source_checkout, "diff", "--name-only", "-z", head).split("\0"))
+    # rerun-if-changed on a directory also reads the directories' own mtimes; a
+    # directory that gained or lost an entry is an ancestor of a differing path.
+    changed_dirs = {parent for name in differs if name for parent in PurePosixPath(name).parents}
+    names = [name for name in git(dest_checkout, "ls-files", "-z").split("\0") if name]
+    dirs = {parent for name in names for parent in PurePosixPath(name).parents}
     matched = 0
-    for name in git(dest_checkout, "ls-files", "-z").split("\0"):
-        if not name or name in differs:
+    for name in names:
+        if name in differs:
             continue
         source, dest = source_checkout / name, dest_checkout / name
         if source.is_symlink() or dest.is_symlink() or not source.is_file():
             continue
-        stat = source.stat()
-        os.utime(dest, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        copy_times(source, dest)
         matched += 1
+    for name in dirs - changed_dirs - {PurePosixPath(".")}:
+        source, dest = source_checkout / name, dest_checkout / name
+        if source.is_dir() and not source.is_symlink() and dest.is_dir():
+            copy_times(source, dest)
     return matched
+
+
+def copy_times(source: Path, dest: Path) -> None:
+    stat = source.stat()
+    os.utime(dest, ns=(stat.st_atime_ns, stat.st_mtime_ns))
 
 
 def git(cwd: Path, *args: str) -> str:

@@ -104,6 +104,26 @@ class WorktreeCommandTests(unittest.TestCase):
                 int((worktree / "src" / "edited.rs").stat().st_mtime), OLD_MTIME
             )
 
+    def test_directories_of_unchanged_sources_keep_their_build_time_age(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp, "herdr")
+            for name in ["vendor/lib/a.zig", "src/edited.rs"]:
+                (repo / name).parent.mkdir(parents=True, exist_ok=True)
+                (repo / name).write_text("committed")
+            git(repo, "init", "-q", "-b", "master")
+            commit(repo)
+            (repo / "src" / "edited.rs").write_text("edited after commit")
+            for name in ["vendor/lib", "vendor", "src"]:
+                os.utime(repo / name, (OLD_MTIME, OLD_MTIME))
+            built_target(repo)
+
+            main(["task-c", "feature/task-c", "--base", "master"], cwd=repo)
+
+            worktree = Path(tmp, "herdr-worktrees", "task-c")
+            for name in ["vendor/lib", "vendor"]:
+                self.assertEqual(int((worktree / name).stat().st_mtime), OLD_MTIME, name)
+            self.assertNotEqual(int((worktree / "src").stat().st_mtime), OLD_MTIME)
+
     def test_a_task_worktree_starts_beside_the_repo_with_the_current_build(self) -> None:
         # Git marks object files read-only, which Windows refuses to delete.
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
