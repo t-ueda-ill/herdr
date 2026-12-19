@@ -3,6 +3,12 @@ set windows-shell := ["cmd.exe", "/d", "/s", "/c"]
 
 python := if os() == "windows" { "python" } else { "python3" }
 
+# WSL appends the Windows PATH as /mnt/* entries, and every lookup there crosses the
+# slow 9p bridge. A herdr server probes PATH for each known agent when it starts, so
+# with those entries every server the tests spawn spends most of a second on stat calls.
+# Nothing herdr runs lives on the Windows side.
+export PATH := if os() == "linux" { `python3 -c "import os; p = os.environ['PATH'].split(':'); wsl = os.path.exists('/proc/sys/fs/binfmt_misc/WSLInterop'); print(':'.join(d for d in p if not (wsl and d.startswith('/mnt/'))))"` } else { env("PATH") }
+
 # Most tests wait on child processes, PTYs and sockets rather than burning CPU,
 # so one test per core leaves the machine mostly idle. Twice the usable cores
 # keeps it busy; deriving it from the cores keeps small CI runners from being
