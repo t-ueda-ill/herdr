@@ -19,7 +19,8 @@ from pathlib import Path
 def seed_target(source_checkout: Path, dest_checkout: Path) -> bool:
     source = source_checkout / "target"
     dest = dest_checkout / "target"
-    if not source.is_dir() or dest.exists():
+    # A symlinked target is shared on purpose; copying the link would share it too.
+    if source.is_symlink() or not source.is_dir() or dest.exists():
         return False
     if sys.platform.startswith("linux"):
         # Reflinks make the copy free on btrfs/XFS; elsewhere cp still beats

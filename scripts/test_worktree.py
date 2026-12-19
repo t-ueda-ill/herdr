@@ -59,6 +59,21 @@ class SeedTargetTests(unittest.TestCase):
             self.assertFalse((dest / "target" / "debug").exists())
 
 
+    def test_a_symlinked_build_output_is_not_copied(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            shared, source, dest = Path(tmp, "shared"), Path(tmp, "source"), Path(tmp, "dest")
+            built_target(shared)
+            source.mkdir()
+            dest.mkdir()
+            try:
+                (source / "target").symlink_to(shared / "target", target_is_directory=True)
+            except OSError:
+                self.skipTest("symlinks need privileges on this host")
+
+            self.assertFalse(seed_target(source, dest))
+            self.assertFalse((dest / "target").exists())
+
+
 class WorktreeCommandTests(unittest.TestCase):
     def test_a_task_worktree_starts_beside_the_repo_with_the_current_build(self) -> None:
         # Git marks object files read-only, which Windows refuses to delete.
@@ -67,6 +82,7 @@ class WorktreeCommandTests(unittest.TestCase):
             repo.mkdir()
             git(repo, "init", "-q", "-b", "master")
             git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                "-c", "commit.gpgsign=false",
                 "commit", "-q", "--allow-empty", "-m", "init")
             built_target(repo)
 
