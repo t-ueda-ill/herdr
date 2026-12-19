@@ -37,7 +37,8 @@ This checkout is the fork `t-ueda-ill/herdr`. `origin` is the fork and
 - Small changes are fine in the main checkout. Use a task worktree at
   `../herdr-worktrees/<task-slug>` for bigger features, or when unrelated
   changes are already in progress in the main checkout. Do not create nested
-  worktrees.
+  worktrees. Create it with `just worktree <task-slug> <branch>` so it starts
+  from the current checkout's build instead of a cold one.
 - After opening or updating a pull request, watch all checks to completion and
   wait for the review bot on the latest pushed commit. Fix findings you agree
   with and reply with the fix; reply inline with a concise technical reason
