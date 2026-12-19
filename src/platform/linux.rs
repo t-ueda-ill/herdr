@@ -1977,7 +1977,13 @@ mod tests {
                 program: "wl-copy",
                 args: &["--type", "text/plain;charset=utf-8"],
             };
-            let _ = result_tx.send(run_clipboard_command(&command, b"clipboard text"));
+            // The product deadline would only stretch the same kill-and-reap check.
+            let deadline = Instant::now() + Duration::from_millis(1500);
+            let _ = result_tx.send(run_clipboard_command_until(
+                &command,
+                b"clipboard text",
+                deadline,
+            ));
         });
 
         let marker_deadline = Instant::now() + Duration::from_secs(2);
@@ -1990,7 +1996,7 @@ mod tests {
             .expect("owner pid should be numeric");
         cleanup.owner_pid = Some(owner_pid);
         let reported_success = result_rx
-            .recv_timeout(Duration::from_secs(7))
+            .recv_timeout(Duration::from_millis(3500))
             .expect("clipboard write must finish within its deadline");
         let actual_payload = std::fs::read(&payload).expect("fake wl-copy should record stdin");
         let actual_args = std::fs::read_to_string(&args).expect("fake wl-copy should record args");
