@@ -3,6 +3,12 @@ set windows-shell := ["cmd.exe", "/d", "/s", "/c"]
 
 python := if os() == "windows" { "python" } else { "python3" }
 
+# WSL appends the Windows PATH as /mnt/* entries, and every lookup there crosses the
+# slow 9p bridge. A herdr server probes PATH for each known agent when it starts, so
+# with those entries every server the tests spawn spends most of a second on stat calls.
+# Nothing the tests or recipes need lives on the Windows side.
+export PATH := if os() == "linux" { `python3 -c "import os; p = os.environ['PATH'].split(':'); wsl = os.path.exists('/proc/sys/fs/binfmt_misc/WSLInterop'); print(':'.join(d for d in p if not (wsl and d.startswith('/mnt/'))))"` } else { env("PATH") }
+
 # Run tests
 test:
     cargo nextest run --locked --no-fail-fast --status-level fail --final-status-level fail --failure-output final --success-output never
@@ -13,7 +19,7 @@ test:
 
 # Run repository maintenance contract tests
 maintenance-test:
-    {{python}} -m unittest scripts.test_agent_detection_manifest_check scripts.test_changelog scripts.test_config_reference_check scripts.test_docs_links scripts.test_docs_translation_parity scripts.test_hermes_integration_asset scripts.test_package_windows_conpty scripts.test_rerun_unassigned_runner scripts.test_unix_installer scripts.test_version_bump_only scripts.test_vendor_libghostty_vt scripts.test_vendor_portable_pty scripts.test_subprocess_encoding scripts.test_windows_cross scripts.test_windows_input
+    {{python}} -m unittest scripts.test_agent_detection_manifest_check scripts.test_changelog scripts.test_config_reference_check scripts.test_docs_links scripts.test_docs_translation_parity scripts.test_hermes_integration_asset scripts.test_package_windows_conpty scripts.test_rerun_unassigned_runner scripts.test_unix_installer scripts.test_version_bump_only scripts.test_worktree scripts.test_vendor_libghostty_vt scripts.test_vendor_portable_pty scripts.test_subprocess_encoding scripts.test_windows_cross scripts.test_windows_input
 
 # Local interactive Windows Terminal input qualification (never runs in normal CI).
 [windows]
@@ -70,6 +76,10 @@ check: ci windows-lint
 [windows]
 check:
     & .\scripts\windows_check.ps1 -Mode check
+
+# Create ../herdr-worktrees/<slug> on a new branch, starting from this checkout's build
+worktree slug branch base='origin/master':
+    {{python}} -m scripts.worktree "{{slug}}" "{{branch}}" --base "{{base}}"
 
 # Install repo-local git hooks
 install-hooks:

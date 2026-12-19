@@ -38,16 +38,19 @@ fn main() {
     let vendored_dir = vendor_dir.join("libghostty-vt");
 
     println!("cargo:rerun-if-changed=build.rs");
+    // Relative to this package, not absolute: cargo compares these lines between
+    // builds, so absolute paths would rerun the Zig build in every other checkout
+    // that reuses this target directory's artifacts.
     for path in [
-        vendor_dir.join("libghostty-vt.vendor.json"),
-        vendored_dir.join("build.zig"),
-        vendored_dir.join("build.zig.zon"),
-        vendored_dir.join("include"),
-        vendored_dir.join("pkg"),
-        vendored_dir.join("src"),
-        vendored_dir.join("VERSION"),
+        "../../vendor/libghostty-vt.vendor.json",
+        "../../vendor/libghostty-vt/build.zig",
+        "../../vendor/libghostty-vt/build.zig.zon",
+        "../../vendor/libghostty-vt/include",
+        "../../vendor/libghostty-vt/pkg",
+        "../../vendor/libghostty-vt/src",
+        "../../vendor/libghostty-vt/VERSION",
     ] {
-        println!("cargo:rerun-if-changed={}", path.display());
+        println!("cargo:rerun-if-changed={path}");
     }
     println!("cargo:rerun-if-env-changed=LIBGHOSTTY_VT_OPTIMIZE");
     println!("cargo:rerun-if-env-changed=LIBGHOSTTY_VT_SIMD");

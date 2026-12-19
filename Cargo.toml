@@ -101,3 +101,12 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+
+# Full debug info made the test binaries several hundred MB and dominated cold
+# builds. Line tables keep file:line in backtraces; dependencies drop it since
+# their frames are rarely what a failure needs. Release is untouched.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

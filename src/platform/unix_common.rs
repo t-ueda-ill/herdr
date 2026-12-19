@@ -790,9 +790,67 @@ pub(crate) fn single_process_target(pid: u32) -> Option<libc::pid_t> {
     libc::pid_t::try_from(pid).ok().filter(|&target| target > 0)
 }
 
+/// Whether `pid`, a child of this process, has exited but may not be reaped yet.
+///
+/// Why not `kill(pid, 0)`: a zombie still accepts signals, so a child whose reaper
+/// task cannot run yet would look alive for the whole shutdown grace period.
+/// `WNOWAIT` leaves the status for the owner of the child handle to collect.
+pub(crate) fn child_has_exited(pid: u32) -> bool {
+    let Some(target) = single_process_target(pid) else {
+        return false;
+    };
+    let Ok(id) = libc::id_t::try_from(target) else {
+        return false;
+    };
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            id,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    // WNOHANG leaves the zeroed info untouched while the child is still running.
+    result == 0 && info.si_signo == libc::SIGCHLD
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_exited_child_is_reported_without_being_reaped() {
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "exit 7"])
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !child_has_exited(child.id()) {
+            assert!(std::time::Instant::now() < deadline, "child never exited");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        assert_eq!(child.wait().unwrap().code(), Some(7));
+    }
+
+    #[test]
+    fn a_running_child_has_not_exited() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+
+        assert!(!child_has_exited(child.id()));
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    #[test]
+    fn a_process_that_is_not_our_child_is_never_reported_exited() {
+        assert!(!child_has_exited(std::process::id()));
+        assert!(!child_has_exited(0));
+    }
 
     #[test]
     fn only_ids_of_one_process_become_kill_targets() {

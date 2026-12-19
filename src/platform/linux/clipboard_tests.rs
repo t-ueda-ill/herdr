@@ -1,6 +1,10 @@
 use super::*;
 use std::time::{Duration, Instant};
 
+// Long enough for the helper to start under a loaded test run; the product
+// deadline only adds seconds of waiting to the same kill-and-reap check.
+const HUNG_DEADLINE: Duration = Duration::from_millis(1500);
+
 fn hung_helper(case: &str) {
     let marker = std::env::temp_dir().join(format!(
         "herdr-clipboard-hang-{}-{case}",
@@ -28,11 +32,11 @@ fn hung_helper(case: &str) {
             command,
             Some(&vec![b'x'; 1024 * 1024]),
             0,
-            Instant::now() + clipboard::TIMEOUT,
+            Instant::now() + HUNG_DEADLINE,
         )
         .is_err()
     } else {
-        read_clipboard_image_with_spawned_command_max(command, 16).is_none()
+        read_clipboard_image_until(command, 16, Instant::now() + HUNG_DEADLINE).is_none()
     };
     let elapsed = started.elapsed();
     let pid: u32 = std::fs::read_to_string(&marker)
@@ -46,7 +50,7 @@ fn hung_helper(case: &str) {
     let _ = std::fs::remove_file(marker);
     assert!(failed, "hung helper must fail");
     assert!(
-        elapsed < Duration::from_secs(7),
+        elapsed < HUNG_DEADLINE + Duration::from_secs(2),
         "clipboard deadline exceeded: {elapsed:?}"
     );
     assert!(!survived, "helper must be killed and reaped before return");

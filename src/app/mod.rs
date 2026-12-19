@@ -540,6 +540,12 @@ impl App {
         // explicitly; unrelated App tests should not recompile every bundled regex.
         #[cfg(test)]
         let agent_manifest_summaries = Vec::new();
+        #[cfg(not(test))]
+        let integration_recommendations = crate::integration::integration_recommendations();
+        // Probing every PATH directory for each agent costs a third of a second per App on
+        // WSL, where PATH carries the Windows drives; tests that need recommendations set them.
+        #[cfg(test)]
+        let integration_recommendations = Vec::new();
         let theme_runtime = theme_runtime_config(config, true);
         let (theme_palette, theme_name) = resolve_effective_theme(&theme_runtime, None, None);
 
@@ -617,7 +623,7 @@ impl App {
             theme_runtime,
             host_terminal_appearance: None,
             host_terminal_appearance_explicit: false,
-            integration_recommendations: crate::integration::integration_recommendations(),
+            integration_recommendations,
             agent_manifest_summaries,
             agent_manifest_update_status: crate::detect::manifest_update::load_status(),
             installed_plugins: load_plugin_registry(

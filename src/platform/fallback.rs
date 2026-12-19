@@ -253,6 +253,12 @@ pub fn live_pane_process_group(_shell_pid: u32, _pid: u32, _start_token: u64) ->
 }
 
 /// Unsupported platform stub.
+/// Unsupported platform stub; Unix targets use the `waitid` probe instead.
+#[allow(dead_code)] // Why: Unix fallbacks import the shared probe, which shadows this one.
+pub(crate) fn child_has_exited(_pid: u32) -> bool {
+    false
+}
+
 pub fn process_exists(_pid: u32) -> bool {
     false
 }

@@ -235,14 +235,27 @@ fn run_in_pty_with_script(
         }
     });
     // The shell reads its input line by line, so each line waits for the
-    // prompt before it is typed; a fixed pause is enough for dash and bash.
+    // prompt before it is typed. Lines that start a program print no prompt;
+    // those still go after the pause that used to cover every line.
+    let mut out = Vec::new();
     for line in input.lines() {
-        std::thread::sleep(Duration::from_millis(300));
+        let typed_at = out.len();
+        let pause = std::time::Instant::now() + Duration::from_millis(300);
+        while !ends_at_prompt(&out[typed_at..]) {
+            let left = pause.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(left.min(Duration::from_millis(10))) {
+                Ok(chunk) => out.extend(chunk),
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
         writer
             .write_all(format!("{line}\n").as_bytes())
             .expect("write");
     }
-    let mut out = Vec::new();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
         match rx.recv_timeout(Duration::from_millis(200)) {
@@ -257,6 +270,22 @@ fn run_in_pty_with_script(
     }
     let _ = child.kill();
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Whether `output` ends with a shell prompt waiting for input, ignoring the
+/// OSC reports an integrated prompt prints after its text.
+fn ends_at_prompt(output: &[u8]) -> bool {
+    let mut text = String::from_utf8_lossy(output).into_owned();
+    while let Some(start) = text.rfind("\x1b]") {
+        let tail = &text[start..];
+        if !(tail.ends_with('\x07') || tail.ends_with("\x1b\\")) {
+            break;
+        }
+        text.truncate(start);
+    }
+    ["$ ", "# ", "> "]
+        .iter()
+        .any(|prompt| text.ends_with(prompt))
 }
 
 /// Paths carried by OSC 7 reports, in order.
