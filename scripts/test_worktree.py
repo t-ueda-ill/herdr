@@ -74,16 +74,43 @@ class SeedTargetTests(unittest.TestCase):
             self.assertFalse((dest / "target").exists())
 
 
+def commit(repo: Path) -> None:
+    git(repo, "add", "-A")
+    git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com",
+        "-c", "commit.gpgsign=false",
+        "commit", "-q", "--allow-empty", "-m", "commit")
+
+
 class WorktreeCommandTests(unittest.TestCase):
+    def test_sources_built_unchanged_keep_their_build_time_age(self) -> None:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            repo = Path(tmp, "herdr")
+            (repo / "src").mkdir(parents=True)
+            (repo / "src" / "same.rs").write_text("same")
+            (repo / "src" / "edited.rs").write_text("committed")
+            git(repo, "init", "-q", "-b", "master")
+            commit(repo)
+            (repo / "src" / "edited.rs").write_text("edited after commit")
+            for name in ["same.rs", "edited.rs"]:
+                os.utime(repo / "src" / name, (OLD_MTIME, OLD_MTIME))
+            built_target(repo)
+
+            main(["task-b", "feature/task-b", "--base", "master"], cwd=repo)
+
+            worktree = Path(tmp, "herdr-worktrees", "task-b")
+            self.assertEqual(int((worktree / "src" / "same.rs").stat().st_mtime), OLD_MTIME)
+            self.assertEqual((worktree / "src" / "edited.rs").read_text(), "committed")
+            self.assertNotEqual(
+                int((worktree / "src" / "edited.rs").stat().st_mtime), OLD_MTIME
+            )
+
     def test_a_task_worktree_starts_beside_the_repo_with_the_current_build(self) -> None:
         # Git marks object files read-only, which Windows refuses to delete.
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             repo = Path(tmp, "herdr")
             repo.mkdir()
             git(repo, "init", "-q", "-b", "master")
-            git(repo, "-c", "user.name=t", "-c", "user.email=t@example.com",
-                "-c", "commit.gpgsign=false",
-                "commit", "-q", "--allow-empty", "-m", "init")
+            commit(repo)
             built_target(repo)
 
             status = main(["task-a", "feature/task-a", "--base", "master"], cwd=repo)

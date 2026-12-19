@@ -1,15 +1,17 @@
 """Create a task worktree that starts from the current checkout's build.
 
-Cargo fingerprints path dependencies by paths relative to the workspace and by
-file mtimes, so a copied `target/` with preserved timestamps is fresh in the new
-worktree. Sharing one CARGO_TARGET_DIR between worktrees does not work: each
-checkout's sources carry different mtimes, so the two trees keep rebuilding
-each other's artifacts.
+Cargo fingerprints path dependencies by workspace-relative paths and by file
+mtimes. A copied `target/` keeps its timestamps, and sources whose content is
+the same in both checkouts take the source checkout's mtimes, so only what
+really differs rebuilds. Sharing one CARGO_TARGET_DIR between worktrees does
+not work: the checkouts' sources carry different mtimes, so the two trees keep
+rebuilding each other's artifacts.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
 import subprocess
 import sys
@@ -33,6 +35,25 @@ def seed_target(source_checkout: Path, dest_checkout: Path) -> bool:
     return True
 
 
+def match_unchanged_mtimes(source_checkout: Path, dest_checkout: Path) -> int:
+    """Give tracked files with the same content in both checkouts the source mtime."""
+    head = git(dest_checkout, "rev-parse", "HEAD")
+    # Working tree against the new checkout's commit: uncommitted edits count as
+    # different, so a file the source built from other content stays new here.
+    differs = set(git(source_checkout, "diff", "--name-only", "-z", head).split("\0"))
+    matched = 0
+    for name in git(dest_checkout, "ls-files", "-z").split("\0"):
+        if not name or name in differs:
+            continue
+        source, dest = source_checkout / name, dest_checkout / name
+        if source.is_symlink() or dest.is_symlink() or not source.is_file():
+            continue
+        stat = source.stat()
+        os.utime(dest, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        matched += 1
+    return matched
+
+
 def git(cwd: Path, *args: str) -> str:
     return subprocess.run(
         ["git", *args], cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8"
@@ -54,7 +75,8 @@ def main(argv: list[str] | None = None, cwd: Path | None = None) -> int:
 
     git(here, "worktree", "add", "-b", args.branch, str(worktree), args.base)
     if seed_target(here, worktree):
-        print(f"seeded {worktree / 'target'} from {here / 'target'}")
+        matched = match_unchanged_mtimes(here, worktree)
+        print(f"seeded {worktree / 'target'} from {here / 'target'} ({matched} sources unchanged)")
     print(worktree)
     return 0
 
