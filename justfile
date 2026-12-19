@@ -3,6 +3,12 @@ set windows-shell := ["cmd.exe", "/d", "/s", "/c"]
 
 python := if os() == "windows" { "python" } else { "python3" }
 
+# Most tests wait on child processes, PTYs and sockets rather than burning CPU,
+# so one test per core leaves the machine mostly idle. Twice the usable cores
+# keeps it busy; deriving it from the cores keeps small CI runners from being
+# oversubscribed the way a fixed count would. NEXTEST_TEST_THREADS still wins.
+export NEXTEST_TEST_THREADS := env("NEXTEST_TEST_THREADS", if os() == "windows" { `python -c "import os; print(2 * os.cpu_count())"` } else { `python3 -c "import os; print(2 * (len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count()))"` })
+
 # Run tests
 test:
     cargo nextest run --locked --no-fail-fast --status-level fail --final-status-level fail --failure-output final --success-output never
