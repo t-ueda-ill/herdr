@@ -672,10 +672,13 @@ impl ClientShellState {
 
     /// Shows the recent search one step older or newer in the fields.
     pub(in crate::client::shell) fn investigation_step_recent(&mut self, older: bool) {
-        let Some(at) = self.investigation().map(|tab| tab.recent_at) else {
+        let Some((at, shown)) = self
+            .investigation()
+            .map(|tab| (tab.recent_at, tab.conditions()))
+        else {
             return;
         };
-        let next = self.search_memory.step_recent(at, older);
+        let next = self.search_memory.step_recent(at, &shown, older);
         let conditions = next.and_then(|index| self.search_memory.recent.get(index).cloned());
         let Some(tab) = self.investigation_mut() else {
             return;

@@ -152,9 +152,17 @@ impl SearchMemory {
     }
 
     /// The recent search one step older (`older`) or newer than `at`, where
-    /// `None` is what is being typed. `None` again past the newest.
-    pub fn step_recent(&self, at: Option<usize>, older: bool) -> Option<usize> {
+    /// `None` is what is being typed. `None` again past the newest. `at`
+    /// counts only while `shown` is still that search: once it was edited,
+    /// by typing, pasting or an input method, stepping starts over.
+    pub fn step_recent(
+        &self,
+        at: Option<usize>,
+        shown: &SearchConditions,
+        older: bool,
+    ) -> Option<usize> {
         let last = self.recent.len().checked_sub(1)?;
+        let at = at.filter(|&index| self.recent.get(index) == Some(shown));
         match (at, older) {
             (None, true) => Some(0),
             (Some(index), true) => Some((index + 1).min(last)),
@@ -218,15 +226,25 @@ mod tests {
     #[test]
     fn stepping_through_recent_searches_stops_at_both_ends() {
         let mut memory = SearchMemory::default();
-        assert_eq!(memory.step_recent(None, true), None);
+        let typed = query("typed");
+        assert_eq!(memory.step_recent(None, &typed, true), None);
         memory.remember(&query("old"));
         memory.remember(&query("new"));
-        assert_eq!(memory.step_recent(None, true), Some(0));
-        assert_eq!(memory.step_recent(Some(0), true), Some(1));
-        assert_eq!(memory.step_recent(Some(1), true), Some(1));
-        assert_eq!(memory.step_recent(Some(1), false), Some(0));
-        assert_eq!(memory.step_recent(Some(0), false), None);
-        assert_eq!(memory.step_recent(None, false), None);
+        assert_eq!(memory.step_recent(None, &typed, true), Some(0));
+        assert_eq!(memory.step_recent(Some(0), &query("new"), true), Some(1));
+        assert_eq!(memory.step_recent(Some(1), &query("old"), true), Some(1));
+        assert_eq!(memory.step_recent(Some(1), &query("old"), false), Some(0));
+        assert_eq!(memory.step_recent(Some(0), &query("new"), false), None);
+        assert_eq!(memory.step_recent(None, &typed, false), None);
+    }
+
+    #[test]
+    fn stepping_after_editing_a_recalled_search_starts_from_the_newest() {
+        let mut memory = SearchMemory::default();
+        memory.remember(&query("old"));
+        memory.remember(&query("new"));
+        assert_eq!(memory.step_recent(Some(1), &query("old!"), true), Some(0));
+        assert_eq!(memory.step_recent(Some(1), &query("old!"), false), None);
     }
 
     #[test]

@@ -1577,6 +1577,21 @@ impl ReplacePlan {
     pub fn ready(&self) -> bool {
         self.waiting.is_empty() && self.error.is_none()
     }
+
+    /// Takes one file read for the plan. Why only a file still waited for:
+    /// a preview started again under the same search generation, after
+    /// matches were chosen again, still gets the earlier preview's replies,
+    /// and taking them too would list a file twice.
+    pub fn take_read(&mut self, search: &Search, path: &str, revision: &str, text: &str) {
+        if !self.waiting.remove(path) {
+            return;
+        }
+        match search.plan_file(&self.replacement, path, revision, text) {
+            Ok(Some(file)) => self.files.push(file),
+            Ok(None) => {}
+            Err(error) => self.error = Some(error),
+        }
+    }
 }
 
 /// Lines that differ between two versions, compared by position as the
@@ -3264,6 +3279,20 @@ mod tests {
             search.replace_paths().is_err(),
             "nothing is left to replace"
         );
+    }
+
+    #[test]
+    fn a_file_read_twice_for_one_preview_is_listed_once() {
+        let search = searched(vec![found("/r/a", "1", 0, 3)]);
+        let mut plan = ReplacePlan {
+            replacement: "bar".into(),
+            waiting: ["/r/a".to_owned()].into(),
+            ..ReplacePlan::default()
+        };
+        plan.take_read(&search, "/r/a", "1", "foo");
+        plan.take_read(&search, "/r/a", "1", "foo");
+        assert_eq!(plan.files.len(), 1);
+        assert!(plan.ready());
     }
 
     #[test]

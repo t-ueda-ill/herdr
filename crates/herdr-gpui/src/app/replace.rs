@@ -36,23 +36,13 @@ impl HerdrApp {
         let Some((path, Some(text), revision)) = requests::document(result) else {
             return;
         };
-        let Some(plan) = self
+        if let Some(plan) = self
             .model
             .replace
             .as_mut()
             .filter(|plan| plan.generation == generation)
-        else {
-            return;
-        };
-        plan.waiting.remove(&path);
-        match self
-            .model
-            .search
-            .plan_file(&plan.replacement, &path, &revision, &text)
         {
-            Ok(Some(file)) => plan.files.push(file),
-            Ok(None) => {}
-            Err(error) => plan.error = Some(error),
+            plan.take_read(&self.model.search, &path, &revision, &text);
         }
     }
 
@@ -157,8 +147,9 @@ impl HerdrApp {
         if event.keystroke.modifiers.modified() {
             return;
         }
+        let shown = self.search_conditions(cx);
         let memory = &self.settings.search_memory;
-        let next = memory.step_recent(self.recent_search, older);
+        let next = memory.step_recent(self.recent_search, &shown, older);
         let conditions = next.and_then(|index| memory.recent.get(index).cloned());
         self.recent_search = next;
         // Why the fields stay when stepping past the newest: what was typed
