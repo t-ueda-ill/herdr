@@ -788,11 +788,11 @@ impl HerdrApp {
                 .into_any_element(),
             );
         }
-        if !self.model.search.query.is_empty() {
+        if !self.model.search.conditions.query.is_empty() {
             tabs.push(
                 tab(
                     "search-tab".into(),
-                    format!("⌕ {}", self.model.search.query),
+                    format!("⌕ {}", self.model.search.conditions.query),
                     main == MainTab::Search,
                     false,
                 )

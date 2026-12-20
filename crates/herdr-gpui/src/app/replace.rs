@@ -1,6 +1,7 @@
 //! Content search and the replacement of its matches.
 
 use super::*;
+use herdr::api::search::SearchConditions;
 
 impl HerdrApp {
     /// Reads every file the search matched, to show what replacing its
@@ -109,12 +110,37 @@ impl HerdrApp {
         self.model.search.searching = false;
     }
 
+    /// The conditions the inputs and switches describe now.
+    fn search_conditions(&self, cx: &App) -> SearchConditions {
+        SearchConditions {
+            query: self.search_input.read(cx).value().to_string(),
+            include: self.include_input.read(cx).value().to_string(),
+            exclude: self.exclude_input.read(cx).value().to_string(),
+            ..self.model.search_switches.clone()
+        }
+    }
+
+    /// Flips one switch, and searches again when a search is shown. Why
+    /// again: the matches shown were found the other way, so a replacement
+    /// of them would no longer follow what the switches say.
+    pub(super) fn flip_search_switch(
+        &mut self,
+        flip: fn(&mut SearchConditions),
+        cx: &mut Context<Self>,
+    ) {
+        flip(&mut self.model.search_switches);
+        if !self.model.search.conditions.query.is_empty() {
+            self.run_search(cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn run_search(&mut self, cx: &mut Context<Self>) {
-        let query = self.search_input.read(cx).value().to_string();
+        let conditions = self.search_conditions(cx);
         let Some(root) = self.model.files.root.clone() else {
             return;
         };
-        if query.trim().is_empty() || current_space_off_host(&self.model) {
+        if conditions.query.trim().is_empty() || current_space_off_host(&self.model) {
             return;
         }
         let superseding = self.model.search.searching;
@@ -129,13 +155,99 @@ impl HerdrApp {
                 requests::cancel_search(generation),
             );
         }
-        self.model.search.query = query.clone();
+        let method = requests::search(&root, &conditions, generation);
+        self.model.search.conditions = conditions;
         self.model.search.searching = true;
         self.model.search.matches.clear();
+        self.model.search.omitted.clear();
         self.model.main = Some(MainTab::Search);
-        let method = requests::search(&root, &query, generation);
         self.request(method, Pending::Search(generation));
         cx.notify();
+    }
+
+    /// The search input with its switches, and the path filters below it.
+    pub(super) fn render_search_fields(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let switches = &self.model.search_switches;
+        let switch = |id: &'static str,
+                      label: &'static str,
+                      name: &'static str,
+                      on: bool,
+                      flip: fn(&mut SearchConditions)| {
+            div()
+                .id(id)
+                .px_1()
+                .rounded_md()
+                .text_xs()
+                .cursor_pointer()
+                .when(on, |this| {
+                    this.bg(rgb(color::selected()))
+                        .text_color(rgb(color::text()))
+                })
+                .when(!on, |this| this.text_color(rgb(color::muted())))
+                .hover(|this| this.bg(rgb(color::hover())).text_color(rgb(color::text())))
+                .tooltip(move |window, cx| {
+                    gpui_component::tooltip::Tooltip::new(name).build(window, cx)
+                })
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| this.flip_search_switch(flip, cx)))
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_0p5()
+                    .child(div().flex_1().child(Input::new(&self.search_input).small()))
+                    .child(switch(
+                        "search-case",
+                        "Aa",
+                        "Match case",
+                        switches.case_sensitive,
+                        |s| s.case_sensitive = !s.case_sensitive,
+                    ))
+                    .child(switch(
+                        "search-word",
+                        "ab",
+                        "Whole word",
+                        switches.whole_word,
+                        |s| s.whole_word = !s.whole_word,
+                    ))
+                    .child(switch(
+                        "search-regex",
+                        ".*",
+                        "Regular expression",
+                        switches.regex,
+                        |s| s.regex = !s.regex,
+                    ))
+                    .child(switch(
+                        "search-ignored",
+                        "ign",
+                        "Search ignored files",
+                        switches.include_ignored,
+                        |s| s.include_ignored = !s.include_ignored,
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.include_input).small()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.exclude_input).small()),
+                    ),
+            )
     }
 
     /// The replace row above the matches, and the preview of a prepared
@@ -289,8 +401,13 @@ impl HerdrApp {
                         "searching…".to_owned()
                     } else {
                         format!(
-                            "{} matches{}{}",
+                            "{} matches{}{}{}",
                             search.matches.len(),
+                            if search.omitted.is_empty() {
+                                String::new()
+                            } else {
+                                format!(", {} left out", search.omitted.len())
+                            },
                             if search.truncated { " (truncated)" } else { "" },
                             if search.matches.len() > SHOWN_MATCHES {
                                 format!(", first {SHOWN_MATCHES} shown")
@@ -312,6 +429,21 @@ impl HerdrApp {
                         .unwrap_or(&found.path)
                         .trim_start_matches('/')
                         .to_owned();
+                    let omitted = search.omitted.contains(&index);
+                    let (before, after) = found
+                        .context
+                        .as_ref()
+                        .map(|context| (context.before.clone(), context.after.clone()))
+                        .unwrap_or_default();
+                    let context_line = |number: usize, text: String| {
+                        div()
+                            .text_xs()
+                            .text_color(rgb(color::muted()))
+                            .whitespace_nowrap()
+                            .overflow_hidden()
+                            .child(format!("{number}  {text}"))
+                    };
+                    let first_before = found.line.saturating_sub(before.len());
                     div()
                         .id(("match", index))
                         .flex()
@@ -321,11 +453,31 @@ impl HerdrApp {
                         .rounded_md()
                         .cursor_pointer()
                         .hover(|this| this.bg(rgb(color::hover())))
+                        .when(omitted, |this| this.opacity(0.5))
                         .child(
                             div()
                                 .flex()
                                 .flex_row()
                                 .gap_2()
+                                .child(
+                                    div()
+                                        .id(("match-keep", index))
+                                        .text_xs()
+                                        .text_color(rgb(color::muted()))
+                                        .hover(|this| this.text_color(rgb(color::text())))
+                                        .tooltip(|window, cx| {
+                                            gpui_component::tooltip::Tooltip::new(
+                                                "Replace this match",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .child(if omitted { "☐" } else { "☑" })
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.model.toggle_match(index);
+                                            cx.notify();
+                                        })),
+                                )
                                 .child(
                                     div()
                                         .text_xs()
@@ -345,11 +497,23 @@ impl HerdrApp {
                                         })),
                                 ),
                         )
+                        .children(
+                            before
+                                .into_iter()
+                                .enumerate()
+                                .map(|(offset, text)| context_line(first_before + offset, text)),
+                        )
                         .child(
                             div()
                                 .text_sm()
                                 .text_color(rgb(color::text()))
                                 .child(found.text.trim().to_owned()),
+                        )
+                        .children(
+                            after
+                                .into_iter()
+                                .enumerate()
+                                .map(|(offset, text)| context_line(found.line + 1 + offset, text)),
                         )
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_by_rules(path.clone(), Some(line), window, cx)

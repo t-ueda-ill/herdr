@@ -1045,7 +1045,7 @@ impl HerdrApp {
                     .overflow_hidden()
                     .child(root),
             )
-            .child(div().px_2().child(Input::new(&self.search_input).small()))
+            .child(self.render_search_fields(cx))
             .child(toolbar)
             .children(prompt)
             .children(upload_choice)

@@ -6,9 +6,10 @@ use herdr::api::schema::DirectoryEntry;
 use herdr::api::schema::{
     DirectoryListParams, FileChange, FileCollision, FileDiffParams, FileOperation,
     FileReadBytesParams, FileReadParams, FilesGitStatusParams, FilesOperateParams,
-    FilesReplaceParams, FilesSearchParams, Method, PaneDirectoryListParams, PaneFileReadParams,
-    PaneFileWriteParams, PaneScrollParams, PaneTarget, ResponseResult, TabTarget, WorkspaceTarget,
+    FilesReplaceParams, Method, PaneDirectoryListParams, PaneFileReadParams, PaneFileWriteParams,
+    PaneScrollParams, PaneTarget, ResponseResult, TabTarget, WorkspaceTarget,
 };
+use herdr::api::search::SearchConditions;
 use herdr::protocol::{ClientShellSnapshot, PaneSurfacePane};
 
 use crate::model::FileHost;
@@ -221,19 +222,8 @@ pub fn search_id() -> String {
     format!("gpui-{}", std::process::id())
 }
 
-pub fn search(root: &str, query: &str, generation: u64) -> Method {
-    Method::FilesSearch(FilesSearchParams {
-        root: root.to_owned(),
-        query: query.to_owned(),
-        include: String::new(),
-        exclude: String::new(),
-        regex: false,
-        case_sensitive: false,
-        whole_word: false,
-        include_ignored: false,
-        search_id: search_id(),
-        generation,
-    })
+pub fn search(root: &str, conditions: &SearchConditions, generation: u64) -> Method {
+    Method::FilesSearch(conditions.params(root, search_id(), generation))
 }
 
 /// Supersedes this window's searches older than `generation` without
@@ -995,10 +985,16 @@ mod tests {
         };
         assert_eq!(params.search_id, search_id());
         assert_eq!(params.generation, 7);
-        let Method::FilesSearch(started) = search("/r", "q", 7) else {
+        let conditions = SearchConditions {
+            query: "q".into(),
+            regex: true,
+            ..SearchConditions::default()
+        };
+        let Method::FilesSearch(started) = search("/r", &conditions, 7) else {
             panic!("a files.search");
         };
         assert_eq!(started.search_id, search_id());
+        assert!(started.regex, "the search runs with its switches");
     }
 
     #[test]

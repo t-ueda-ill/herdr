@@ -313,7 +313,7 @@ pub struct Startup {
 
 /// Matches drawn at once. Why a cap: every match is a row of the window,
 /// and a broad query can return the server's limit of 10,000.
-const SHOWN_MATCHES: usize = 500;
+use crate::model::SHOWN_MATCHES;
 
 /// What a request in flight was for.
 /// What follows a save once it lands. Why carried by the save request: an
@@ -512,6 +512,8 @@ pub struct HerdrApp {
     /// Read notebooks, by path.
     notebooks: HashMap<String, preview::notebook::NotebookView>,
     search_input: Entity<InputState>,
+    include_input: Entity<InputState>,
+    exclude_input: Entity<InputState>,
     replace_input: Entity<InputState>,
     palette_input: Entity<InputState>,
     /// The palette's highlighted entry while it is open.
@@ -670,6 +672,8 @@ impl HerdrApp {
             state
         });
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search in files"));
+        let include_input = cx.new(|cx| InputState::new(window, cx).placeholder("include"));
+        let exclude_input = cx.new(|cx| InputState::new(window, cx).placeholder("exclude"));
         let prompt_input = cx.new(|cx| InputState::new(window, cx));
         let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace with"));
         let palette_input =
@@ -697,15 +701,17 @@ impl HerdrApp {
                 _ => {}
             },
         ));
-        subscriptions.push(cx.subscribe_in(
-            &search_input,
-            window,
-            |this, _, event: &InputEvent, _, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.run_search(cx);
-                }
-            },
-        ));
+        for input in [&search_input, &include_input, &exclude_input] {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                |this, _, event: &InputEvent, _, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        this.run_search(cx);
+                    }
+                },
+            ));
+        }
         subscriptions.push(cx.subscribe_in(
             &prompt_input,
             window,
@@ -763,6 +769,8 @@ impl HerdrApp {
             casts: HashMap::new(),
             notebooks: HashMap::new(),
             search_input,
+            include_input,
+            exclude_input,
             replace_input,
             memo_editor: Self::new_memo_editor(window, cx),
             palette_input: palette_input.clone(),
