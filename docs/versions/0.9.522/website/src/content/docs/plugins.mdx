@@ -1,0 +1,685 @@
+---
+title: Plugins
+description: Author local Herdr plugins with manifest actions, event hooks, and panes.
+---
+
+Herdr plugins are shareable, executable workflow packages. A plugin can be a
+Bash script, JavaScript app, Lua script, Rust binary, or any other argv command
+your machine can run. Herdr owns the host surface: installation, manifest
+validation, keybindings, terminal panes, events, invocation context, and socket
+access. The plugin owns its implementation language, dependencies, files, and
+durable state.
+
+Plugins exist so Herdr can stay lean. The core stays focused on terminal
+workspaces, panes, agents, and a stable CLI/socket API. Plugins turn that
+existing extension surface into reusable workflows that people can build,
+install, and share without adding every workflow to Herdr itself.
+
+A plugin is a directory with a `herdr-plugin.toml` manifest and commands Herdr
+can launch. Herdr validates the manifest, injects runtime context, starts the
+declared commands, and records logs. The commands call back into Herdr through
+the CLI or socket when they need to do more work.
+
+There is no separate plugin SDK or restricted command set. The entire Herdr CLI
+is the plugin API. Every command in the
+[CLI reference](/docs/cli-reference/) is available to a plugin, and a plugin can
+run anything you can run yourself as `herdr ...`. Most plugins should call Herdr
+through `HERDR_BIN_PATH`, which points at the running Herdr binary. That keeps
+plugins portable across Unix sockets and Windows named pipes. Use the
+[socket API](/docs/socket-api/) when you want to send raw JSON requests yourself.
+
+Runtime action registration and native non-terminal plugin UI are not part of
+plugin v1. Actions, event hooks, panes, and link handlers are all declared in
+the manifest.
+
+## Trust and security
+
+A plugin is ordinary code that runs on your machine. Its build and runtime
+commands run as your user, inherit your environment, and can call the full Herdr
+CLI. Treat a plugin like any extension you add to an editor, shell, or coding
+agent.
+
+Install or link plugins only from authors and repositories you trust. Before
+installing or linking one, skim the `herdr-plugin.toml` manifest and the scripts
+or binaries it runs. `herdr plugin install` shows a preview of the source and
+the commands it will run in interactive terminals, so you can review before
+confirming. Use `--yes` for
+sources you already trust, and pin `--ref` when you want a specific revision.
+
+Herdr validates the manifest and keeps each plugin's config and state in its own
+directory, but it does not review or sandbox plugin code. Third-party plugins
+come from their authors, not Herdr; you are responsible for deciding whether to
+run them.
+
+## Manifest
+
+The manifest is the contract between Herdr and the plugin. It declares package
+metadata, supported platforms, optional build commands, and the entrypoints
+Herdr can run.
+
+```toml
+id = "example.layout"
+name = "Layout"
+version = "0.1.0"
+min_herdr_version = "0.7.0"
+description = "Apply project layouts"
+platforms = ["linux", "macos", "windows"]
+
+[[build]]
+command = ["npm", "ci"]
+
+[[build]]
+command = ["npm", "run", "build"]
+platforms = ["linux", "macos"]
+
+[[startup]]
+command = ["node", "dist/restore.js"]
+
+[[actions]]
+id = "apply"
+title = "Apply layout"
+contexts = ["workspace"]
+command = ["node", "dist/apply.js"]
+
+[[events]]
+on = "worktree.created"
+command = ["herdr", "workspace", "list"]
+
+[[panes]]
+id = "board"
+title = "Project board"
+placement = "overlay"
+command = ["herdr-board"]
+
+[[link_handlers]]
+id = "github-issue"
+title = "Open GitHub issue"
+pattern = "^https://github\\.com/[^/]+/[^/]+/(issues|pull)/[0-9]+$"
+action = "apply"
+```
+
+Top-level `id`, `name`, `version`, and `min_herdr_version` are required.
+Set `min_herdr_version` to the oldest Herdr version that supports the plugin
+APIs, event names, and manifest fields your plugin uses. Herdr refuses to link
+or install a plugin when its minimum version is newer than the current binary.
+`description` is optional. Plugin ids may use ASCII letters, digits, dot,
+colon, underscore, and hyphen.
+
+Action ids, pane ids, and link handler ids are local ids inside the plugin.
+They may use ASCII letters, digits, colon, underscore, and hyphen, but not
+dots. Each id type must be unique inside a plugin. Herdr qualifies action ids
+as `plugin.id.action` when it needs a globally unique name.
+
+Use `platforms = ["linux", "macos", "windows"]` to declare where the plugin
+can run. Build commands, startup hooks, actions, event hooks, panes, and link
+handlers can also declare their own `platforms`; item-level platforms override
+the top-level list. Local plugins without top-level `platforms` link with a
+warning.
+
+`command` values are argv arrays. Herdr does not run them through a shell, so
+there is no shell expansion unless your command starts a shell itself. Put
+language-specific behavior in your script or binary.
+
+## First plugin
+
+Start with a directory that contains `herdr-plugin.toml` and one executable
+script or program:
+
+```text
+my-plugin/
+  herdr-plugin.toml
+  index.js
+```
+
+```toml
+id = "example.workspace-tools"
+name = "Workspace Tools"
+version = "0.1.0"
+min_herdr_version = "0.7.0"
+description = "Small workspace helpers"
+platforms = ["linux", "macos", "windows"]
+
+[[actions]]
+id = "list-workspaces"
+title = "List workspaces"
+contexts = ["workspace"]
+command = ["node", "index.js"]
+```
+
+Inside the command, call back into Herdr with `HERDR_BIN_PATH`:
+
+```js
+const { spawnSync } = require("node:child_process");
+
+const herdr = process.env.HERDR_BIN_PATH ?? "herdr";
+const result = spawnSync(herdr, ["workspace", "list"], {
+  encoding: "utf8",
+  stdio: ["ignore", "pipe", "pipe"],
+});
+
+process.stdout.write(result.stdout);
+process.stderr.write(result.stderr);
+process.exit(result.status ?? 1);
+```
+
+This example uses Node, but nothing about plugins requires Node. The manifest
+could launch Bash, PowerShell, Python, Rust, Go, Lua, Bun, or any other command
+available on the user's machine.
+
+## Install and link
+
+Install an example plugin:
+
+```bash
+herdr plugin install ogulcancelik/herdr-plugin-examples/agent-telegram-notify
+herdr plugin update
+herdr plugin config-dir examples.agent-telegram-notify
+herdr plugin list
+herdr plugin action list --plugin examples.agent-telegram-notify
+```
+
+When you are authoring a local plugin, link the working directory instead:
+
+```bash
+herdr plugin link /path/to/plugin
+herdr plugin config-dir example.layout
+herdr plugin action list --plugin example.layout
+herdr plugin action invoke example.layout.apply
+herdr plugin pane open --plugin example.layout --entrypoint board
+herdr plugin log list --plugin example.layout
+```
+
+`plugin install` accepts GitHub shorthand only, such as
+`owner/repo/subdir`. It clones with `git`, shows a preview in interactive
+terminals, builds in a new Herdr-managed installation directory, and registers
+it. Use `--yes` for noninteractive installs. Updates and reinstalls leave the
+previous installation in place: running commands and panes keep their original
+files, while new invocations use the new installation without a config reload.
+Existing processes are not restarted, and startup hooks run at the next server
+startup as usual.
+`plugin update` refreshes every GitHub-managed plugin when called without a
+target, or only the listed plugin ids or GitHub sources. It refetches the ref
+recorded during install, skips unchanged commits, and ignores locally linked
+plugins during bulk updates. Use `--yes` for noninteractive updates.
+Installed and linked plugins, including their enabled state, are global to the
+current user and available in every Herdr session. Both `plugin install` and
+`plugin link` can register plugins while no Herdr server is running. Plugins
+installed only in a named session on Herdr 0.7.3 must be installed or linked
+again. Existing plugin config and state remain in place.
+Installing over a locally linked plugin is refused; unlink or uninstall the
+local plugin first. `plugin install` and `plugin link` create the plugin's
+config and state directories, and `plugin config-dir <id>` prints the config
+directory for setup docs and shell scripts.
+
+`plugin uninstall <id-or-source>` unregisters the plugin and accepts either the
+plugin id or the same `owner/repo[/subdir...]` shorthand used by install.
+Installation files are retained after updates, reinstalls, and uninstall so
+running plugins can finish. A later successful installation/update or server
+startup automatically removes obsolete managed installations once the servers
+using them have exited. Reloading config does not release old installations.
+Stop plugin work before shutting down its server: processes surviving server
+exit are not protected from cleanup. Plugins must stop detached background
+processes before their parent command or pane exits. Legacy installations
+without cleanup tracking are retained. Config and state are preserved.
+`plugin unlink <id>` only unregisters a plugin and leaves files alone, which is
+useful for local development.
+
+The example cookbook repo is `ogulcancelik/herdr-plugin-examples`. It contains
+separate example plugins in subdirectories, including `agent-telegram-notify`,
+`github-link-preview`, and `dev-layout-bootstrap`. Use them as examples to copy;
+Herdr does not maintain them as official plugins.
+
+## Build commands
+
+Build commands run during GitHub `plugin install` after confirmation and before
+Herdr registers the plugin. If a build command fails, install aborts and the
+plugin is not registered. `plugin link` does not run build commands; local
+authors build their working tree themselves. Build commands may generate files,
+but changing `herdr-plugin.toml` after the install preview aborts install. Build
+failures show the plugin id, build index, working directory, command, exit
+status or spawn error, and capped stdout/stderr without interpreting tool output.
+
+Build commands are plain argv commands too, but they do not receive runtime
+plugin context or Herdr socket env. Plugin authors should document required
+system tools such as `cargo`, `npm`, `bun`, or `lua`; Herdr reports build
+failures but does not install missing toolchains.
+
+## Startup hooks
+
+`[[startup]]` commands run once for each enabled plugin after Herdr restores the
+session and its API socket is ready. They run again when a new server takes over
+during live handoff, but not when a client attaches, config reloads, or a plugin
+is linked or enabled. Herdr starts them asynchronously and records their
+completion in the normal plugin command log. A startup failure does not stop the
+server.
+
+Startup hooks are one-shot initialization commands rather than supervised
+daemons. A hook should restore plugin-owned state, call any required Herdr APIs,
+and exit. For example, a plugin can save a declarative Agent view under
+`HERDR_PLUGIN_STATE_DIR`, then read and reapply that view from its startup hook.
+
+Startup hooks receive the normal runtime plugin environment and
+`HERDR_PLUGIN_EVENT=startup`. The install preview lists every startup command so
+users can review code that will run automatically.
+
+## Commands and environment
+
+Runtime commands run with the plugin directory as their working directory. Herdr
+injects `HERDR_SOCKET_PATH`, `HERDR_BIN_PATH`, `HERDR_ENV=1`,
+`HERDR_PLUGIN_ID`, `HERDR_PLUGIN_ROOT`, `HERDR_PLUGIN_CONFIG_DIR`,
+`HERDR_PLUGIN_STATE_DIR`, `HERDR_PLUGIN_CONTEXT_JSON`, and any available
+`HERDR_WORKSPACE_ID`, `HERDR_TAB_ID`, and `HERDR_PANE_ID`. Action commands also
+receive `HERDR_PLUGIN_ACTION_ID`; startup and event hooks receive
+`HERDR_PLUGIN_EVENT` (`startup` for startup hooks), event hooks additionally
+receive `HERDR_PLUGIN_EVENT_JSON`, and pane commands receive
+`HERDR_PLUGIN_ENTRYPOINT_ID`.
+
+`HERDR_PLUGIN_ROOT` is the installed or linked plugin directory. Do not store
+user credentials or durable state there, because GitHub-installed plugin roots
+are managed source checkouts. Put user-editable config such as `.env` files
+under `HERDR_PLUGIN_CONFIG_DIR`, and put local runtime state under
+`HERDR_PLUGIN_STATE_DIR`. Herdr creates those directories and seeds
+`HERDR_PLUGIN_CONFIG_DIR` from the legacy plugin config locations when present,
+but it does not validate, sync, or delete their contents. The plugin owns the
+file format and lifecycle.
+
+`HERDR_PLUGIN_CONTEXT_JSON` can include workspace, tab, focused pane, worktree,
+agent, selected text, clicked URL, and link handler fields when they are
+available for that invocation. Shell plugins can read the individual env vars
+for common ids, or parse the context JSON for the full shape.
+
+Use `HERDR_BIN_PATH` when a plugin needs to call Herdr portably from Node,
+PowerShell, Bash, or another runtime. The raw socket transport behind
+`HERDR_SOCKET_PATH` is OS-specific: Unix clients connect to a Unix socket path,
+while Windows clients connect to a named pipe. CLI calls through
+`HERDR_BIN_PATH` avoid that transport difference. See the
+[CLI reference](/docs/cli-reference/) for available commands and
+[socket API](/docs/socket-api/) for raw request shapes.
+
+## Panes
+
+Manifest pane `placement` defaults to `overlay`, which opens a temporary zoomed
+overlay over the active pane and restores the previous focus and zoom when it
+closes. A `plugin.pane.open` request can override the manifest placement with
+`overlay`, `popup`, `split`, `tab`, or `zoomed`.
+
+`placement = "popup"` opens a session-modal terminal popup without changing the
+tiled layout. It accepts optional `width` and `height` fields in the manifest or
+open request; omit them for the default half-size popup, use numbers for outer
+terminal-cell dimensions, or use strings like `"80%"` for a percentage of the
+terminal area. It receives all terminal input, including Escape, and closes
+when the command exits or a `popup.close` request is sent. Dimensions smaller
+than the popup minimum are clamped.
+
+Declare the placement directly on a plugin pane entrypoint when the pane should
+always be transient:
+
+```toml
+[[panes]]
+id = "picker"
+title = "Picker"
+platforms = ["linux", "macos"]
+placement = "popup"
+width = "80%"
+height = 20
+command = ["sh", "picker.sh"]
+```
+
+Split, tab, zoomed, and overlay plugin panes are normal Herdr panes after they
+open. Plugins can call standard pane APIs such as `pane.move`, `pane.swap`,
+`pane.resize`, and `pane.zoom` through the socket or CLI; Herdr keeps plugin
+pane ownership attached to the underlying pane when it moves across tabs or
+workspaces. A popup is a singleton session resource rather than a Herdr pane:
+it has no pane ID, does not change plugin focus context, emits no pane lifecycle
+events, and does not participate in pane, layout, persistence, or agent APIs.
+Its process does not receive `HERDR_PANE_ID`; the underlying tiled pane remains
+available through `HERDR_PLUGIN_CONTEXT_JSON`.
+Opening a popup returns `ui_busy` while Settings, Copy mode, or another Herdr
+modal is active, and `plugin.pane.open` returns an `ok` result after launch.
+
+On Windows, build commands, action commands, and event commands resolve common
+`PATHEXT` shims such as `npm.cmd`, `bun.cmd`, and `pnpm.cmd` when the bare
+command is on `PATH`. Pane commands use Herdr's normal Windows pane launcher and
+must still be valid Windows argv commands.
+
+## Views and layouts
+
+Herdr's desktop client, herdr-gpui, draws its window from a layout, and the
+terminal client can draw its screen from one too. A plugin can add views to
+place in a layout, and layouts that place them. [In the terminal](#in-the-terminal)
+says what the terminal client draws differently.
+
+```toml
+[[views]]
+id = "prs"
+title = "Pull requests"
+kind = "list"              # list, markdown, tree, buttons, image, or board
+command = ["sh", "prs.sh"]
+interval_seconds = 60      # optional, at least 5
+events = ["worktree.created"]
+on_select = "open"         # optional action id
+menu = ["open", "close"]   # optional, right-click actions
+on_move = "reorder"        # optional, makes items draggable
+
+[[layouts]]
+id = "review"
+title = "Review"
+file = "layouts/review.toml"
+```
+
+A view command prints one JSON document to stdout:
+
+```json
+{"schema": 1, "kind": "list", "items": [
+  {"id": "158", "label": "#158 layouts", "detail": "issue/157", "badge": "CI ok", "tone": "ok"}
+]}
+```
+
+`kind` is `list`, `markdown` (with a `text` field), `tree`, `buttons`,
+`image`, or `board`. Item ids must be unique, children included. `tone` is `ok`, `warn`,
+`bad`, or `dim`. An item can also set `badges` (a list of `{text, tone}`),
+`section` (a heading drawn above the first item of each run), `icon` (a short
+text such as an emoji), `color` (`#rrggbb`, drawn as a dot), `action` (an action
+from `on_select` or `menu` to run instead of `on_select`), and `client` (a
+layout command, below, that herdr-gpui runs itself instead of asking the
+plugin).
+
+- `tree` items can hold `children` and start folded with `collapsed = true`. Give an empty group `collapsed = false` so drops land in it.
+  herdr-gpui keeps what the user opens or folds across reads.
+- `buttons` draws its items as a row of buttons; `detail` becomes the tooltip.
+- `board` prints `columns`, drawn side by side as a kanban board, or
+  stacked in a tall slot. A column is
+  `{id, title, items}` and can set `count` (shown after the title in place of
+  the number of cards), `tone`, and `empty` (shown when it holds no card).
+  Column ids must be unique. Its items are cards: the title wraps to three
+  lines, and a card can also set `progress` (0 to 1, drawn as a bar) and
+  `footer` (a muted last line). Each column scrolls on its own.
+- `image` prints `frames`, each `{"svg": "<svg …>"}` or `{"png": "<base64>"}`,
+  and optionally `frame_ms` (at least 100) to show them in turn, `fit`
+  (`contain`, `cover`, or `fill`), and `hotspots`. A hotspot is
+  `{id, label, x, y, w, h}` in fractions of the view, from its top left; a click
+  on one selects it like an item. With `fit = "fill"` the fractions are the
+  picture's too. The desktop client shows at most 24 frames and about 24
+  million pixels across them; it leaves out the frames past that. A frame can
+  also set `text`, lines of text the terminal client draws in place of the
+  picture; there the hotspot fractions are of the text's width and height. With
+  no `text` frames, the terminal client lists the hotspots' labels.
+
+Herdr runs a view command only while a client shows the view:
+once when the client starts to read it, every `interval_seconds` after that,
+and on each event in `events`. Herdr runs one command per view at a time, stops
+it after 30 seconds, and keeps 1 MiB of its output. When a run fails, the view
+keeps its last content and shows the error, and the plugin log records the
+failure. Successful runs are not logged.
+
+When `on_select` names an action, a click on an item runs that action with
+`HERDR_PLUGIN_VIEW_ID` (`plugin.id.view`) and `HERDR_PLUGIN_VIEW_ITEM_JSON`
+(the item as printed, without its `children`). View commands also receive `HERDR_PLUGIN_VIEW_ID`.
+`menu` lists the actions a right-click on an item offers, titled by the
+actions' titles. With `on_move`, items can be dragged onto other items of the
+same view; the action also receives `HERDR_PLUGIN_VIEW_MOVE_JSON`, which is
+`{"parent_id": "…"}` for a drop on a tree item with children and
+`{"before_id": "…"}` otherwise. On a board, `parent_id` is the column the card
+was dropped in, with `before_id` the card it was dropped on, or no `before_id`
+for a drop past the column's cards. Herdr runs only the actions a view declares.
+
+A layout `file` must be inside the plugin folder. Each client reads the views and
+layouts of the machine it shows. Clients use the `plugin.view.read`,
+`plugin.view.select`, `plugin.layout.list`, and `plugin.layout.read` socket
+methods. The Herdr repository has three sample plugins: `examples/plugins/board-views`
+shows a list and a markdown view in a layout, `examples/plugins/agent-desk` lists
+herdr's agents (a click focuses one) and the focused pane's recent commits in a
+layout with the spaces on the right, and sorts the agents and their tasks into a
+board by state (a waiting task dropped on Stalled is cancelled), shown above
+the terminals beside each agent's usage, with a rail of the spaces and the
+files instead of the sidebar, so the agents are listed once, and `examples/plugins/gallery` has five
+layouts after entries of the [herdr gallery](https://herdr.dev/gallery/): a card
+table, a triage board, a pull request desk with a full-window page, a fish tank
+of agents, and smoked glass. Its `outputs/` folder holds what each view prints.
+
+### Layout files
+
+A layout is a TOML tree of nodes. A node with `view` is a slot. Other nodes are
+a `row`, a `column`, or a `stack`, which shows one child at a time and can show
+`tabs`.
+
+```toml
+title = "Review"
+
+[root]
+type = "column"
+children = [
+  { view = "builtin:title_bar" },
+  { type = "row", resizable = true, children = [
+    { type = "column", id = "rail", size = { px = 260 }, background = "rail", children = [
+      { view = "builtin:layer_switch" },
+      { type = "stack", id = "layer", children = [
+        { type = "column", id = "spaces", children = [{ view = "builtin:spaces" }, { view = "builtin:usage" }] },
+        { id = "files", view = "builtin:files" },
+      ] },
+    ] },
+    { type = "column", children = [{ view = "builtin:tabs" }, { view = "builtin:main" }] },
+    { type = "stack", id = "board", tabs = true, size = { px = 300 }, children = [
+      { id = "prs", title = "PRs", view = "example.board.prs" },
+      { id = "notes", title = "Notes", view = "example.board.notes" },
+    ] },
+  ] },
+  { view = "builtin:status" },
+]
+```
+
+The built-in views are `title_bar`, `layer_switch`, `spaces`, `files`, `usage`,
+`tabs`, `main`, `status`, `agents`, and `sidebar`. A layout holds `builtin:main`
+once, and each other built-in view at most once. `title_bar` is the window's
+only; `agents` (the agent list) and `sidebar` (the terminal's whole sidebar, in
+place of `layer_switch`, `spaces`, `files`, `usage`, and `agents`) are the
+terminal's only. A client hides the slots it does not draw. A plugin view is
+`plugin.id.view`.
+
+A node can set `id`, `title`, `size` (`{ px = n }`, `{ cells = n }`, or
+`{ weight = n }`), `min`,
+`max`, `hidden`, `background`, `border` (`width`, `color`, `edges`), `radius`,
+and `padding`. A row or column can set `gap` and `resizable`; the children of a
+resizable one take `px` or `cells` sizes, and herdr-gpui and the terminal keep
+dragged sizes per layout. The terminal draws a line on each boundary that drags and needs an `id`
+on the child it sizes. Editing on screen makes the boundaries around a dropped
+part resizable. A
+stack needs an `id` and can set `active` and `tabs`; it skips `hidden` children.
+The spaces and files keys go to the node marked `focus_group = "rail"`, or else
+to the nearest node that holds both; that node must not hold `builtin:main`. Colors are a token
+(`bg`, `rail`, `panel`, `border`, `text`, `muted`, `accent`, `selected`,
+`hover`) or `#rrggbb`; a top-level `[colors]` table changes a token for the
+whole window.
+
+A layout can also set these top-level parts:
+
+```toml
+[fonts]
+ui = "IBM Plex Mono"   # the window's text; terminals keep their own font
+size = 14              # pixels text and spacing scale from, 8 to 32; 16 by default
+
+[window]
+background = "blurred" # opaque, transparent, or blurred
+opacity = 0.75         # how much backgrounds cover, 0.2 to 1
+backdrop = "example.gallery.backdrop"   # a plugin view drawn behind the window
+
+[keys]
+"alt-shift-g" = "overlay:prs-page"
+"alt-shift-b" = "collapse:side"
+
+[prefix_keys]          # the terminal client's, after its prefix key
+"u" = "overlay:prs-page"
+
+[[overlays]]
+id = "prs-page"
+title = "Pull requests"
+width = 96             # percent of the window
+height = 94
+root = { view = "example.gallery.prs" }
+```
+
+A layout command is `layout:<name>`, `layout:next`, `overlay:<id>` (opens or
+closes it), `stack:<stack>/<child>`, or `collapse:<stack>`. Keys run them and so
+do items with `client`. A key needs Cmd or Super, or Shift with Ctrl or Alt,
+so that it leaves the keys a shell reads to the terminal, and it must not be
+one of herdr-gpui's own keys. A key
+bound to a server command in herdr's configuration wins. An overlay holds plugin
+views only; Escape or a click outside closes it. `background` other than
+`opaque` makes the window see-through on Windows only; elsewhere the window
+stays opaque. `opacity` sets how much the panels cover what is behind them: the
+`backdrop` on any system, and the desktop on Windows. Terminals stay opaque.
+
+A stack can set `tab_style = "icons"` (each child then sets `icon`, and its title
+becomes the tooltip), `tab_side` (`top`, `left`, `right`, or `bottom`), and
+`collapsible = true`, which folds the stack to its tabs when the shown tab is
+clicked again. A collapsible stack needs `tabs` and must not be inside a
+resizable row or column. A stack holding the spaces, the files, and another
+child first starts on that child.
+
+A slot can set `options`: `builtin:spaces` takes `numbers` and `colors` (a list
+of `#rrggbb`, one per space in turn, drawn as a stripe), and `builtin:tabs`
+takes `numbers` and `vertical`, which draws the tabs as a column. A plugin
+view's slot takes `compact`: a board there draws each card on one row, with
+its tone's mark, its title, and its first badge, so a low slot shows more of
+them. The same view in an overlay without `compact` draws full cards. A
+plugin view's slot also takes `vertical` for a board: `true` stacks the columns,
+each under the last, and `false` keeps them side by side. Without it, a board
+stacks its columns when its slot is taller than wide and too narrow to show them
+all side by side, such as a panel at the left or right of the window.
+
+Besides `default`, both clients have the built-in layouts `herdr.focus` (the
+tabs and the terminals only), `herdr.right` (the side column on the right),
+`herdr.board` (the agents and their tasks in columns by state, over the
+terminals; Alt+Shift+A opens the board over the whole screen),
+and `herdr.split` (the spaces over the files, with no agent list). Choose them
+like any other layout, or copy one to edit. In the terminal, `herdr.focus`
+has no menu button, so the prefix key then Shift+B goes back to `default`. A file or a plugin layout cannot
+take a name starting with `herdr.`.
+
+The server makes the board itself, so it needs no plugin: put `herdr.board` in
+any layout as you would a plugin view. A click on a card focuses its agent. The
+Waiting and Stalled columns show only while there are tasks for them. Waiting
+holds the tasks herdr has not sent yet, and one dropped on Stalled is
+cancelled. A task sent to its agent shows in Running and cannot be cancelled.
+
+Your own layouts go in `herdr-gpui/layouts/<name>.toml` beside herdr-gpui's
+`settings.json`. Choose a layout from the command palette (**Layout:**), or
+step through them with Ctrl+Alt+L. **Copy this layout to edit** writes the
+shown layout to that folder. herdr-gpui reads the files again when they change.
+If a file does not read, the last layout stays and herdr-gpui tells you why.
+herdr-gpui ignores `prefix_keys`, and leaves out `builtin:agents` and
+`builtin:sidebar`, saying so when it draws a layout that has them.
+
+### Editing on screen
+
+**Edit this layout on screen** in herdr-gpui's command palette, and **edit on
+screen** under **layouts** in the terminal's menu (or **Layout: edit the shown
+one on screen** in the launcher), edit the shown layout where it is drawn. A
+built-in or plugin layout is copied to your layouts folder first, and the copy
+is what changes.
+
+Each part gets a header. Drag a header onto another part: its edge puts the
+part beside that one, and its middle puts both in a stack of tabs. The × on a
+header takes the part out. **+ add** lists the views to add; in herdr-gpui
+drag one onto a part, in the terminal pick one and click where it goes.
+**↶ undo** puts back the last change, and **✓ done** ends the edit (in the
+terminal also Esc or Enter; `u` or Ctrl+Z undoes).
+
+Each change is written to the file at once. Only the parts that move change:
+the rest of the file, its comments and its spacing stay. A change that would
+make the layout fail to read is refused with the reason. When something else
+changes the file, the next change is refused once and the layout is drawn from
+the file again, and the changes before cannot be undone. Parts written as `[[…children]]` tables
+are rewritten inline when their list changes, and comments inside those tables
+are lost.
+
+### In the terminal
+
+Name a layout under `[ui]` in herdr's `config.toml`:
+
+```toml
+[ui]
+layout = "review"                     # layouts/review.toml in herdr's config folder
+# layout = "example.gallery.triage"   # or a plugin's layout
+```
+
+Unset, the terminal client keeps its own arrangement. **layouts** in the menu
+lists the layouts to draw; the shown one is marked. A choice there is kept for
+each server, so the next attach draws it again, until `[ui] layout` changes.
+**copy to edit** writes the shown
+layout to `layouts/` in herdr's config folder, where `config.toml` is by
+default (`~/.config/herdr` on Linux); for the built-in layout this is the
+text that matches the terminal's own arrangement. The client reads the files
+again every 2 seconds. `herdr layout check FILE` reads a layout as the
+terminal and herdr-gpui do and prints what each makes of it, without a server. If a layout does not read, the terminal keeps its own
+arrangement and says why.
+
+The terminal counts in cells. `{ cells = n }` is n cells; `px` sizes, `gap`,
+`padding`, and borders count 8 pixels a column and 16 pixels a row. A border
+takes a whole cell, and a `radius` above 0 rounds its corners. The colour
+tokens replace the terminal theme's colours; `bg` paints only the gaps of a
+layout that names it.
+
+The terminal draws `list`, `tree`, `buttons`, `markdown`, and `board` views,
+and an `image` view's `text` frames. A board shows as many columns as fit at 16
+cells or more each; `‹` and `›` on the headings show the others, and the wheel
+scrolls the column under the pointer. A board with stacked columns scrolls as one,
+and its `↑` and `↓` marks show what is above and below. A click on an item selects it, a right-click
+opens its `menu`, and a drag moves it when the view has `on_move`. In an open
+overlay, the arrow keys or `j`/`k` move between items, `h`/`l` fold a tree or
+move between a board's columns,
+Enter selects, and Escape closes.
+
+`keys` that a terminal can send (no Cmd or Super) work in the terminal, and
+`prefix_keys` work after the prefix key. A key that herdr's `[keys]` already
+binds stays herdr's; the client says which. The terminal leaves out `fonts`,
+`[window]`, `builtin:title_bar`, and keys with Cmd or Super, and says so for all
+but the title bar. A window no wider than `ui.mobile_width_threshold` keeps the
+compact arrangement.
+
+## Keybindings
+
+Bind a key to an installed plugin action:
+
+```toml
+[[keys.command]]
+key = "prefix+l"
+type = "plugin_action"
+command = "example.layout.apply"
+description = "apply layout"
+```
+
+## Link handlers
+
+Use `[[link_handlers]]` to route modified clicks on matching terminal URLs to a
+plugin action instead of opening the URL in the browser. The modified-click
+modifier is Control on every platform, including macOS, because captured
+terminal mouse reports do not expose Command/Super separately from a plain
+click. `pattern` is a Rust regular expression matched against the clicked URL,
+and `action` must
+name an action declared by the same plugin. Link handler actions receive
+`invocation_source = "link_click"`, `clicked_url`, and `link_handler_id` in
+`HERDR_PLUGIN_CONTEXT_JSON`; shell plugins can also read
+`HERDR_PLUGIN_CLICKED_URL` and `HERDR_PLUGIN_LINK_HANDLER_ID`. Handlers are
+checked in manifest order inside each plugin.
+
+Link clicks invoke plugins only while `ui.mouse_capture` is enabled. Matching handlers run first. A launch failure shows an error and stops. Without a matching handler, only HTTP(S) links open externally. When capture is disabled, the outer terminal handles explicit hyperlinks using its own shortcuts and warnings. See [mouse controls](/docs/quick-start/#use-the-mouse) for the Windows Terminal URL detection caveat.
+
+## Storage
+
+There is no Herdr-managed plugin storage API in v1. Plugins that need durable
+state should own their files or database.
+
+## Marketplace
+
+Community plugins are discoverable in the [marketplace](/plugins/), an automatic
+index of public GitHub repositories tagged with `herdr-plugin` that contain one
+or more `herdr-plugin.toml` files whose required metadata can be parsed. Plugins
+stay ordinary GitHub repositories: publish one, then share
+`herdr plugin install owner/repo[/subdir]`.
+
+To get plugins listed, add the GitHub topic `herdr-plugin` and place their
+manifests at the root or in subdirectories of the repository's default branch.
+One repository card can contain multiple separately installable plugins. The
+index refreshes every 30 minutes. See
+[Marketplace](/docs/marketplace/) for how discovery works.
