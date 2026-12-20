@@ -355,11 +355,12 @@ impl ClientShellState {
         text(b, keys, &fit_footer(&footer_items, keys.width), muted);
         if let Some(dialog) = &tab.dialog {
             let labels = tab.menu_labels(presentation, dock);
+            let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
             cursor = render_dialog(
                 b,
                 area,
                 dialog,
-                labels,
+                &labels,
                 &menu_hints,
                 tab,
                 p,

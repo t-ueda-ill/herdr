@@ -866,6 +866,7 @@ impl HerdrApp {
                 Prompt::NewFile(_) => "New file name",
                 Prompt::NewFolder(_) => "New folder name",
                 Prompt::Rename(_) => "Rename to",
+                Prompt::SaveSearch => "Save search as",
                 Prompt::RenameTab(..)
                 | Prompt::RenameSpace(..)
                 | Prompt::RenamePane(..)

@@ -91,6 +91,28 @@ impl ClientShellState {
         self.store_chrome_preferences(|_, _| {}, outcome);
     }
 
+    /// Takes the saved and recent searches as the file has them now. Why
+    /// read again: another client attached to the same server may have
+    /// saved or forgotten one since this client started.
+    pub(super) fn reload_search_memory(&mut self) {
+        if let Some(path) = &self.config.preferences_path {
+            self.search_memory = preferences::load(path).unwrap_or_default().search_memory;
+        }
+    }
+
+    /// Changes the saved and recent searches as the file has them now, and
+    /// saves them. Every other write leaves the file's searches as they are.
+    pub(super) fn persist_search_memory(
+        &mut self,
+        edit: impl FnOnce(&mut crate::api::search::SearchMemory),
+        outcome: &mut ClientShellInput,
+    ) {
+        self.reload_search_memory();
+        edit(&mut self.search_memory);
+        let memory = self.search_memory.clone();
+        self.store_chrome_preferences(move |_, saved| saved.search_memory = memory, outcome);
+    }
+
     /// Saves the chrome preferences with this client's layout pick.
     pub(super) fn persist_layout_choice(&mut self, outcome: &mut ClientShellInput) {
         self.store_chrome_preferences(
@@ -189,6 +211,7 @@ impl ClientShellState {
             recording: super::recording::saved_choices(&self.recording_choices),
             layout: on_disk.layout,
             layout_sizes: on_disk.layout_sizes,
+            search_memory: on_disk.search_memory,
         };
         edit(self, &mut preferences);
         if let Err(error) = preferences::store(&path, preferences) {

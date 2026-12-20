@@ -120,6 +120,166 @@ impl HerdrApp {
         }
     }
 
+    /// Fills the search fields and switches with `conditions`.
+    fn show_conditions(
+        &mut self,
+        conditions: &SearchConditions,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (input, value) in [
+            (&self.search_input, &conditions.query),
+            (&self.include_input, &conditions.include),
+            (&self.exclude_input, &conditions.exclude),
+        ] {
+            input.update(cx, |input, cx| input.set_value(value.clone(), window, cx));
+        }
+        self.model.search_switches = SearchConditions {
+            query: String::new(),
+            include: String::new(),
+            exclude: String::new(),
+            ..conditions.clone()
+        };
+    }
+
+    /// Up and Down in the search fields step through the recent searches.
+    pub(super) fn search_fields_key(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let older = match event.keystroke.key.as_str() {
+            "up" => true,
+            "down" => false,
+            _ => return,
+        };
+        if event.keystroke.modifiers.modified() {
+            return;
+        }
+        let memory = &self.settings.search_memory;
+        let next = memory.step_recent(self.recent_search, older);
+        let conditions = next.and_then(|index| memory.recent.get(index).cloned());
+        self.recent_search = next;
+        // Why the fields stay when stepping past the newest: what was typed
+        // before stepping is not kept, and clearing it would lose the last
+        // search shown.
+        if let Some(conditions) = conditions {
+            self.show_conditions(&conditions, window, cx);
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub(super) fn save_search(&mut self, name: &str, cx: &mut Context<Self>) {
+        let conditions = self.search_conditions(cx);
+        if conditions.query.trim().is_empty() {
+            self.model.status = "type a search before saving it".into();
+        } else if self.settings.search_memory.save(name, &conditions) {
+            self.model.status = format!("saved search \"{}\"", name.trim());
+            self.save_settings();
+        }
+    }
+
+    fn run_saved_search(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(conditions) = self.settings.search_memory.named(name).cloned() else {
+            return;
+        };
+        self.saved_searches_open = false;
+        self.show_conditions(&conditions, window, cx);
+        if self.run_search(cx) {
+            self.remember_search();
+        }
+    }
+
+    /// Puts the search just run first among the recent ones. Why only after
+    /// Enter or a saved search: a switch flipped or a replacement applied
+    /// searches again too, and would fill the list with one search.
+    pub(super) fn remember_search(&mut self) {
+        self.recent_search = None;
+        let conditions = self.model.search.conditions.clone();
+        if !conditions.query.trim().is_empty() {
+            self.settings.search_memory.remember(&conditions);
+            self.save_settings();
+        }
+    }
+
+    /// The saved searches under the search fields while their list is open.
+    fn render_saved_searches(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        if !self.saved_searches_open {
+            return None;
+        }
+        let saved = &self.settings.search_memory.saved;
+        // Why bounded and scrolled: the files panel clips what overflows,
+        // and a long list would push the tree and the rest out of reach.
+        Some(
+            div()
+                .id("saved-searches")
+                .flex()
+                .flex_col()
+                .max_h(px(160.))
+                .overflow_y_scroll()
+                .rounded_md()
+                .border_1()
+                .border_color(rgb(color::border()))
+                .when(saved.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .text_color(rgb(color::muted()))
+                            .child("no saved searches yet"),
+                    )
+                })
+                .children(saved.iter().enumerate().map(|(index, kept)| {
+                    let run = kept.name.clone();
+                    let forget = kept.name.clone();
+                    div()
+                        .id(("saved-search", index))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .px_2()
+                        .py_0p5()
+                        .text_xs()
+                        .cursor_pointer()
+                        .hover(|this| this.bg(rgb(color::hover())))
+                        .child(
+                            div()
+                                .flex_1()
+                                .overflow_hidden()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_color(rgb(color::text()))
+                                .child(kept.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .id(("saved-search-forget", index))
+                                .px_1()
+                                .text_color(rgb(color::muted()))
+                                .hover(|this| this.text_color(rgb(color::text())))
+                                .tooltip(|window, cx| {
+                                    gpui_component::tooltip::Tooltip::new("Forget")
+                                        .build(window, cx)
+                                })
+                                .child("×")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.settings.search_memory.forget(&forget);
+                                    this.save_settings();
+                                    cx.notify();
+                                })),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.run_saved_search(&run, window, cx);
+                            cx.notify();
+                        }))
+                })),
+        )
+    }
+
     /// Flips one switch, and searches again when a search is shown. Why
     /// again: the matches shown were found the other way, so a replacement
     /// of them would no longer follow what the switches say.
@@ -135,13 +295,14 @@ impl HerdrApp {
         cx.notify();
     }
 
-    pub(super) fn run_search(&mut self, cx: &mut Context<Self>) {
+    /// Runs the search the fields describe; `false` when none starts.
+    pub(super) fn run_search(&mut self, cx: &mut Context<Self>) -> bool {
         let conditions = self.search_conditions(cx);
         let Some(root) = self.model.files.root.clone() else {
-            return;
+            return false;
         };
         if conditions.query.trim().is_empty() || current_space_off_host(&self.model) {
-            return;
+            return false;
         }
         let superseding = self.model.search.searching;
         self.model.search.generation += 1;
@@ -163,6 +324,7 @@ impl HerdrApp {
         self.model.main = Some(MainTab::Search);
         self.request(method, Pending::Search(generation));
         cx.notify();
+        true
     }
 
     /// The search input with its switches, and the path filters below it.
@@ -173,22 +335,7 @@ impl HerdrApp {
                       name: &'static str,
                       on: bool,
                       flip: fn(&mut SearchConditions)| {
-            div()
-                .id(id)
-                .px_1()
-                .rounded_md()
-                .text_xs()
-                .cursor_pointer()
-                .when(on, |this| {
-                    this.bg(rgb(color::selected()))
-                        .text_color(rgb(color::text()))
-                })
-                .when(!on, |this| this.text_color(rgb(color::muted())))
-                .hover(|this| this.bg(rgb(color::hover())).text_color(rgb(color::text())))
-                .tooltip(move |window, cx| {
-                    gpui_component::tooltip::Tooltip::new(name).build(window, cx)
-                })
-                .child(label)
+            switch_button(id, label, name, on)
                 .on_click(cx.listener(move |this, _, _, cx| this.flip_search_switch(flip, cx)))
         };
         div()
@@ -196,6 +343,7 @@ impl HerdrApp {
             .flex_col()
             .gap_1()
             .px_2()
+            .capture_key_down(cx.listener(Self::search_fields_key))
             .child(
                 div()
                     .flex()
@@ -236,6 +384,7 @@ impl HerdrApp {
                 div()
                     .flex()
                     .flex_row()
+                    .items_center()
                     .gap_1()
                     .child(
                         div()
@@ -246,8 +395,28 @@ impl HerdrApp {
                         div()
                             .flex_1()
                             .child(Input::new(&self.exclude_input).small()),
+                    )
+                    .child(
+                        switch_button("search-save", "☆", "Save search as…", false).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.start_prompt(Prompt::SaveSearch, window, cx)
+                            }),
+                        ),
+                    )
+                    .child(
+                        switch_button(
+                            "search-saved",
+                            "▾",
+                            "Saved searches",
+                            self.saved_searches_open,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.saved_searches_open = !this.saved_searches_open;
+                            cx.notify();
+                        })),
                     ),
             )
+            .children(self.render_saved_searches(cx))
     }
 
     /// The replace row above the matches, and the preview of a prepared
@@ -522,4 +691,27 @@ impl HerdrApp {
             ))
             .into_any_element()
     }
+}
+
+/// A small text button beside the search fields, lit while `on`.
+fn switch_button(
+    id: &'static str,
+    label: &'static str,
+    name: &'static str,
+    on: bool,
+) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .px_1()
+        .rounded_md()
+        .text_xs()
+        .cursor_pointer()
+        .when(on, |this| {
+            this.bg(rgb(color::selected()))
+                .text_color(rgb(color::text()))
+        })
+        .when(!on, |this| this.text_color(rgb(color::muted())))
+        .hover(|this| this.bg(rgb(color::hover())).text_color(rgb(color::text())))
+        .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(name).build(window, cx))
+        .child(label)
 }

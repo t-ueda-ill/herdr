@@ -6,6 +6,7 @@ use super::placement::{
 use crate::api::schema::{
     FileChange, FileCollision, FileMatch, FileOperation, FileStat, FilesSearchParams,
 };
+use crate::api::search::SearchConditions;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::num::NonZeroU32;
@@ -87,6 +88,11 @@ pub(in crate::client::shell) struct Investigation {
     /// drives the details, hovering must stay a pure highlight.
     pub hovered: Option<usize>,
     pub omitted: BTreeSet<usize>,
+    /// The recent search the query shows, stepped with Up and Down; `None`
+    /// while it shows what was typed.
+    pub recent_at: Option<usize>,
+    /// The names the saved searches menu lists, as they were when it opened.
+    pub saved_searches: Vec<String>,
     pub selected_files: BTreeSet<String>,
     pub search_generation: u64,
     pub cancel_generation: u64,
@@ -153,6 +159,8 @@ pub(in crate::client::shell) enum InputPurpose {
     Root,
     /// Save the selected entries on this machine.
     Download,
+    /// Keep the tab's search conditions under the name typed.
+    SaveSearch,
 }
 #[derive(Debug)]
 pub(in crate::client::shell) enum Dialog {
@@ -284,6 +292,8 @@ impl Investigation {
             selected_match: 0,
             hovered: None,
             omitted: BTreeSet::new(),
+            recent_at: None,
+            saved_searches: Vec::new(),
             selected_files: BTreeSet::new(),
             search_generation: 0,
             cancel_generation: 0,
@@ -422,17 +432,43 @@ impl Investigation {
         }
     }
     /// Labels of the open menu, empty when no menu is open.
-    pub fn menu_labels(
-        &self,
-        presentation: FilesPresentation,
-        dock: FilesDock,
-    ) -> &'static [&'static str] {
+    pub fn menu_labels(&self, presentation: FilesPresentation, dock: FilesDock) -> Vec<String> {
         match &self.dialog {
-            Some(Dialog::Menu { target, .. }) => {
-                target.labels(self.content_search, presentation, dock)
-            }
-            _ => &[],
+            Some(Dialog::Menu {
+                target: MenuTarget::SavedSearches,
+                ..
+            }) => self.saved_searches.clone(),
+            Some(Dialog::Menu { target, .. }) => target
+                .labels(self.content_search, presentation, dock)
+                .iter()
+                .map(|label| (*label).to_owned())
+                .collect(),
+            _ => Vec::new(),
         }
+    }
+    /// What the search fields and switches ask for now.
+    pub fn conditions(&self) -> SearchConditions {
+        SearchConditions {
+            query: self.query.to_string(),
+            include: self.include.to_string(),
+            exclude: self.exclude.to_string(),
+            regex: self.regex,
+            case_sensitive: self.case_sensitive,
+            whole_word: self.whole_word,
+            include_ignored: self.ignored,
+        }
+    }
+    /// Fills the search fields and switches with `conditions` and searches.
+    pub fn apply_conditions(&mut self, conditions: &SearchConditions) {
+        self.content_search = true;
+        self.query = TextEditor::from(conditions.query.as_str());
+        self.include = TextEditor::from(conditions.include.as_str());
+        self.exclude = TextEditor::from(conditions.exclude.as_str());
+        self.regex = conditions.regex;
+        self.case_sensitive = conditions.case_sensitive;
+        self.whole_word = conditions.whole_word;
+        self.ignored = conditions.include_ignored;
+        self.schedule_search();
     }
     pub fn paths(&self) -> Vec<String> {
         if self.content_search {
@@ -706,6 +742,8 @@ pub(in crate::client::shell) const SHOW_IGNORED: &str = "show ignored files";
 pub(in crate::client::shell) const CLOSE_INVESTIGATION: &str = "close files tab";
 pub(in crate::client::shell) const TOGGLE_FILE_MATCHES: &str = "toggle matches in current file";
 pub(in crate::client::shell) const REFRESH_SEARCH: &str = "refresh content search";
+pub(in crate::client::shell) const SAVE_SEARCH: &str = "save search as…";
+pub(in crate::client::shell) const SAVED_SEARCHES: &str = "saved searches…";
 pub(in crate::client::shell) const REFRESH_FILES: &str = "refresh files";
 pub(in crate::client::shell) const OPEN_AS_ROOT: &str = "open as root";
 pub(in crate::client::shell) const DOWNLOAD_ITEM: &str = "download…";
@@ -742,6 +780,8 @@ pub(in crate::client::shell) enum MenuTarget {
     Search,
     /// The details band below the list.
     Details,
+    /// The searches saved under a name.
+    SavedSearches,
 }
 
 const FILE_ITEMS: &[&str] = &[
@@ -924,6 +964,8 @@ const SEARCH_ITEMS: &[&str] = &[
     PREVIEW_REPLACEMENT,
     UNDO_REPLACEMENT,
     REFRESH_SEARCH,
+    SAVE_SEARCH,
+    SAVED_SEARCHES,
 ];
 const DETAILS_ITEMS: &[&str] = &[
     COPY_PATH,
@@ -961,6 +1003,8 @@ impl MenuTarget {
             },
             Self::Search => SEARCH_ITEMS,
             Self::Details => DETAILS_ITEMS,
+            // Why empty: the names are the user's, listed by `menu_labels`.
+            Self::SavedSearches => &[],
         }
     }
 }

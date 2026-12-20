@@ -163,11 +163,23 @@ impl ClientShellState {
                 if tab.focus == Focus::Replacement {
                     self.investigation_prepare_replace(outcome);
                 } else {
-                    if matches!(tab.focus, Focus::Query | Focus::Include | Focus::Exclude) {
+                    let searched =
+                        matches!(tab.focus, Focus::Query | Focus::Include | Focus::Exclude);
+                    if searched {
                         tab.schedule_search();
                     }
                     tab.focus = Focus::Results;
+                    if searched {
+                        self.investigation_remember_search(outcome);
+                    }
                 }
+                return;
+            }
+            if tab.focus == Focus::Query
+                && modifiers.is_empty()
+                && matches!(code, KeyCode::Up | KeyCode::Down)
+            {
+                self.investigation_step_recent(code == KeyCode::Up);
                 return;
             }
             let focus = tab.focus;
@@ -185,6 +197,7 @@ impl ClientShellState {
                     if focus == Focus::Paths {
                         tab.browser.rebuild(false);
                     } else if matches!(focus, Focus::Query | Focus::Include | Focus::Exclude) {
+                        tab.recent_at = None;
                         tab.schedule_search();
                     }
                 }
@@ -396,8 +409,16 @@ impl ClientShellState {
         };
         match dialog {
             Dialog::Menu {
-                selected, scroll, ..
+                target,
+                selected,
+                scroll,
+                ..
             } => {
+                if *target == MenuTarget::SavedSearches && code == KeyCode::Delete {
+                    let name = labels.get(*selected).cloned();
+                    self.investigation_forget_saved_search(name, outcome);
+                    return;
+                }
                 let items: Vec<menu_widget::MenuItem<'_>> = labels
                     .iter()
                     .map(|label| menu_widget::MenuItem::new(label))
@@ -450,6 +471,7 @@ impl ClientShellState {
                             self.change_file_viewer_root(value, None, outcome);
                         }
                         InputPurpose::Download => self.queue_download(sources, value),
+                        InputPurpose::SaveSearch => self.investigation_save_search(&value, outcome),
                         InputPurpose::Operation(operation) => {
                             let destination = (!sources.is_empty()).then_some(value.clone());
                             let paths = if sources.is_empty() {

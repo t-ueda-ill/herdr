@@ -209,6 +209,10 @@ impl ClientShellState {
         if target == MenuTarget::Tree && [NEW_FILE, NEW_DIRECTORY, PASTE_FILES].contains(&label) {
             return None;
         }
+        // Why none: these labels are names the user gave, not items.
+        if target == MenuTarget::SavedSearches {
+            return None;
+        }
         let keybinds = &self.config.keybinds.keybinds;
         let shell_key = |bindings: &crate::config::ActionKeybinds| bindings.label();
         match label {

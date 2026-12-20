@@ -60,9 +60,192 @@ impl SearchConditions {
     }
 }
 
+/// The most recent searches kept.
+pub const RECENT_LIMIT: usize = 20;
+
+/// Conditions kept under a name to run again.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedSearch {
+    pub name: String,
+    #[serde(flatten)]
+    pub conditions: SearchConditions,
+}
+
+/// The searches a client keeps between runs: the named ones in the order
+/// they were saved, and the recent ones newest first.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SearchMemory {
+    #[serde(
+        deserialize_with = "each_readable",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub saved: Vec<SavedSearch>,
+    #[serde(
+        deserialize_with = "each_readable",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub recent: Vec<SearchConditions>,
+}
+
+/// The entries that read. Why one by one: a client keeps these in a file
+/// that another version may have written, and one entry it cannot read
+/// must not lose the rest.
+fn each_readable<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let values = Option::<Vec<serde_json::Value>>::deserialize(deserializer)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    Ok(values
+        .into_iter()
+        .filter_map(|value| serde_json::from_value(value).ok())
+        .collect())
+}
+
+impl SearchMemory {
+    pub fn is_empty(&self) -> bool {
+        self.saved.is_empty() && self.recent.is_empty()
+    }
+
+    /// Puts `conditions` first among the recent searches. A blank query is
+    /// not a search, and the same conditions are kept once.
+    pub fn remember(&mut self, conditions: &SearchConditions) {
+        if conditions.query.trim().is_empty() {
+            return;
+        }
+        self.recent.retain(|recent| recent != conditions);
+        self.recent.insert(0, conditions.clone());
+        self.recent.truncate(RECENT_LIMIT);
+    }
+
+    /// Keeps `conditions` as `name`, in place of a search saved under the
+    /// same name. `false` when the name is blank.
+    pub fn save(&mut self, name: &str, conditions: &SearchConditions) -> bool {
+        let name = name.trim();
+        if name.is_empty() {
+            return false;
+        }
+        let saved = SavedSearch {
+            name: name.to_owned(),
+            conditions: conditions.clone(),
+        };
+        match self.saved.iter_mut().find(|kept| kept.name == name) {
+            Some(kept) => *kept = saved,
+            None => self.saved.push(saved),
+        }
+        true
+    }
+
+    pub fn forget(&mut self, name: &str) {
+        self.saved.retain(|kept| kept.name != name);
+    }
+
+    pub fn named(&self, name: &str) -> Option<&SearchConditions> {
+        self.saved
+            .iter()
+            .find(|kept| kept.name == name)
+            .map(|kept| &kept.conditions)
+    }
+
+    /// The recent search one step older (`older`) or newer than `at`, where
+    /// `None` is what is being typed. `None` again past the newest.
+    pub fn step_recent(&self, at: Option<usize>, older: bool) -> Option<usize> {
+        let last = self.recent.len().checked_sub(1)?;
+        match (at, older) {
+            (None, true) => Some(0),
+            (Some(index), true) => Some((index + 1).min(last)),
+            (None, false) | (Some(0), false) => None,
+            (Some(index), false) => Some((index - 1).min(last)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn query(text: &str) -> SearchConditions {
+        SearchConditions {
+            query: text.into(),
+            ..SearchConditions::default()
+        }
+    }
+
+    #[test]
+    fn recent_searches_are_newest_first_once_each_and_capped() {
+        let mut memory = SearchMemory::default();
+        memory.remember(&query("a"));
+        memory.remember(&query("b"));
+        memory.remember(&query("a"));
+        memory.remember(&query("  "));
+        assert_eq!(memory.recent, [query("a"), query("b")]);
+        for index in 0..RECENT_LIMIT + 5 {
+            memory.remember(&query(&index.to_string()));
+        }
+        assert_eq!(memory.recent.len(), RECENT_LIMIT);
+        assert_eq!(memory.recent[0], query(&(RECENT_LIMIT + 4).to_string()));
+    }
+
+    #[test]
+    fn the_same_text_with_other_switches_is_another_search() {
+        let mut memory = SearchMemory::default();
+        memory.remember(&query("a"));
+        memory.remember(&SearchConditions {
+            regex: true,
+            ..query("a")
+        });
+        assert_eq!(memory.recent.len(), 2);
+    }
+
+    #[test]
+    fn a_saved_search_is_replaced_by_name_and_a_blank_name_is_refused() {
+        let mut memory = SearchMemory::default();
+        assert!(memory.save(" todo ", &query("TODO")));
+        assert!(memory.save("fixme", &query("FIXME")));
+        assert!(memory.save("todo", &query("TODO|XXX")));
+        assert!(!memory.save("  ", &query("x")));
+        let names: Vec<_> = memory.saved.iter().map(|kept| kept.name.as_str()).collect();
+        assert_eq!(names, ["todo", "fixme"]);
+        assert_eq!(memory.named("todo"), Some(&query("TODO|XXX")));
+        memory.forget("todo");
+        assert_eq!(memory.named("todo"), None);
+    }
+
+    #[test]
+    fn stepping_through_recent_searches_stops_at_both_ends() {
+        let mut memory = SearchMemory::default();
+        assert_eq!(memory.step_recent(None, true), None);
+        memory.remember(&query("old"));
+        memory.remember(&query("new"));
+        assert_eq!(memory.step_recent(None, true), Some(0));
+        assert_eq!(memory.step_recent(Some(0), true), Some(1));
+        assert_eq!(memory.step_recent(Some(1), true), Some(1));
+        assert_eq!(memory.step_recent(Some(1), false), Some(0));
+        assert_eq!(memory.step_recent(Some(0), false), None);
+        assert_eq!(memory.step_recent(None, false), None);
+    }
+
+    #[test]
+    fn an_unreadable_entry_is_dropped_and_the_rest_kept() {
+        let memory: SearchMemory = serde_json::from_str(
+            r#"{"saved":[{"name":"a","query":"x"},{"name":3},"junk"],"recent":[{"query":"y"},7]}"#,
+        )
+        .unwrap();
+        assert_eq!(memory.saved.len(), 1);
+        assert_eq!(memory.saved[0].name, "a");
+        assert_eq!(memory.recent, [query("y")]);
+        let broken: SearchMemory = serde_json::from_str(r#"{"saved":"x"}"#).unwrap();
+        assert!(broken.is_empty());
+        let mut kept = SearchMemory::default();
+        kept.save("a", &query("x"));
+        kept.remember(&query("y"));
+        let text = serde_json::to_string(&kept).unwrap();
+        assert_eq!(serde_json::from_str::<SearchMemory>(&text).unwrap(), kept);
+    }
 
     fn conditions() -> SearchConditions {
         SearchConditions {

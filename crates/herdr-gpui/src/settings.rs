@@ -65,6 +65,12 @@ pub struct Settings {
     /// Sizes dragged in each layout, by node id.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub layout_sizes: std::collections::BTreeMap<String, std::collections::BTreeMap<String, f32>>,
+    /// Content searches saved under a name, and the recent ones.
+    #[serde(
+        deserialize_with = "or_default",
+        skip_serializing_if = "herdr::api::search::SearchMemory::is_empty"
+    )]
+    pub search_memory: herdr::api::search::SearchMemory,
 }
 
 /// The value, or its default when it does not read, such as a style a
@@ -118,6 +124,7 @@ impl Default for Settings {
             usage_style: herdr::protocol::UsageStyle::Clock,
             layout: None,
             layout_sizes: std::collections::BTreeMap::new(),
+            search_memory: herdr::api::search::SearchMemory::default(),
         }
     }
 }
@@ -193,6 +200,17 @@ mod tests {
             usage_style: herdr::protocol::UsageStyle::Pace,
             layout: Some("wide".into()),
             layout_sizes: [("wide".to_string(), [("rail".to_string(), 312.5)].into())].into(),
+            search_memory: {
+                let mut memory = herdr::api::search::SearchMemory::default();
+                let todo = herdr::api::search::SearchConditions {
+                    query: "TODO".into(),
+                    regex: true,
+                    ..Default::default()
+                };
+                memory.save("todos", &todo);
+                memory.remember(&todo);
+                memory
+            },
         };
         save_to(&file, &changed).unwrap();
         assert_eq!(load_from(&file), changed);
@@ -210,6 +228,14 @@ mod tests {
             "a malformed open_with keeps the rest"
         );
         assert!(odd.open_with.is_empty());
+        std::fs::write(&file, r#"{"theme":"light","search_memory":"x"}"#).unwrap();
+        let odd = load_from(&file);
+        assert_eq!(
+            odd.theme,
+            Theme::Light,
+            "a malformed search_memory keeps the rest"
+        );
+        assert!(odd.search_memory.is_empty());
         std::fs::write(&file, "not json").unwrap();
         assert_eq!(load_from(&file), Settings::default());
         std::fs::remove_dir_all(dir).unwrap();
