@@ -186,6 +186,7 @@ Hidden files are included; `.git`, binary/non-UTF-8 files and symbolic links are
 Searches cover at most 50,000 files and 10,000 matches, with a 15-second budget; narrow the conditions when results are limited.
 
 Use Insert or Ctrl+click to exclude individual matches from replacement, or `F10` → `toggle matches in current file` for a whole file.
+Enter in a search field keeps the search among the 20 most recent; Up and Down in the query field bring them back, switches included. `F10` → `save search as…` keeps the fields and switches under a name, and `saved searches…` lists them: Enter runs one, Delete forgets it. Both are saved per client.
 Enter in the replacement field opens a difference preview; Ctrl+Enter or its apply button writes the selected changes.
 Regular-expression replacements support `$1` and `${name}` capture expansion; literal replacements preserve `$` literally.
 A batch supports up to 1,000 files and 512 KiB of resulting text.

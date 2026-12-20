@@ -313,7 +313,7 @@ pub struct Startup {
 
 /// Matches drawn at once. Why a cap: every match is a row of the window,
 /// and a broad query can return the server's limit of 10,000.
-const SHOWN_MATCHES: usize = 500;
+use crate::model::SHOWN_MATCHES;
 
 /// What a request in flight was for.
 /// What follows a save once it lands. Why carried by the save request: an
@@ -475,6 +475,8 @@ enum Prompt {
     RenamePane(String, String),
     /// Text to find in a pane, searching up from its bottom.
     FindInPane(String),
+    /// A name to keep the search conditions under.
+    SaveSearch,
 }
 
 /// A machine to connect to: where, which session, and its name.
@@ -512,11 +514,18 @@ pub struct HerdrApp {
     /// Read notebooks, by path.
     notebooks: HashMap<String, preview::notebook::NotebookView>,
     search_input: Entity<InputState>,
+    include_input: Entity<InputState>,
+    exclude_input: Entity<InputState>,
     replace_input: Entity<InputState>,
     palette_input: Entity<InputState>,
     /// The palette's highlighted entry while it is open.
     palette: Option<usize>,
     prompt: Option<Prompt>,
+    /// The recent search the search fields show, stepped with Up and Down;
+    /// `None` while they show what was typed.
+    recent_search: Option<usize>,
+    /// The saved searches list is open under the search fields.
+    saved_searches_open: bool,
     prompt_input: Entity<InputState>,
     space_picker: bool,
     /// Why an image could not be read, shown in its preview tab.
@@ -670,6 +679,8 @@ impl HerdrApp {
             state
         });
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search in files"));
+        let include_input = cx.new(|cx| InputState::new(window, cx).placeholder("include"));
+        let exclude_input = cx.new(|cx| InputState::new(window, cx).placeholder("exclude"));
         let prompt_input = cx.new(|cx| InputState::new(window, cx));
         let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace with"));
         let palette_input =
@@ -697,15 +708,19 @@ impl HerdrApp {
                 _ => {}
             },
         ));
-        subscriptions.push(cx.subscribe_in(
-            &search_input,
-            window,
-            |this, _, event: &InputEvent, _, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.run_search(cx);
-                }
-            },
-        ));
+        for input in [&search_input, &include_input, &exclude_input] {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                window,
+                |this, _, event: &InputEvent, _, cx| {
+                    if let InputEvent::PressEnter { .. } = event {
+                        if this.run_search(cx) {
+                            this.remember_search();
+                        }
+                    }
+                },
+            ));
+        }
         subscriptions.push(cx.subscribe_in(
             &prompt_input,
             window,
@@ -763,11 +778,15 @@ impl HerdrApp {
             casts: HashMap::new(),
             notebooks: HashMap::new(),
             search_input,
+            include_input,
+            exclude_input,
             replace_input,
             memo_editor: Self::new_memo_editor(window, cx),
             palette_input: palette_input.clone(),
             palette: None,
             prompt: None,
+            recent_search: None,
+            saved_searches_open: false,
             prompt_input,
             space_picker: false,
             image_errors: HashMap::new(),
@@ -1414,6 +1433,12 @@ impl HerdrApp {
             terminal.focus_handle(cx).focus(window, cx)
         });
         let name = value.trim();
+        // Why before the slash check: a search's name is not a file's.
+        if let Prompt::SaveSearch = &prompt {
+            self.save_search(name, cx);
+            cx.notify();
+            return;
+        }
         if let Prompt::FindInPane(pane_id) = &prompt {
             if !name.is_empty() {
                 self.find_in_pane(pane_id.clone(), name.to_owned(), None);
@@ -1459,7 +1484,8 @@ impl HerdrApp {
             Prompt::RenameTab(..)
             | Prompt::RenameSpace(..)
             | Prompt::RenamePane(..)
-            | Prompt::FindInPane(..) => return,
+            | Prompt::FindInPane(..)
+            | Prompt::SaveSearch => return,
             Prompt::NewFile(directory) => requests::operate(
                 FileOperation::CreateFile,
                 vec![join_path(&directory, name)],

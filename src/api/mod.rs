@@ -3,6 +3,7 @@ mod event_hub;
 /// Replacement text for content search matches.
 pub mod replace;
 pub mod schema;
+pub mod search;
 mod server;
 mod status;
 mod subscriptions;

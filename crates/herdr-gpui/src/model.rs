@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use herdr::api::schema::{AgentStatus, DirectoryEntry, DirectoryEntryKind, FileChange, FileMatch};
+use herdr::api::search::SearchConditions;
 use herdr::protocol::{
     ClientShellAgent, ClientShellSnapshot, ClientShellWorkspace, PaneSurfaceFrame,
 };
@@ -841,11 +842,16 @@ pub fn browser_preview_root(tree_root: Option<&str>, path: &str) -> Option<Strin
 /// Content search across the files of the current space.
 #[derive(Clone, Debug, Default)]
 pub struct Search {
-    pub query: String,
+    /// The conditions the shown matches were found under. Why not the
+    /// fields being edited: a replacement must find each match the way the
+    /// search did, or its offsets mean something else.
+    pub conditions: SearchConditions,
     pub matches: Vec<FileMatch>,
     pub searching: bool,
     pub truncated: bool,
     pub generation: u64,
+    /// Matches a replacement leaves as they are, by index.
+    pub omitted: BTreeSet<usize>,
 }
 
 /// A tab of an opened file in the bar: its document or its preview.
@@ -1467,6 +1473,9 @@ impl CloseGuard {
     }
 }
 
+/// The most matches the search results list, each with its check box.
+pub const SHOWN_MATCHES: usize = 500;
+
 /// The most files one replacement may change, as `files.replace` allows.
 const MAX_REPLACE_FILES: usize = 1000;
 
@@ -1480,7 +1489,15 @@ impl Search {
         if self.truncated {
             return Err("narrow the search; it stopped at the match limit".into());
         }
-        let paths: BTreeSet<_> = self.matches.iter().map(|m| m.path.clone()).collect();
+        // Why refused only with some left out: replacing every match needs
+        // no box, but a choice made among the shown ones would still change
+        // the unshown ones, which have no box to leave them out.
+        if !self.omitted.is_empty() && self.matches.len() > SHOWN_MATCHES {
+            return Err(format!(
+                "narrow the search to at most {SHOWN_MATCHES} matches to leave some out"
+            ));
+        }
+        let paths: BTreeSet<_> = self.chosen().map(|m| m.path.clone()).collect();
         if paths.is_empty() {
             return Err("nothing to replace".into());
         }
@@ -1492,9 +1509,16 @@ impl Search {
         Ok(paths.into_iter().collect())
     }
 
+    /// The matches a replacement changes.
+    fn chosen(&self) -> impl Iterator<Item = &FileMatch> {
+        self.matches
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !self.omitted.contains(index))
+            .map(|(_, found)| found)
+    }
+
     /// One file's change, `None` when the replacement leaves it as it is.
-    /// The window searches literally and ignores case, so the replacement
-    /// does too.
     pub fn plan_file(
         &self,
         replacement: &str,
@@ -1502,19 +1526,13 @@ impl Search {
         revision: &str,
         text: &str,
     ) -> Result<Option<Replacement>, String> {
-        let found: Vec<_> = self.matches.iter().filter(|m| m.path == path).collect();
+        let found: Vec<_> = self.chosen().filter(|m| m.path == path).collect();
         if found.iter().any(|m| m.revision != revision) {
             return Err(format!("{path} changed; search again before replacing"));
         }
         let offsets: Vec<_> = found.iter().map(|m| (m.start, m.end)).collect();
         let after = herdr::api::replace::replaced_text(
-            &herdr::api::replace::ReplaceQuery {
-                query: &self.query,
-                regex: false,
-                case_sensitive: false,
-                whole_word: false,
-                replacement,
-            },
+            &self.conditions.replace_query(replacement),
             text,
             &offsets,
         )?;
@@ -1558,6 +1576,21 @@ pub struct ReplacePlan {
 impl ReplacePlan {
     pub fn ready(&self) -> bool {
         self.waiting.is_empty() && self.error.is_none()
+    }
+
+    /// Takes one file read for the plan. Why only a file still waited for:
+    /// a preview started again under the same search generation, after
+    /// matches were chosen again, still gets the earlier preview's replies,
+    /// and taking them too would list a file twice.
+    pub fn take_read(&mut self, search: &Search, path: &str, revision: &str, text: &str) {
+        if !self.waiting.remove(path) {
+            return;
+        }
+        match search.plan_file(&self.replacement, path, revision, text) {
+            Ok(Some(file)) => self.files.push(file),
+            Ok(None) => {}
+            Err(error) => self.error = Some(error),
+        }
     }
 }
 
@@ -1682,6 +1715,9 @@ pub struct Model {
     /// holds it, and keeps it while the tab is closed.
     pub memo_open: bool,
     pub search: Search,
+    /// The switches the next search runs with; its text comes from the
+    /// inputs.
+    pub search_switches: SearchConditions,
     /// Files open in preview tabs, in the order they were opened.
     pub previews: Vec<String>,
     /// A replacement of the search's matches being prepared.
@@ -1707,8 +1743,19 @@ impl Model {
                 generation: self.search.generation,
                 ..Search::default()
             },
+            search_switches: self.search_switches.clone(),
             ..Model::default()
         }
+    }
+
+    /// Leaves match `index` out of the replacement, or takes it back in.
+    /// Why the prepared replacement is dropped: it was read with the old
+    /// choice, and applying it would change what was just left out.
+    pub fn toggle_match(&mut self, index: usize) {
+        if !self.search.omitted.remove(&index) {
+            self.search.omitted.insert(index);
+        }
+        self.replace = None;
     }
 
     pub fn main_tab(&self) -> MainTab {
@@ -2454,7 +2501,10 @@ mod tests {
 
     fn searched(matches: Vec<FileMatch>) -> Search {
         Search {
-            query: "foo".into(),
+            conditions: SearchConditions {
+                query: "foo".into(),
+                ..SearchConditions::default()
+            },
             matches,
             ..Search::default()
         }
@@ -2747,7 +2797,7 @@ mod tests {
             ..Model::default()
         };
         model.search.generation = 7;
-        model.search.query = "fn".into();
+        model.search.conditions.query = "fn".into();
         model.status = "old".into();
         let next = model.for_another_machine();
         assert_eq!(next.layer, Layer::Files);
@@ -2755,7 +2805,7 @@ mod tests {
             next.search.generation, 7,
             "the server drops a search older than one it has seen"
         );
-        assert!(next.search.query.is_empty());
+        assert!(next.search.conditions.query.is_empty());
         assert!(next.status.is_empty());
     }
 
@@ -3207,6 +3257,87 @@ mod tests {
             plan.lines,
             [(2, Some("foo".to_owned()), Some("bar".to_owned()))]
         );
+    }
+
+    #[test]
+    fn a_left_out_match_stays_and_a_file_with_none_chosen_is_not_read() {
+        let mut search = searched(vec![
+            found("/r/a", "7", 0, 3),
+            found("/r/a", "7", 4, 7),
+            found("/r/b", "1", 0, 3),
+        ]);
+        search.omitted.insert(0);
+        search.omitted.insert(2);
+        assert_eq!(search.replace_paths().unwrap(), ["/r/a"]);
+        let plan = search
+            .plan_file("bar", "/r/a", "7", "foo foo")
+            .unwrap()
+            .expect("a change");
+        assert_eq!(plan.after.text, "foo bar");
+        search.omitted.insert(1);
+        assert!(
+            search.replace_paths().is_err(),
+            "nothing is left to replace"
+        );
+    }
+
+    #[test]
+    fn a_file_read_twice_for_one_preview_is_listed_once() {
+        let search = searched(vec![found("/r/a", "1", 0, 3)]);
+        let mut plan = ReplacePlan {
+            replacement: "bar".into(),
+            waiting: ["/r/a".to_owned()].into(),
+            ..ReplacePlan::default()
+        };
+        plan.take_read(&search, "/r/a", "1", "foo");
+        plan.take_read(&search, "/r/a", "1", "foo");
+        assert_eq!(plan.files.len(), 1);
+        assert!(plan.ready());
+    }
+
+    #[test]
+    fn leaving_matches_out_needs_every_match_shown() {
+        let many: Vec<_> = (0..=SHOWN_MATCHES)
+            .map(|index| found(&format!("/r/{index}"), "1", 0, 3))
+            .collect();
+        let mut search = searched(many);
+        assert!(search.replace_paths().is_ok(), "every match is replaced");
+        search.omitted.insert(0);
+        assert!(search.replace_paths().is_err());
+        search.matches.pop();
+        assert!(search.replace_paths().is_ok());
+    }
+
+    #[test]
+    fn a_replacement_finds_matches_under_the_conditions_they_were_found_with() {
+        let mut search = searched(vec![found("/r/a", "7", 0, 3), found("/r/a", "7", 4, 7)]);
+        search.conditions = SearchConditions {
+            query: "f(o+)".into(),
+            regex: true,
+            case_sensitive: true,
+            ..SearchConditions::default()
+        };
+        let plan = search
+            .plan_file("b$1", "/r/a", "7", "foo foo Foo")
+            .unwrap()
+            .expect("a change");
+        assert_eq!(plan.after.text, "boo boo Foo");
+    }
+
+    #[test]
+    fn choosing_matches_again_drops_the_prepared_replacement() {
+        let mut model = Model {
+            search: searched(vec![found("/r/a", "7", 0, 3)]),
+            replace: Some(ReplacePlan::default()),
+            ..Model::default()
+        };
+        model.toggle_match(0);
+        assert!(model.search.omitted.contains(&0));
+        assert!(model.replace.is_none());
+        model.replace = Some(ReplacePlan::default());
+        model.toggle_match(0);
+        assert!(model.search.omitted.is_empty());
+        assert!(model.replace.is_none());
     }
 
     #[test]

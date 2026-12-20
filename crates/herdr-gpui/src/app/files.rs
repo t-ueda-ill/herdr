@@ -866,6 +866,7 @@ impl HerdrApp {
                 Prompt::NewFile(_) => "New file name",
                 Prompt::NewFolder(_) => "New folder name",
                 Prompt::Rename(_) => "Rename to",
+                Prompt::SaveSearch => "Save search as",
                 Prompt::RenameTab(..)
                 | Prompt::RenameSpace(..)
                 | Prompt::RenamePane(..)
@@ -1045,7 +1046,7 @@ impl HerdrApp {
                     .overflow_hidden()
                     .child(root),
             )
-            .child(div().px_2().child(Input::new(&self.search_input).small()))
+            .child(self.render_search_fields(cx))
             .child(toolbar)
             .children(prompt)
             .children(upload_choice)

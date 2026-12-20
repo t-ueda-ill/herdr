@@ -76,6 +76,13 @@ pub(super) struct ClientChromePreferences {
         skip_serializing_if = "LayoutSizes::is_empty"
     )]
     pub(super) layout_sizes: LayoutSizes,
+    /// Content searches saved under a name, and the recent ones.
+    #[serde(
+        default,
+        deserialize_with = "super::investigation::lenient",
+        skip_serializing_if = "crate::api::search::SearchMemory::is_empty"
+    )]
+    pub(super) search_memory: crate::api::search::SearchMemory,
 }
 
 pub(super) type LayoutSizes =

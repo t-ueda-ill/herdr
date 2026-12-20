@@ -95,6 +95,20 @@ impl ClientShellState {
         label: &str,
         outcome: &mut ClientShellInput,
     ) -> bool {
+        // Why before every other label: a saved search may be named like one.
+        if let Some(tab) = self.investigation_mut() {
+            if matches!(
+                tab.dialog,
+                Some(Dialog::Menu {
+                    target: MenuTarget::SavedSearches,
+                    ..
+                })
+            ) {
+                tab.dialog = None;
+                self.investigation_run_saved_search(label, outcome);
+                return true;
+            }
+        }
         // Why before the host-only guard below: downloading works in every
         // location, so it must not say "not available inside ...".
         if label == DOWNLOAD_ITEM {
@@ -227,6 +241,19 @@ impl ClientShellState {
                 tab.regex = !tab.regex;
                 tab.schedule_search();
             }
+            SAVE_SEARCH => {
+                if tab.query.as_str().trim().is_empty() {
+                    tab.notice = "type a search before saving it".into();
+                } else {
+                    tab.dialog = Some(Dialog::Input {
+                        title: "Save search as".into(),
+                        input: TextEditor::default(),
+                        purpose: InputPurpose::SaveSearch,
+                        sources: Vec::new(),
+                    });
+                }
+            }
+            SAVED_SEARCHES => self.investigation_open_saved_searches(),
             TOGGLE_CASE => {
                 tab.case_sensitive = !tab.case_sensitive;
                 tab.schedule_search();
@@ -626,5 +653,124 @@ impl ClientShellState {
             PendingEndpointKind::Investigation(FileRequest::Preview { id }),
             outcome,
         );
+    }
+}
+
+impl ClientShellState {
+    /// Puts the tab's search first among the recent ones.
+    pub(in crate::client::shell) fn investigation_remember_search(
+        &mut self,
+        outcome: &mut ClientShellInput,
+    ) {
+        let Some(tab) = self.investigation_mut() else {
+            return;
+        };
+        tab.recent_at = None;
+        let conditions = tab.conditions();
+        self.persist_search_memory(|memory| memory.remember(&conditions), outcome);
+    }
+
+    /// Shows the recent search one step older or newer in the fields.
+    pub(in crate::client::shell) fn investigation_step_recent(&mut self, older: bool) {
+        let Some((at, shown)) = self
+            .investigation()
+            .map(|tab| (tab.recent_at, tab.conditions()))
+        else {
+            return;
+        };
+        let next = self.search_memory.step_recent(at, &shown, older);
+        let conditions = next.and_then(|index| self.search_memory.recent.get(index).cloned());
+        let Some(tab) = self.investigation_mut() else {
+            return;
+        };
+        tab.recent_at = next;
+        // Why the fields stay when stepping past the newest: what was typed
+        // before stepping is not kept, and clearing it would lose the last
+        // search shown.
+        if let Some(conditions) = conditions {
+            tab.apply_conditions(&conditions);
+        }
+    }
+
+    pub(in crate::client::shell) fn investigation_save_search(
+        &mut self,
+        name: &str,
+        outcome: &mut ClientShellInput,
+    ) {
+        let Some(conditions) = self.investigation().map(Investigation::conditions) else {
+            return;
+        };
+        let Some(tab) = self.investigation_mut() else {
+            return;
+        };
+        if name.trim().is_empty() {
+            tab.notice = "a saved search needs a name".into();
+            return;
+        }
+        tab.notice = format!("saved search \"{}\"", name.trim());
+        self.persist_search_memory(
+            |memory| {
+                memory.save(name, &conditions);
+            },
+            outcome,
+        );
+    }
+
+    fn investigation_open_saved_searches(&mut self) {
+        self.reload_search_memory();
+        let names: Vec<String> = self
+            .search_memory
+            .saved
+            .iter()
+            .map(|kept| kept.name.clone())
+            .collect();
+        let Some(tab) = self.investigation_mut() else {
+            return;
+        };
+        if names.is_empty() {
+            tab.notice = "no saved searches yet".into();
+            return;
+        }
+        tab.saved_searches = names;
+        tab.notice = "Enter runs · Del forgets".into();
+        tab.dialog = Some(Dialog::menu(
+            MenuTarget::SavedSearches,
+            MenuPlacement::Header,
+        ));
+    }
+
+    fn investigation_run_saved_search(&mut self, name: &str, outcome: &mut ClientShellInput) {
+        let Some(conditions) = self.search_memory.named(name).cloned() else {
+            return;
+        };
+        let Some(tab) = self.investigation_mut() else {
+            return;
+        };
+        tab.apply_conditions(&conditions);
+        tab.focus = Focus::Results;
+        tab.notice = String::new();
+        self.investigation_remember_search(outcome);
+    }
+
+    pub(in crate::client::shell) fn investigation_forget_saved_search(
+        &mut self,
+        name: Option<String>,
+        outcome: &mut ClientShellInput,
+    ) {
+        let Some(name) = name else {
+            return;
+        };
+        self.persist_search_memory(|memory| memory.forget(&name), outcome);
+        let Some(tab) = self.investigation_mut() else {
+            return;
+        };
+        tab.saved_searches.retain(|kept| *kept != name);
+        if tab.saved_searches.is_empty() {
+            tab.dialog = None;
+            tab.notice = "no saved searches yet".into();
+        } else if let Some(Dialog::Menu { selected, .. }) = tab.dialog.as_mut() {
+            *selected = (*selected).min(tab.saved_searches.len() - 1);
+        }
+        outcome.repaint = true;
     }
 }

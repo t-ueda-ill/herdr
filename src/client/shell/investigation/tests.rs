@@ -3910,7 +3910,7 @@ mod hover {
             Some(Dialog::menu(target, MenuPlacement::Selection));
     }
 
-    fn shown_labels(state: &ClientShellState) -> Vec<&'static str> {
+    fn shown_labels(state: &ClientShellState) -> Vec<String> {
         let tab = state.investigation().unwrap();
         let labels = tab.menu_labels(
             state.workbench.placement.presentation,
@@ -3920,7 +3920,7 @@ mod hover {
             .investigation_hits
             .menu
             .iter()
-            .map(|(_, index)| labels[*index])
+            .map(|(_, index)| labels[*index].clone())
             .collect()
     }
 
@@ -3973,7 +3973,9 @@ mod hover {
             shown_labels(&state),
             MenuTarget::Directory.labels(false, FilesPresentation::Full, FilesDock::Left)
         );
-        assert!(shown_labels(&state).contains(&DOWNLOAD_ITEM));
+        assert!(shown_labels(&state)
+            .iter()
+            .any(|label| label == DOWNLOAD_ITEM));
     }
 
     #[test]
@@ -7325,5 +7327,190 @@ mod tree_scroll {
             .rows
             .iter()
             .any(|(_, index)| *index == selected));
+    }
+}
+
+mod saved_searches {
+    use super::*;
+    use crate::api::search::SearchConditions;
+    use crossterm::event::KeyModifiers as M;
+
+    fn with_preferences(name: &str) -> (ClientShellState, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!(
+            "herdr-saved-searches-{name}-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let mut state = state();
+        state.config.preferences_path = Some(path.clone());
+        (state, path)
+    }
+
+    fn type_query(state: &mut ClientShellState, text: &str) {
+        let tab = state.investigation_mut().unwrap();
+        tab.focus = Focus::Query;
+        tab.query.clear();
+        state.insert_investigation_text(text);
+    }
+
+    fn query(text: &str) -> SearchConditions {
+        SearchConditions {
+            query: text.into(),
+            ..SearchConditions::default()
+        }
+    }
+
+    #[test]
+    fn enter_in_a_search_field_remembers_the_search_and_up_and_down_step_through_them() {
+        let mut state = state();
+        type_query(&mut state, "old");
+        press(&mut state, KeyCode::Enter, M::empty());
+        type_query(&mut state, "new");
+        state.investigation_mut().unwrap().regex = true;
+        press(&mut state, KeyCode::Enter, M::empty());
+        assert_eq!(state.search_memory.recent.len(), 2);
+
+        type_query(&mut state, "typed");
+        state.investigation_mut().unwrap().regex = false;
+        press(&mut state, KeyCode::Up, M::empty());
+        let tab = state.investigation().unwrap();
+        assert_eq!(tab.query.as_str(), "new");
+        assert!(tab.regex, "the switches come back with the text");
+        press(&mut state, KeyCode::Up, M::empty());
+        press(&mut state, KeyCode::Up, M::empty());
+        assert_eq!(state.investigation().unwrap().query.as_str(), "old");
+        press(&mut state, KeyCode::Down, M::empty());
+        assert_eq!(state.investigation().unwrap().query.as_str(), "new");
+        press(&mut state, KeyCode::Down, M::empty());
+        assert_eq!(state.investigation().unwrap().recent_at, None);
+    }
+
+    #[test]
+    fn typing_in_a_search_field_remembers_nothing_until_enter() {
+        let mut state = state();
+        type_query(&mut state, "fo");
+        state.insert_investigation_text("o");
+        assert!(state.search_memory.recent.is_empty());
+    }
+
+    #[test]
+    fn a_search_saved_under_a_name_is_still_there_after_a_restart() {
+        let (mut state, path) = with_preferences("restart");
+        type_query(&mut state, "TODO");
+        state.investigation_mut().unwrap().include = TextEditor::from("*.rs");
+        state.investigation_menu_action(SAVE_SEARCH, &mut ClientShellInput::default());
+        assert!(matches!(
+            state.investigation().unwrap().dialog,
+            Some(Dialog::Input {
+                purpose: InputPurpose::SaveSearch,
+                ..
+            })
+        ));
+        state.compose(120, 32).expect("the name field draws");
+        state.insert_investigation_text("todos");
+        press(&mut state, KeyCode::Enter, M::empty());
+
+        let restarted = ClientShellState::new(
+            ClientShellConfig::from_config(&Config::default()).with_preferences_path(path.clone()),
+        );
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            restarted.search_memory.named("todos"),
+            Some(&SearchConditions {
+                include: "*.rs".into(),
+                ..query("TODO")
+            })
+        );
+    }
+
+    #[test]
+    fn another_clients_saved_search_survives_this_clients_writes() {
+        let (mut first, path) = with_preferences("two-clients");
+        let mut second = state();
+        second.config.preferences_path = Some(path.clone());
+
+        type_query(&mut first, "TODO");
+        first.investigation_save_search("todos", &mut ClientShellInput::default());
+        second.persist_chrome_preferences(&mut ClientShellInput::default());
+        type_query(&mut second, "fixme");
+        press(&mut second, KeyCode::Enter, M::empty());
+
+        let on_disk = super::super::super::preferences::load(&path)
+            .unwrap()
+            .search_memory;
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(on_disk.named("todos"), Some(&query("TODO")));
+        assert_eq!(on_disk.recent, [query("fixme")]);
+    }
+
+    #[test]
+    fn saving_an_empty_search_asks_for_a_search_first() {
+        let mut state = state();
+        state.investigation_menu_action(SAVE_SEARCH, &mut ClientShellInput::default());
+        let tab = state.investigation().unwrap();
+        assert!(tab.dialog.is_none());
+        assert!(!tab.notice.is_empty());
+    }
+
+    #[test]
+    fn a_saved_search_runs_from_its_menu_and_delete_forgets_it() {
+        let mut state = state();
+        state.search_memory.save(
+            "fixme",
+            &SearchConditions {
+                whole_word: true,
+                ..query("FIXME")
+            },
+        );
+        state.search_memory.save("todo", &query("TODO"));
+        state.investigation_menu_action(SAVED_SEARCHES, &mut ClientShellInput::default());
+        assert_eq!(
+            state
+                .investigation()
+                .unwrap()
+                .menu_labels(FilesPresentation::Full, FilesDock::Left),
+            ["fixme", "todo"]
+        );
+        state.compose(120, 32).expect("the list draws");
+        assert_eq!(state.investigation_hits.menu.len(), 2, "one row per name");
+
+        press(&mut state, KeyCode::Delete, M::empty());
+        assert_eq!(state.search_memory.named("fixme"), None);
+        assert_eq!(
+            state
+                .investigation()
+                .unwrap()
+                .menu_labels(FilesPresentation::Full, FilesDock::Left),
+            ["todo"]
+        );
+
+        press(&mut state, KeyCode::Enter, M::empty());
+        let tab = state.investigation().unwrap();
+        assert!(tab.dialog.is_none());
+        assert!(tab.content_search);
+        assert_eq!(tab.query.as_str(), "TODO");
+        assert!(tab.search_due.is_some(), "the search runs again");
+        assert_eq!(state.search_memory.recent, [query("TODO")]);
+    }
+
+    #[test]
+    fn a_saved_search_named_like_a_menu_item_runs_the_search() {
+        let mut state = state();
+        state.search_memory.save(COPY_PATH, &query("x"));
+        state.investigation_menu_action(SAVED_SEARCHES, &mut ClientShellInput::default());
+
+        let outcome = press(&mut state, KeyCode::Enter, M::empty());
+
+        assert_eq!(state.investigation().unwrap().query.as_str(), "x");
+        assert!(outcome.actions.is_empty(), "no path was copied");
+    }
+
+    #[test]
+    fn with_nothing_saved_the_menu_says_so_instead_of_opening() {
+        let mut state = state();
+        state.investigation_menu_action(SAVED_SEARCHES, &mut ClientShellInput::default());
+        let tab = state.investigation().unwrap();
+        assert!(tab.dialog.is_none());
+        assert!(!tab.notice.is_empty());
     }
 }
