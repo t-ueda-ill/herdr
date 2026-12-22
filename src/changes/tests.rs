@@ -462,6 +462,21 @@ fn without_a_snapshot_the_list_starts_where_the_branch_left_the_default_branch()
 }
 
 #[test]
+fn on_the_default_branch_commits_the_remote_has_not_are_listed() {
+    for backend in Backend::all() {
+        let repo = Repo::with_commit();
+        repo.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        repo.write("unpushed.txt", "x\n");
+        repo.commit();
+
+        let list = backend.list(repo.dir(), None).unwrap();
+
+        assert_eq!(list.since, ChangesSince::BranchStart);
+        assert_eq!(list.files.len(), 1);
+    }
+}
+
+#[test]
 fn on_the_default_branch_the_list_starts_at_the_last_commit() {
     for backend in Backend::all() {
         let repo = Repo::with_commit();
@@ -763,16 +778,16 @@ fn snapshots_are_private_to_the_user() {
     }
 }
 
+/// As when a container has the host's repository at another path.
 #[test]
-fn a_diff_is_read_after_another_place_stored_its_own_object_path() {
+fn a_diff_is_read_after_the_repository_moved() {
     for backend in Backend::all() {
-        let repo = Repo::with_commit();
+        let mut repo = Repo::with_commit();
         repo.write("kept.txt", "one\ntwo\n");
         let list = backend.list(repo.dir(), None).unwrap();
-        repo.write(
-            ".git/herdr/changes/t_1/info/alternates",
-            "/work/.git/objects\n",
-        );
+        let moved = repo.0.with_extension("moved");
+        std::fs::rename(&repo.0, &moved).unwrap();
+        repo.0 = moved;
 
         let diff = backend.diff(repo.dir(), &list, "kept.txt", None).unwrap();
 

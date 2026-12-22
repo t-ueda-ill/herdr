@@ -276,19 +276,28 @@ impl Session<'_> {
         std::fs::write(own.join("config"), config).map_err(failure)
     }
 
-    /// Lets Git read the repository's own objects beside the snapshots. Why
-    /// before each read: a container can see the same repository elsewhere and
-    /// leave its own path here.
+    /// Lets Git read the repository's own objects beside the snapshots.
     fn link_objects(&self) -> Result<(), Failure> {
         // Why a file and not the variable: the variable splits paths at `:`.
-        let objects = self.repository.objects.display().to_string();
-        let objects = if cfg!(windows) {
-            objects.replace('\\', "/")
+        let objects = if self.repository.foreign {
+            let objects = self.repository.objects.display().to_string();
+            if cfg!(windows) {
+                objects.replace('\\', "/")
+            } else {
+                objects
+            }
         } else {
-            objects
+            // Why relative: a container can see the same repository elsewhere,
+            // and each side would replace the path of the other.
+            "../../../objects".to_owned()
         };
+        let objects = format!("{objects}\n").into_bytes();
         let alternates = self.folder.join("info").join("alternates");
-        std::fs::write(alternates, format!("{objects}\n")).map_err(failure)
+        // Why not always: a Git that runs now would read a half-written file.
+        if std::fs::read(&alternates).is_ok_and(|found| found == objects) {
+            return Ok(());
+        }
+        std::fs::write(alternates, objects).map_err(failure)
     }
 
     fn mark_used(&self) -> Result<(), Failure> {
@@ -538,7 +547,6 @@ pub(crate) fn diff(query: &DiffQuery<'_>, deadline: Instant) -> Result<Diff, Fai
         if !session.folder.is_dir() {
             continue;
         }
-        session.link_objects()?;
         if !session.has_tree(query.now)? || !session.has_tree(query.base)? {
             continue;
         }

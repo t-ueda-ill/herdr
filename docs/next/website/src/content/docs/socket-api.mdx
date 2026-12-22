@@ -795,11 +795,12 @@ or not, in the same form for local, ssh, and container panes. Name one of
 | `since` | `base` |
 | --- | --- |
 | `task_start` | The work tree when the task was sent, with its uncommitted and untracked files |
-| `branch_start` | Where the branch left the default branch |
+| `branch_start` | Where the branch left the default branch, taken from the remote when there is one |
 | `head` | The last commit |
 
 A `pane_id` request, or a task whose start was not recorded, uses `branch_start`,
-or `head` on the default branch. For such a task, `since_reason` tells why.
+or `head` when the branch has no commits of its own. Commits on the default
+branch that the remote does not have count as its own. For such a task, `since_reason` tells why.
 Herdr records the start without delaying the prompt, and drops a record that
 takes longer than 3 seconds. An edit made before the record is complete can
 count as part of the start.

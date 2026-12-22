@@ -85,9 +85,16 @@ prepare_own_git_dir() {{
     printf '[core]\nrepositoryformatversion = 0\n'
   fi > "$own/config"
 }}
-# Lets Git read the repository's own objects beside the snapshots. Why before
-# each read: a host can see the same repository elsewhere and leave its path.
-link_objects() {{ printf '%s\n' "$common/objects" > "$folder/info/alternates"; }}
+# Lets Git read the repository's own objects beside the snapshots.
+link_objects() {{
+  # Why relative: a host can see the same repository elsewhere, and each side
+  # would replace the path of the other.
+  objects=../../../objects
+  [ "$trust" = 1 ] && objects=$common/objects
+  # Why not always: a Git that runs now would read a half-written file.
+  [ "$(cat "$folder/info/alternates" 2>/dev/null)" = "$objects" ] ||
+    printf '%s\n' "$objects" > "$folder/info/alternates"
+}}
 # Runs Git into $index.out, at most $1 bytes. Why a file: a pipe hides Git's
 # failure, and by then the answer would already say it worked.
 compared() {{
@@ -104,7 +111,6 @@ if [ "$3" = diff ]; then
     folder=$stores/$prefix$store
     index=$folder/index.$$
     [ -d "$folder" ] || continue
-    link_objects || fail "cannot write to $stores"
     s cat-file -e "$7^{{tree}}" 2>/dev/null && s cat-file -e "$6^{{tree}}" 2>/dev/null || continue
     : > "$folder/used"
     if [ -n "$9" ]; then set -- "$6" "$7" -- "$8" "$9"; else set -- "$6" "$7" -- "$8"; fi
