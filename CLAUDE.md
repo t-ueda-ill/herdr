@@ -4,8 +4,10 @@ Terminal based agent runtime for coding agents.
 
 `AGENTS.md` is the full rule set and stays aligned with upstream. This file is
 the always-loaded part for Claude Code. Rules here are taken from `AGENTS.md`
-and adapted to the fork only under "Fork workflow"; when the two differ
-anywhere else, `AGENTS.md` wins and this file needs a fix.
+and adapted to the fork: "Fork workflow" replaces the maintainer workflow, the
+fork owner stands in wherever `AGENTS.md` names Can, and preview-channel
+wording is dropped. When the two differ in any other way, `AGENTS.md` wins and
+this file needs a fix.
 
 ## Read the matching `AGENTS.md` section before these tasks
 
