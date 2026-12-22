@@ -812,6 +812,9 @@ impl AnotherOwner {
     fn new(state: &Path) -> Self {
         std::env::set_var("XDG_STATE_HOME", state);
         std::env::set_var("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+        // Why: a machine's config can trust every repository, as CI runners do.
+        std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
         Self
     }
 }
@@ -821,6 +824,8 @@ impl Drop for AnotherOwner {
     fn drop(&mut self) {
         std::env::remove_var("XDG_STATE_HOME");
         std::env::remove_var("GIT_TEST_ASSUME_DIFFERENT_OWNER");
+        std::env::remove_var("GIT_CONFIG_GLOBAL");
+        std::env::remove_var("GIT_CONFIG_NOSYSTEM");
     }
 }
 
@@ -975,4 +980,19 @@ fn a_linked_state_folder_is_refused_for_a_repository_of_another_user() {
             "{message}"
         );
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_with_an_extended_path_prefix_is_read() {
+    let repo = Repo::with_commit();
+    repo.write("new.txt", "x\n");
+    let extended = std::fs::canonicalize(&repo.0).unwrap();
+    let dir = extended.to_str().unwrap();
+    assert!(dir.starts_with(r"\\?\"), "{dir}");
+
+    let list = Backend::Host.list(dir, None).unwrap();
+
+    assert_eq!(list.files.len(), 1);
+    Backend::Host.diff(dir, &list, "new.txt", None).unwrap();
 }

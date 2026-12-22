@@ -133,9 +133,10 @@ impl Repository {
         };
         let top = ask("--show-toplevel")?;
         let git_dir = PathBuf::from(ask("--absolute-git-dir")?);
-        let common = Path::new(dir).join(ask("--git-common-dir")?);
-        // Why absolute: Git resolves a relative alternate against the store. Why
-        // not canonical: on Windows that adds a `\\?\` prefix Git cannot read.
+        // Why the plain form: on Windows Git opens no index or object folder
+        // whose path has the `\\?\` prefix.
+        let plain = crate::platform::plugin_runtime_path(Path::new(dir));
+        let common = plain.join(ask("--git-common-dir")?);
         let common = std::path::absolute(common).map_err(failure)?;
         if top.is_empty() {
             return Err(not_a_repository(dir));
