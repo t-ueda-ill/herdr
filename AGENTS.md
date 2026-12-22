@@ -258,9 +258,10 @@ Do not use GitHub closing keywords like `fixes #<issue-number>`, `closes #<issue
 
 ## Release Channels (t-ueda-ill/herdr fork)
 
-This fork publishes stable releases only. Upstream's preview/stable promotion
-workflows, `just preview`, `just release*`, and `scripts/release.py` were
-removed. `herdr channel set preview` is rejected.
+This fork publishes stable releases only. It has no preview/stable promotion
+workflows, no `just preview` or `just release` recipes, and no
+`scripts/release.py`; `just release-docs-check` is the only `release` recipe.
+`herdr channel set preview` is rejected.
 
 Release procedure:
 
