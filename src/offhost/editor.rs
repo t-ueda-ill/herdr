@@ -68,6 +68,15 @@ takes_line() {
   esac
 }
 at_line() { [ -n "$open_line" ] && takes_line "$1"; }
+ascii_locale() {
+  if command -v locale >/dev/null 2>&1; then
+    case $(locale charmap 2>/dev/null) in
+      ANSI_X3.4-*|US-ASCII|ASCII|646) return 0 ;;
+      *) return 1 ;;
+    esac
+  fi
+  case ${LC_ALL:-${LC_CTYPE:-${LANG-}}} in ''|C|POSIX) return 0 ;; *) return 1 ;; esac
+}
 if [ "$open_mode" = pager ]; then
   open_pager=$PAGER
   if [ -z "$open_pager" ]; then
@@ -80,6 +89,9 @@ if [ "$open_mode" = pager ]; then
   case "${open_program##*/}" in
     less)
       open_wait=
+      if [ -z "${LESSCHARSET-}${LESSCHARDEF-}" ] && ascii_locale; then
+        LESSCHARSET=utf-8; export LESSCHARSET
+      fi
       if "$open_program" --version </dev/null >/dev/null 2>&1; then open_pager="$open_pager -+F"; fi ;;
   esac
   if at_line "$open_program"; then eval "$open_pager \"+\$open_line\" \"\$open_file\""
@@ -100,6 +112,11 @@ fi"#
 /// and `cat` end at the last line. GNU `less` gets `-+F` so a `LESS=-F` from
 /// the user's profile does not quit on a short file; BusyBox `less` never
 /// quits by itself.
+/// In an ASCII locale, common in containers and ssh sessions, `less` would show
+/// UTF-8 text as `<E3><81>` and ask whether it is a binary file, so it is told
+/// UTF-8. Why `locale charmap` before the variables: a locale that is named but
+/// not installed also ends up ASCII. Why not set `LC_ALL`: no UTF-8 locale name
+/// exists everywhere, and it would replace the user's other settings.
 /// Why `+N` only for named programs: `cat`, `code` and BusyBox's `vi`, `less`
 /// and `more` would open a file called `+N`. BusyBox applets refuse
 /// `--version`, which tells them from the ones that take a line.
@@ -737,6 +754,113 @@ mod tests {
         assert_eq!(editor, "vim|+9|/a b/$(id)'x|");
         assert_eq!(pager, "less|-+F|/a b/$(id)'x|");
         assert_eq!(unknown, "ED|/a b/$(id)'x|");
+    }
+
+    /// The `LESSCHARSET` a fake GNU `less` sees when the open script starts it
+    /// with only `vars` set. `charmap` is what `locale charmap` answers; `None`
+    /// is a system without `locale`.
+    #[cfg(unix)]
+    fn pager_charset(name: &str, charmap: Option<&str>, vars: &[(&str, &str)]) -> String {
+        pager_charset_with("-c", name, charmap, vars)
+    }
+
+    /// [`pager_charset`] with the shell started by `flag` instead of `-c`.
+    #[cfg(unix)]
+    fn pager_charset_with(
+        flag: &str,
+        name: &str,
+        charmap: Option<&str>,
+        vars: &[(&str, &str)],
+    ) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let tools =
+            std::env::temp_dir().join(format!("herdr-charset-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tools);
+        std::fs::create_dir_all(&tools).unwrap();
+        let tool = |name: &str, body: &str| {
+            let path = tools.join(name);
+            std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        tool(
+            "less",
+            "[ \"$1\" = --version ] || printf '%s' \"${LESSCHARSET-unset}\"",
+        );
+        if let Some(charmap) = charmap {
+            tool("locale", &format!("[ \"$1\" = charmap ] && echo {charmap}"));
+        }
+        let output = std::process::Command::new("/bin/sh")
+            .args([flag, OPEN_SCRIPT, "sh", "/f", "", "pager"])
+            .env_clear()
+            .env("PATH", &tools)
+            .envs(vars.iter().copied())
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&tools);
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn less_reads_utf8_where_the_locale_is_ascii() {
+        for charmap in ["ANSI_X3.4-1968", "US-ASCII", "ASCII", "646"] {
+            assert_eq!(
+                pager_charset("ascii", Some(charmap), &[]),
+                "utf-8",
+                "{charmap}"
+            );
+        }
+        // The locale the client sent is not installed there.
+        assert_eq!(
+            pager_charset("ascii", Some("ANSI_X3.4-1968"), &[("LANG", "ja_JP.UTF-8")]),
+            "utf-8"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn less_keeps_a_non_ascii_locale_and_the_users_own_charset() {
+        for charmap in ["UTF-8", "EUC-JP"] {
+            assert_eq!(
+                pager_charset("kept", Some(charmap), &[]),
+                "unset",
+                "{charmap}"
+            );
+        }
+        assert_eq!(
+            pager_charset("kept", Some("US-ASCII"), &[("LESSCHARSET", "latin1")]),
+            "latin1"
+        );
+        assert_eq!(
+            pager_charset("kept", Some("US-ASCII"), &[("LESSCHARDEF", "8bcccb95.")]),
+            "unset"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn less_without_the_locale_command_goes_by_the_locale_variables() {
+        for (vars, expected) in [
+            (&[][..], "utf-8"),
+            (&[("LANG", "C")], "utf-8"),
+            (&[("LANG", "ja_JP.UTF-8"), ("LC_ALL", "POSIX")], "utf-8"),
+            (&[("LANG", "C"), ("LC_CTYPE", "C.UTF-8")], "unset"),
+            (&[("LANG", "ja_JP.eucJP")], "unset"),
+        ] {
+            assert_eq!(pager_charset("nolocale", None, vars), expected, "{vars:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn less_opens_in_a_shell_that_refuses_unset_variables() {
+        for charmap in [Some("US-ASCII"), None] {
+            assert_eq!(
+                pager_charset_with("-uc", "nounset", charmap, &[("PAGER", "less")]),
+                "utf-8",
+                "{charmap:?}"
+            );
+        }
     }
 
     #[cfg(unix)]
