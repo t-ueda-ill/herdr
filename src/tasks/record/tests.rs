@@ -2,6 +2,7 @@ use std::time::{Duration, Instant};
 
 use super::{SavedResult, TaskFile, Unfinished, TASK_FILE_VERSION};
 use crate::api::schema::{AgentStatus, Location, TaskState};
+use crate::changes::TaskBase;
 use crate::tasks::{AgentSnapshot, Effect, NewTask, Now, ResultPlace, TaskId, TaskTable};
 use crate::terminal::TerminalId;
 
@@ -339,4 +340,25 @@ fn invalid_bytes_replaced_past_the_limit_are_cut_and_marked_truncated() {
 
     assert!(saved.text.len() <= super::SAVED_RESULT_LIMIT);
     assert!(saved.truncated);
+}
+
+#[test]
+fn the_recorded_start_comes_back_and_a_pending_one_says_it_was_cut_off() {
+    let mut table = TaskTable::default();
+    let recorded = completed(&mut table, task("a", "one"));
+    let pending = completed(&mut table, task("b", "two"));
+    let base = TaskBase::Recorded {
+        top: "/repo".into(),
+        tree: "aa".into(),
+    };
+    table.set_base(recorded, base.clone());
+    table.set_base(pending, TaskBase::Pending);
+
+    let table = reload(&table);
+
+    assert_eq!(table.get(recorded).unwrap().base, Some(base));
+    assert!(matches!(
+        table.get(pending).unwrap().base,
+        Some(TaskBase::Missing { .. })
+    ));
 }

@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 pub mod agent_usage;
 pub mod agents;
 pub mod assist;
+pub mod changes;
 pub mod commands;
 pub mod common;
 pub mod containers;
@@ -32,6 +33,7 @@ pub mod worktrees;
 pub use agent_usage::*;
 pub use agents::*;
 pub use assist::*;
+pub use changes::*;
 pub use commands::*;
 pub use common::*;
 pub use containers::*;
@@ -236,6 +238,8 @@ operations::define_operations! {
     AgentReportUsage(AgentReportUsageParams) => "agent.report_usage", false, false;
     RecordingStart(RecordingStartParams) => "recording.start", true, true;
     RecordingStop(RecordingStopParams) => "recording.stop", true, true;
+    ChangesList(ChangesListParams) => "changes.list", false, false;
+    ChangesDiff(ChangesDiffParams) => "changes.diff", false, false;
 }
 
 #[cfg(test)]

@@ -2161,6 +2161,73 @@
           ],
           "type": "object"
         },
+        "ChangesDiffParams": {
+          "description": "`changes.diff`: one file between the two points a `changes.list` returned.",
+          "properties": {
+            "base": {
+              "description": "`base` of the `changes.list` answer.",
+              "type": "string"
+            },
+            "now": {
+              "description": "`now` of the `changes.list` answer.",
+              "type": "string"
+            },
+            "old_path": {
+              "description": "`old_path` of a renamed file; without it the file is shown as added.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "`path` of the file, below the work tree's top directory.",
+              "type": "string"
+            },
+            "task_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "trust_repository": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "base",
+            "now",
+            "path"
+          ],
+          "type": "object"
+        },
+        "ChangesListParams": {
+          "description": "`changes.list`: what changed in a work tree since an agent was asked, or\nsince its branch left the default branch. Names one of `task_id` and\n`pane_id`.",
+          "properties": {
+            "pane_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "task_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "trust_repository": {
+              "description": "Read a repository that belongs to another user.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
         "ClientShellSurfaceSetParams": {
           "description": "Updates whether the requesting client shell receives and controls pane presentation.",
           "properties": {
@@ -9285,6 +9352,38 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "changes.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/ChangesListParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "changes.diff",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/ChangesDiffParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -9888,6 +9987,153 @@
             "path"
           ],
           "type": "object"
+        },
+        "ChangeSet": {
+          "properties": {
+            "base": {
+              "type": "string"
+            },
+            "files": {
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/ChangedFile"
+              },
+              "type": "array"
+            },
+            "location": {
+              "$ref": "#/schemas/success_response/$defs/Location"
+            },
+            "not_compared": {
+              "description": "Untracked files that are too large or cannot be read, names that are\nnot UTF-8, and files Git stopped listing but that still exist.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "now": {
+              "type": "string"
+            },
+            "shared_with": {
+              "description": "Tasks that ran in the same work tree at the same time, so their edits\nare in this list too.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "since": {
+              "$ref": "#/schemas/success_response/$defs/ChangesSince"
+            },
+            "since_reason": {
+              "description": "Why a task's own start could not be used.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "top": {
+              "description": "The work tree's top directory on `location`.",
+              "type": "string"
+            },
+            "truncated": {
+              "description": "`files` or `not_compared` was cut at its limit.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "location",
+            "top",
+            "base",
+            "now",
+            "since",
+            "files"
+          ],
+          "type": "object"
+        },
+        "ChangedFile": {
+          "properties": {
+            "added": {
+              "description": "Lines; absent for a binary file.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "binary": {
+              "type": "boolean"
+            },
+            "deleted": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "old_path": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "path": {
+              "description": "Below `top`.",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/schemas/success_response/$defs/ChangedFileStatus"
+            }
+          },
+          "required": [
+            "path",
+            "status"
+          ],
+          "type": "object"
+        },
+        "ChangedFileStatus": {
+          "oneOf": [
+            {
+              "enum": [
+                "added",
+                "modified",
+                "deleted",
+                "renamed",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "type_changed",
+              "description": "For example a file that became a symlink.",
+              "type": "string"
+            }
+          ]
+        },
+        "ChangesSince": {
+          "description": "Which moment `base` is.",
+          "oneOf": [
+            {
+              "enum": [
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "task_start",
+              "description": "The work tree as it was when the task was sent.",
+              "type": "string"
+            },
+            {
+              "const": "branch_start",
+              "description": "The commit where the branch left the default branch.",
+              "type": "string"
+            },
+            {
+              "const": "head",
+              "description": "The last commit.",
+              "type": "string"
+            }
+          ]
         },
         "ClientWindowTitleReason": {
           "enum": [
@@ -16015,6 +16261,48 @@
               "required": [
                 "type",
                 "accounts"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "changes": {
+                  "$ref": "#/schemas/success_response/$defs/ChangeSet"
+                },
+                "type": {
+                  "const": "changes_list",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "changes"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "diff": {
+                  "description": "Unified diff from `base` to `now`; empty when the file is the same.",
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "truncated": {
+                  "description": "The diff was cut at the size limit.",
+                  "type": "boolean"
+                },
+                "type": {
+                  "const": "changes_diff",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "path",
+                "diff",
+                "truncated"
               ],
               "type": "object"
             }

@@ -112,6 +112,7 @@ Raw socket method names use dot notation:
 | Agent | `agent.list`, `agent.get`, `agent.read`, `agent.explain`, `agent.send_keys`, `agent.prompt`, `agent.wait`, `agent.rename`, `agent.focus`, `agent.start`, `agent.view.set`, `agent.view.clear`, `agent.usage`, `agent.report_usage` |
 | Assist | `assist.products`, `assist.list`, `assist.start`, `assist.refresh` |
 | Task | `task.submit`, `task.get`, `task.list`, `task.wait`, `task.cancel`, `task.result` |
+| Changes | `changes.list`, `changes.diff` |
 | Events | `events.subscribe`, `events.wait` |
 | Recording | `recording.start`, `recording.stop` |
 | Integrations | `integration.list`, `integration.install`, `integration.uninstall` |
@@ -777,6 +778,48 @@ Each agent terminal runs one task at a time; later ones wait in order and go out
 `task.wait` takes `task_id`, optional `until` (a list of states), and optional `timeout_ms`. It answers `task_info` when the task finishes or reaches a state in `until`, and `timeout` when the time runs out first; the task itself keeps going. `task.get` takes `task_id`. `task.list` returns the tasks oldest first; `location` keeps the tasks at that location id, where `ssh:<alias>` also keeps the containers reached through it. `task.cancel` takes `task_id` and works only on a `queued` task; other states return `task_already_sent`. An unknown id returns `task_not_found`. Herdr keeps the last 200 finished tasks and saves the task list to `tasks.json` beside `session.json`, readable by your user only, so finished tasks and their results survive a server restart. A task that had not finished when the server stopped comes back as `lost` with the reason `the server stopped before the task finished`; Herdr does not send it again. When an update replaces the server without stopping the panes, the new server keeps unfinished tasks as they were, because the agents keep running. A retry with the `key` of a kept task still returns that task.
 
 Subscribe to `task.updated` to receive the `task` object on each change.
+
+## Changes
+
+`changes.list` returns every file that changed since a task was sent, committed
+or not, in the same form for local, ssh, and container panes. Name one of
+`task_id` or `pane_id`.
+
+```json
+{"id":"req_1","method":"changes.list","params":{"task_id":"t_12"}}
+{"id":"req_1","result":{"type":"changes_list","changes":{"location":{"id":"local","kind":"host"},"top":"/repo","base":"9f1c…","now":"44ab…","since":"task_start","files":[{"path":"src/new.rs","old_path":"src/old.rs","status":"renamed","added":3,"deleted":1}]}}}
+```
+
+`since` tells what `base` is:
+
+| `since` | `base` |
+| --- | --- |
+| `task_start` | The work tree when the task was sent, with its uncommitted and untracked files |
+| `branch_start` | Where the branch left the default branch |
+| `head` | The last commit |
+
+A `pane_id` request, or a task whose start was not recorded, uses `branch_start`,
+or `head` on the default branch. For such a task, `since_reason` tells why.
+Herdr records the start without delaying the prompt, and drops a record that
+takes longer than 3 seconds. An edit made before the record is complete can
+count as part of the start.
+
+`shared_with` names other tasks that ran in the same work tree at the same time,
+so their edits can be in the list. `not_compared` names untracked files over
+8 MiB, files Herdr could not read, names that are not UTF-8, and files that
+Git stopped listing but that still exist, such as newly ignored ones. `truncated` means that there are more
+files than the list holds. A binary file has `binary` and no line counts.
+
+`changes.diff` returns the unified diff of one file. Send the same `task_id` or
+`pane_id`, `base` and `now` from the list, `path`, and `old_path` for a renamed
+file. The diff matches the list even when the file changed again. When the
+repository no longer holds `base` or `now`, the error is `changes_expired`; ask
+for a new list.
+
+Git refuses a repository that belongs to another user. Set `trust_repository` to
+read it anyway. Herdr keeps the snapshots in `herdr/changes` in the repository's
+Git folder and deletes them after 14 days without use. It does not change your
+index, commits, or files.
 
 ## Agent view queries
 

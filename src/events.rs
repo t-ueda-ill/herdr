@@ -188,6 +188,12 @@ pub enum AppEvent {
         /// The first bytes of the file, one past the copy limit at most.
         result: Result<Vec<u8>, String>,
     },
+    /// The snapshot of the work tree taken when a task was sent.
+    TaskBaseCaptured {
+        task: crate::tasks::TaskId,
+        /// Why there is none, on failure.
+        result: Result<crate::changes::Snapshot, String>,
+    },
     /// Process detection identified an agent before its screen state was confirmed.
     AgentProcessDetected {
         pane_id: PaneId,

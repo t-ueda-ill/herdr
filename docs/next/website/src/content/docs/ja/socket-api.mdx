@@ -108,6 +108,7 @@ herdr pane read w1:p2 --source recent --lines 50
 | エージェント | `agent.list`、`agent.get`、`agent.read`、`agent.explain`、`agent.send_keys`、`agent.prompt`、`agent.wait`、`agent.rename`、`agent.focus`、`agent.start`、`agent.usage`、`agent.report_usage` |
 | アシスト | `assist.products`、`assist.list`、`assist.start`、`assist.refresh` |
 | タスク | `task.submit`、`task.get`、`task.list`、`task.wait`、`task.cancel`、`task.result` |
+| 変更 | `changes.list`、`changes.diff` |
 | イベント | `events.subscribe`、`events.wait` |
 | 記録 | `recording.start`、`recording.stop` |
 | インテグレーション | `integration.list`、`integration.install`、`integration.uninstall` |
@@ -700,6 +701,44 @@ worktree コマンドはライフサイクルイベントも発行します。`w
 `task.wait` は `task_id` と、省略可能な `until`（状態のリスト）と `timeout_ms` を受け取ります。タスクが終わるか `until` の状態になると `task_info` を返し、先に時間が切れると `timeout` を返します。タスク自体は続きます。`task.get` は `task_id` を受け取ります。`task.list` は古い順にタスクを返します。`location` を渡すと、その場所 ID のタスクだけを返します。`ssh:<alias>` はそのホスト経由のコンテナも含みます。`task.cancel` は `task_id` を受け取り、`queued` のタスクにだけ効きます。ほかの状態では `task_already_sent` を返します。不明な ID には `task_not_found` を返します。Herdr は終わったタスクを直近 200 件残し、タスクの一覧を `session.json` と同じフォルダの `tasks.json` に保存します。このファイルは自分のユーザーだけが読めます。そのため、終わったタスクと結果はサーバーを再起動しても残ります。サーバーが止まったときに終わっていなかったタスクは、理由 `the server stopped before the task finished` を持つ `lost` になり、Herdr は送り直しません。更新でペインを止めずにサーバーを入れ替えたときは、エージェントが動き続けるので、新しいサーバーは終わっていないタスクをそのまま引き継ぎます。残っているタスクの `key` で再送すると、そのタスクを返します。
 
 `task.updated` を購読すると、変化のたびに `task` オブジェクトを受け取れます。
+
+## 変更
+
+`changes.list` は、タスクを送ってから変わったファイルを、コミットの有無にかかわらずすべて返します。
+形はローカル、ssh、コンテナのペインで同じです。`task_id` か `pane_id` のどちらか 1 つを指定します。
+
+```json
+{"id":"req_1","method":"changes.list","params":{"task_id":"t_12"}}
+{"id":"req_1","result":{"type":"changes_list","changes":{"location":{"id":"local","kind":"host"},"top":"/repo","base":"9f1c…","now":"44ab…","since":"task_start","files":[{"path":"src/new.rs","old_path":"src/old.rs","status":"renamed","added":3,"deleted":1}]}}}
+```
+
+`since` は `base` が何を指すかを示します。
+
+| `since` | `base` |
+| --- | --- |
+| `task_start` | タスクを送った時点の作業ツリー（未コミットと未追跡のファイルを含む） |
+| `branch_start` | ブランチが既定のブランチから分かれた地点 |
+| `head` | 最後のコミット |
+
+`pane_id` を指定したときと、開始時点を記録できなかったタスクでは `branch_start` を使い、既定の
+ブランチ上では `head` を使います。そのようなタスクでは `since_reason` が理由を示します。Herdr は
+プロンプトの送信を待たせずに開始時点を記録し、3 秒を超えた記録は捨てます。記録が終わる前の編集は、
+開始時点に含まれることがあります。
+
+`shared_with` は、同じ作業ツリーで同じ時間帯に動いていた他のタスクです。それらの編集が一覧に
+混ざっていることがあります。`not_compared` は、8 MiB を超える未追跡ファイル、読めなかった
+ファイル、UTF-8 でない名前のファイル、新しく無視されたものなど Git の一覧から外れたが残っている
+ファイルです。`truncated` は、一覧に入りきらないファイルがあることを示します。バイナリファイルには
+`binary` が付き、行数はありません。
+
+`changes.diff` は 1 ファイルの unified diff を返します。一覧と同じ `task_id` か `pane_id`、一覧の
+`base` と `now`、`path`、改名されたファイルでは `old_path` を送ります。その後にファイルが
+変わっていても、差分は一覧と一致します。リポジトリに `base` か `now` が残っていないときは
+`changes_expired` エラーになるので、一覧を取り直してください。
+
+Git は別のユーザーが所有するリポジトリを拒否します。`trust_repository` を指定すると読めます。
+Herdr はスナップショットをリポジトリの Git フォルダの `herdr/changes` に置き、14 日間使われなければ
+削除します。インデックス、コミット、ファイルは変更しません。
 
 ## エージェントビューのクエリ
 

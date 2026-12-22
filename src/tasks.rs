@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::api::schema::{AgentStatus, Location, TaskEvidence, TaskState};
+use crate::changes::TaskBase;
 use crate::terminal::TerminalId;
 
 /// How long a submitted prompt may go without a `working` or `blocked` state.
@@ -98,6 +99,8 @@ pub(crate) struct Task {
     pub(crate) screen_tail: Option<String>,
     /// The result file text, copied when the task finished.
     pub(crate) saved_result: Option<record::SavedResult>,
+    /// The work tree when the task was sent; `None` before that.
+    pub(crate) base: Option<TaskBase>,
     submit_seq: u64,
     accept_deadline: Option<Instant>,
 }
@@ -239,6 +242,7 @@ impl TaskTable {
                 result_place: new.result_place,
                 screen_tail: None,
                 saved_result: None,
+                base: None,
                 submit_seq: 0,
                 accept_deadline: None,
             },
@@ -439,6 +443,43 @@ impl TaskTable {
         if let Some(task) = self.tasks.get_mut(&id) {
             task.saved_result = Some(result);
         }
+    }
+
+    pub(crate) fn set_base(&mut self, id: TaskId, base: TaskBase) {
+        if let Some(task) = self.tasks.get_mut(&id) {
+            task.base = Some(base);
+        }
+    }
+
+    /// Other tasks that ran in the same work tree while this one ran.
+    pub(crate) fn sharing_work_tree(&self, id: TaskId) -> Vec<TaskId> {
+        fn work_tree(task: &Task) -> Option<(&str, &str)> {
+            match &task.base {
+                Some(TaskBase::Recorded { top, .. }) => Some((&task.location.id, top)),
+                _ => None,
+            }
+        }
+        fn span(task: &Task) -> Option<(u64, u64)> {
+            Some((
+                task.submitted_at_ms?,
+                task.finished_at_ms.unwrap_or(u64::MAX),
+            ))
+        }
+        let Some((this, (start, end))) = self
+            .tasks
+            .get(&id)
+            .and_then(|task| Some((work_tree(task)?, span(task)?)))
+        else {
+            return Vec::new();
+        };
+        self.iter()
+            .filter(|task| task.id != id && work_tree(task) == Some(this))
+            .filter(|task| {
+                span(task)
+                    .is_some_and(|(other_start, other_end)| other_start < end && start < other_end)
+            })
+            .map(|task| task.id)
+            .collect()
     }
 
     pub(crate) fn next_deadline(&self) -> Option<Instant> {

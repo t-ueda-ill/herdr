@@ -207,6 +207,7 @@ mod tests {
         persist_plugin_registry: false,
         background_updates: false,
         carry_unfinished_tasks: false,
+        record_task_bases: false,
     };
 
     struct ConfigHome {

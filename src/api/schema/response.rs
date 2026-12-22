@@ -428,6 +428,16 @@ pub enum ResponseResult {
     AgentUsage {
         accounts: Vec<super::agent_usage::AgentUsageInfo>,
     },
+    ChangesList {
+        changes: super::changes::ChangeSet,
+    },
+    ChangesDiff {
+        path: String,
+        /// Unified diff from `base` to `now`; empty when the file is the same.
+        diff: String,
+        /// The diff was cut at the size limit.
+        truncated: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

@@ -5,6 +5,7 @@ mod agent_usage;
 mod agent_view;
 mod agents;
 mod assist;
+mod changes;
 pub(super) use assist::remove_context as remove_assist_context;
 mod command_marks;
 mod directory;
@@ -166,6 +167,10 @@ impl App {
             }
             AppEvent::TaskResultRead { task, result } => {
                 self.keep_task_result(task, result);
+                return Vec::new();
+            }
+            AppEvent::TaskBaseCaptured { task, result } => {
+                self.keep_task_base(task, result);
                 return Vec::new();
             }
             AppEvent::WorktreeRuntimeRestoreFailed {
@@ -1334,6 +1339,13 @@ impl App {
                     request.id,
                     "invalid_request",
                     "task results are read asynchronously by the app runtime",
+                );
+            }
+            Method::ChangesList(_) | Method::ChangesDiff(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "changes are read asynchronously by the app runtime",
                 );
             }
             Method::PaneUploadBegin(_)

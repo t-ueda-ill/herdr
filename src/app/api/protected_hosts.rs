@@ -82,6 +82,14 @@ fn pane_in<'a>(pane_id: Option<&'a str>, workspace_id: Option<&'a str>) -> ApiRe
     }
 }
 
+fn changes_refs<'a>(task_id: Option<&'a str>, pane_id: Option<&'a str>) -> Vec<ApiRef<'a>> {
+    task_id
+        .map(ApiRef::Task)
+        .into_iter()
+        .chain(pane_id.map(ApiRef::Pane))
+        .collect()
+}
+
 fn split_refs(params: &PaneSplitParams) -> Vec<ApiRef<'_>> {
     vec![pane_in(
         params.target_pane_id.as_deref(),
@@ -354,6 +362,12 @@ pub(crate) fn api_refs(method: &Method) -> Vec<ApiRef<'_>> {
             vec![Task(&target.task_id)]
         }
         Method::TaskWait(params) => vec![Task(&params.task_id)],
+        Method::ChangesList(params) => {
+            changes_refs(params.task_id.as_deref(), params.pane_id.as_deref())
+        }
+        Method::ChangesDiff(params) => {
+            changes_refs(params.task_id.as_deref(), params.pane_id.as_deref())
+        }
 
         Method::PaneSplit(params) | Method::PaneSplitInherit(params) => split_refs(params),
         Method::PaneSwap(params) if params.direction.is_some() => {

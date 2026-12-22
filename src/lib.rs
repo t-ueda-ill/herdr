@@ -19,6 +19,7 @@ pub mod api;
 mod app;
 mod assist;
 mod build_info;
+mod changes;
 mod checksum;
 mod cli;
 mod client;

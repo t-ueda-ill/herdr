@@ -545,6 +545,15 @@ herdr task result <task_id>
 
 `agent prompt --wait` keeps its behavior: it does not track turns, so the end of a turn that was already running can satisfy it. Use `task submit --wait` to follow the turn of the prompt you sent. `task submit` takes the same target as `agent prompt` and refuses what it refuses. A working agent keeps the task `queued` until it is `idle` or `done`. With `--wait`, the command waits until the task finishes, or until it reaches a state given with `--until` (`running` or `needs_input`, for example). It prints the task and exits with 0 when the task is `completed` or at a requested state, and with 1 when it ended `stalled`, `lost`, or `cancelled`. A `--timeout` that runs out returns the `timeout` error and leaves the task running. `task cancel` works only while the task is `queued`. With `--key`, running the same `task submit` again prints the first task instead of sending the prompt twice, so a script can retry after a dropped connection or a `--timeout`. Use a new key for a new attempt. `task result` prints the result of a finished task: the file that `--result-file` asked the agent to write, or else the last 40 lines of its pane when the task ended. `source` in the output tells which. A `task submit` run inside a Herdr pane records that pane as the requester, and `task list --tree` prints each task under the task or pane that asked for it.
 
+## Changes
+
+```bash
+herdr changes list (--task ID | --pane ID) [--trust-repository]
+herdr changes diff (--task ID | --pane ID) --base ID --now ID [--old-path PATH] <path>
+```
+
+`changes list` prints, as JSON, every file that changed since the task was sent, committed or not. With `--pane`, it compares with the point where the branch left the default branch. `changes diff` prints the unified diff of one file; take `--base`, `--now`, and `--old-path` from the list. Both work for local, ssh, and container panes. See [Socket API](/docs/socket-api/#changes) for the fields.
+
 ## Direct terminal attach
 
 ```bash

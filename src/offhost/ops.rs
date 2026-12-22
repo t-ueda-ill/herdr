@@ -51,7 +51,7 @@ pub(crate) fn validate_path(path: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-fn script_failure(failure: ParseFailure, path: &str) -> Failure {
+pub(crate) fn script_failure(failure: ParseFailure, path: &str) -> Failure {
     match failure {
         ParseFailure::Script(ScriptStatus::NotFound) => ("not_found", format!("not found: {path}")),
         ParseFailure::Script(ScriptStatus::NotDirectory) => {
