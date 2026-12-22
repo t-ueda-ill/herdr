@@ -21,9 +21,15 @@ struct Repository {
     top: String,
     git_dir: PathBuf,
     objects: PathBuf,
+    common: PathBuf,
     /// Holds one folder of snapshot objects per store.
     stores: PathBuf,
-    trust: bool,
+    /// Before a store's name, where repositories share `stores`.
+    prefix: String,
+    /// It belongs to another user. Why it matters: that user writes its config
+    /// and its Git folder, so a filter or hook would run as this user and a
+    /// link would redirect our files. Snapshots then use a Git folder of ours.
+    foreign: bool,
     deadline: Instant,
 }
 
@@ -55,12 +61,21 @@ fn run(
         // Why: a split index would leave its shared half in the user's Git folder.
         "-c",
         "core.splitIndex=false",
+        // Why: Git calls a hook after it writes an index, also a copy of it.
+        "-c",
+        "core.hooksPath=/dev/null",
     ];
+    let mut env = env.to_vec();
     if trust {
         argv.extend(["-c", "safe.directory=*"]);
+        // Why: a missing object would be fetched with a program its config names.
+        env.extend([
+            ("GIT_NO_LAZY_FETCH", OsStr::new("1")),
+            ("GIT_ALLOW_PROTOCOL", OsStr::new("")),
+        ]);
     }
     argv.extend(args);
-    run_with_deadline_limited(Path::new("git"), &argv, env, input, stdout_limit, deadline).map_err(
+    run_with_deadline_limited(Path::new("git"), &argv, &env, input, stdout_limit, deadline).map_err(
         |error| match error {
             RunError::NotFound => failure("git is not installed"),
             RunError::Timeout => failure("git did not answer in time"),
@@ -91,10 +106,19 @@ fn line(output: &[u8]) -> String {
 
 impl Repository {
     fn open(dir: &str, trust: bool, deadline: Instant) -> Result<Self, Failure> {
+        match Self::open_as(dir, false, deadline) {
+            Err((code, _)) if trust && code != "not_a_repository" => {
+                Self::open_as(dir, true, deadline)
+            }
+            opened => opened,
+        }
+    }
+
+    fn open_as(dir: &str, foreign: bool, deadline: Instant) -> Result<Self, Failure> {
         let ask = |argument: &str| {
             let output = run(
                 dir,
-                trust,
+                foreign,
                 &["rev-parse", argument],
                 &[],
                 None,
@@ -120,18 +144,47 @@ impl Repository {
         if top.is_empty() {
             return Err(not_a_repository(dir));
         }
-        Ok(Self {
+        let mut repository = Self {
             top,
             git_dir,
             objects: common.join("objects"),
             stores: common.join("herdr").join("changes"),
-            trust,
+            prefix: String::new(),
+            common,
+            foreign,
             deadline,
-        })
+        };
+        if foreign {
+            let name = repository.common.display().to_string().into_bytes();
+            let id = succeeded(repository.git(&["hash-object", "--stdin"], Some(name))?)?;
+            repository.prefix = format!("{}-", line(&id));
+            repository.stores = crate::config::state_dir().join("changes");
+        }
+        Ok(repository)
+    }
+
+    /// Git with the repository's own config: only for reads that run nothing.
+    fn git(&self, args: &[&str], input: Option<Vec<u8>>) -> Result<RawProcessOutput, Failure> {
+        run(
+            &self.top,
+            self.foreign,
+            args,
+            &[],
+            input,
+            usize::MAX,
+            self.deadline,
+        )
+    }
+
+    /// The one-line answer, or `None` when Git has none.
+    fn ask(&self, args: &[&str]) -> Result<Option<String>, Failure> {
+        let output = self.git(args, None)?;
+        let answer = line(&output.stdout);
+        Ok((output.status == Some(0) && !answer.is_empty()).then_some(answer))
     }
 
     fn session(&self, store: &str) -> Session<'_> {
-        let folder = self.stores.join(store);
+        let folder = self.stores.join(format!("{}{store}", self.prefix));
         let index = folder.join(format!("index.{}", crate::tasks::unguessable_name()));
         Session {
             repository: self,
@@ -169,6 +222,9 @@ impl Drop for Session<'_> {
 impl Session<'_> {
     fn prepare(&self) -> Result<(), Failure> {
         let info = self.folder.join("info");
+        if let Some(above) = self.repository.stores.parent().and_then(Path::parent) {
+            std::fs::create_dir_all(above).map_err(failure)?;
+        }
         // Why private: the objects hold what the user's own files hold, but
         // Git makes them readable to all.
         for folder in [
@@ -189,8 +245,38 @@ impl Session<'_> {
         std::fs::create_dir_all(info).map_err(failure)?;
         self.mark_used()?;
         self.link_objects()?;
+        if self.repository.foreign {
+            self.prepare_own_git_dir()?;
+        }
         self.repository.drop_unused_stores();
         Ok(())
+    }
+
+    fn own_git_dir(&self) -> PathBuf {
+        self.folder.join("git")
+    }
+
+    /// The least Git takes for a repository, plus the format of the objects
+    /// and the names the owner excluded.
+    fn prepare_own_git_dir(&self) -> Result<(), Failure> {
+        let own = self.own_git_dir();
+        for folder in ["objects", "refs", "info"] {
+            std::fs::create_dir_all(own.join(folder)).map_err(failure)?;
+        }
+        std::fs::write(own.join("HEAD"), "ref: refs/heads/none\n").map_err(failure)?;
+        let format = self
+            .repository
+            .ask(&["rev-parse", "--show-object-format"])?
+            .unwrap_or_default();
+        let config = if format == "sha256" {
+            "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n"
+        } else {
+            "[core]\n\trepositoryformatversion = 0\n"
+        };
+        std::fs::write(own.join("config"), config).map_err(failure)?;
+        let excluded = self.repository.common.join("info").join("exclude");
+        let excluded = std::fs::read(excluded).unwrap_or_default();
+        std::fs::write(own.join("info").join("exclude"), excluded).map_err(failure)
     }
 
     /// Lets Git read the repository's own objects beside the snapshots. Why
@@ -222,14 +308,22 @@ impl Session<'_> {
         input: Option<Vec<u8>>,
         stdout_limit: usize,
     ) -> Result<RawProcessOutput, Failure> {
+        let own = self.own_git_dir();
+        let mut env = vec![
+            ("GIT_INDEX_FILE", self.index.as_os_str()),
+            ("GIT_OBJECT_DIRECTORY", self.folder.as_os_str()),
+        ];
+        if self.repository.foreign {
+            env.extend([
+                ("GIT_DIR", own.as_os_str()),
+                ("GIT_WORK_TREE", OsStr::new(&self.repository.top)),
+            ]);
+        }
         run(
             &self.repository.top,
-            self.repository.trust,
+            self.repository.foreign,
             args,
-            &[
-                ("GIT_INDEX_FILE", self.index.as_os_str()),
-                ("GIT_OBJECT_DIRECTORY", self.folder.as_os_str()),
-            ],
+            &env,
             input,
             stdout_limit,
             self.repository.deadline,
@@ -243,13 +337,6 @@ impl Session<'_> {
     /// The first `limit` bytes and one more when there are more.
     fn git_first(&self, args: &[&str], limit: usize) -> Result<Vec<u8>, Failure> {
         succeeded(self.git_limited(args, None, limit + 1)?)
-    }
-
-    /// The one-line answer, or `None` when Git has none.
-    fn ask(&self, args: &[&str]) -> Result<Option<String>, Failure> {
-        let output = self.git(args, None)?;
-        let answer = line(&output.stdout);
-        Ok((output.status == Some(0) && !answer.is_empty()).then_some(answer))
     }
 
     fn has_tree(&self, id: &str) -> Result<bool, Failure> {
@@ -275,7 +362,13 @@ impl Session<'_> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(failure(error)),
         }
-        self.git_ok(&["add", "-u"], None)?;
+        // Why not `add -u`: it runs `git status` in every submodule, with the
+        // submodule's own config.
+        let changed = self.git_ok(&["ls-files", "--modified", "--deleted", "-z"], None)?;
+        if !changed.is_empty() {
+            let update = ["update-index", "--add", "--remove", "-z", "--stdin"];
+            self.git_ok(&update, Some(changed))?;
+        }
         let untracked = self.git_ok(&["ls-files", "--others", "--exclude-standard", "-z"], None)?;
         let mut kept = Vec::new();
         let mut left_out = Vec::new();
@@ -301,9 +394,7 @@ impl Session<'_> {
         if !kept.is_empty() {
             self.git_ok(&["update-index", "--add", "-z", "--stdin"], Some(kept))?;
         }
-        let tree = self
-            .ask(&["write-tree"])?
-            .ok_or_else(|| failure("git could not write the snapshot"))?;
+        let tree = line(&self.git_ok(&["write-tree"], None)?);
         Ok((tree, left_out))
     }
 
@@ -339,12 +430,14 @@ impl Session<'_> {
     fn committed_base(&self) -> Result<(String, ChangesSince), Failure> {
         let tree_of = |commit: &str| {
             let tree = format!("{commit}^{{tree}}");
-            self.ask(&["rev-parse", "--verify", "--quiet", &tree])?
+            self.repository
+                .ask(&["rev-parse", "--verify", "--quiet", &tree])?
                 .ok_or_else(|| failure("the base commit has no tree"))
         };
         let commit = |name: &str| {
             let commit = format!("{name}^{{commit}}");
-            self.ask(&["rev-parse", "--verify", "--quiet", &commit])
+            self.repository
+                .ask(&["rev-parse", "--verify", "--quiet", &commit])
         };
         let Some(head) = commit("HEAD")? else {
             let empty = self
@@ -356,7 +449,7 @@ impl Session<'_> {
             let Some(tip) = commit(branch)? else {
                 continue;
             };
-            return match self.ask(&["merge-base", &head, &tip])? {
+            return match self.repository.ask(&["merge-base", &head, &tip])? {
                 Some(fork) if fork != head => Ok((tree_of(&fork)?, ChangesSince::BranchStart)),
                 _ => Ok((tree_of(&head)?, ChangesSince::Head)),
             };

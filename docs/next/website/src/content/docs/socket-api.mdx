@@ -817,7 +817,9 @@ repository no longer holds `base` or `now`, the error is `changes_expired`; ask
 for a new list.
 
 Git refuses a repository that belongs to another user. Set `trust_repository` to
-read it anyway. Herdr keeps the snapshots in `herdr/changes` in the repository's
+read it anyway. Herdr then runs none of the filters and hooks in that
+repository's config, and keeps the snapshots in `herdr/changes` in your state
+folder on that host instead. Otherwise Herdr keeps the snapshots in `herdr/changes` in the repository's
 Git folder and deletes them after 14 days without use. It does not change your
 index, commits, or files.
 

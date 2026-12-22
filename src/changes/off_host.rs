@@ -41,20 +41,52 @@ fail() {{
 }}
 [ -n "$gitstate" ] || {{ printf 'norepo\0'; exit 0; }}
 [ "$gitstate" = git ] || fail "$gitmsg"
+# Why this first: only a repository Git refuses needs the trust.
+if [ "$trust" = 1 ] && git -C "$repo" rev-parse --git-dir >/dev/null 2>&1; then trust=0; fi
+# Why: a missing object would be fetched with a program its config names.
+[ "$trust" = 1 ] && export GIT_NO_LAZY_FETCH=1 GIT_ALLOW_PROTOCOL=
 repo=$top
 gitdir=$(g rev-parse --absolute-git-dir) && common=$(g rev-parse --git-common-dir) ||
   fail "git could not find its folder"
 case "$common" in /*) ;; *) common=$top/$common ;; esac
 common=$(cd -P -- "$common" && pwd -P) || fail "git could not find its folder"
 stores=$common/herdr/changes
+prefix=
+if [ "$trust" = 1 ]; then
+  # Another user writes this repository's config and Git folder, so a filter or
+  # hook would run as this user and a link would redirect our files. Snapshots
+  # then use a Git folder of ours.
+  id=$(printf %s "$common" | g hash-object --stdin) || fail "git could not name the snapshots"
+  prefix=$id-
+  stores=${{XDG_STATE_HOME:-$home/.local/state}}/herdr/changes
+fi
 limit=
 if [ -n "$5" ] && command -v timeout >/dev/null 2>&1; then limit="timeout $5"; fi
 s() {{
-  [ "$trust" = 1 ] && set -- -c "safe.directory=$repo" "$@"
-  GIT_INDEX_FILE="$index" GIT_OBJECT_DIRECTORY="$folder" $limit git --literal-pathspecs \
-    -C "$repo" -c core.fsmonitor=false -c core.splitIndex=false "$@"
+  # Why no hooks: Git calls one after it writes an index, also a copy of it.
+  set -- -C "$repo" -c core.fsmonitor=false -c core.splitIndex=false \
+    -c core.hooksPath=/dev/null "$@"
+  if [ "$trust" = 1 ]; then
+    GIT_DIR="$folder/git" GIT_WORK_TREE="$repo" GIT_INDEX_FILE="$index" \
+      GIT_OBJECT_DIRECTORY="$folder" $limit git --literal-pathspecs "$@"
+  else
+    GIT_INDEX_FILE="$index" GIT_OBJECT_DIRECTORY="$folder" $limit git --literal-pathspecs "$@"
+  fi
 }}
 umask 077
+# The least Git takes for a repository, plus the format of the objects and the
+# names the owner excluded.
+prepare_own_git_dir() {{
+  own=$folder/git
+  mkdir -p "$own/objects" "$own/refs" "$own/info" &&
+    echo 'ref: refs/heads/none' > "$own/HEAD" || return
+  if [ "$(g rev-parse --show-object-format 2>/dev/null)" = sha256 ]; then
+    printf '[core]\nrepositoryformatversion = 1\n[extensions]\nobjectformat = sha256\n'
+  else
+    printf '[core]\nrepositoryformatversion = 0\n'
+  fi > "$own/config" || return
+  cat "$common/info/exclude" > "$own/info/exclude" 2>/dev/null || :
+}}
 # Lets Git read the repository's own objects beside the snapshots. Why before
 # each read: a host can see the same repository elsewhere and leave its path.
 link_objects() {{ printf '%s\n' "$common/objects" > "$folder/info/alternates"; }}
@@ -71,7 +103,7 @@ compared() {{
 
 if [ "$3" = diff ]; then
   for store in $4; do
-    folder=$stores/$store
+    folder=$stores/$prefix$store
     index=$folder/index.$$
     [ -d "$folder" ] || continue
     link_objects || fail "cannot write to $stores"
@@ -87,10 +119,10 @@ if [ "$3" = diff ]; then
   exit 0
 fi
 
-folder=$stores/${{4%% *}}
+folder=$stores/$prefix${{4%% *}}
 index=$folder/index.$$
 mkdir -p "$folder/info" 2>/dev/null && : > "$folder/used" &&
-  link_objects ||
+  link_objects && {{ [ "$trust" != 1 ] || prepare_own_git_dir; }} ||
   fail "cannot write to $stores"
 for used in "$stores"/*/used; do
   if [ -n "$(find "$used" -mtime +{days} 2>/dev/null)" ]; then rm -rf "${{used%/used}}"; fi
@@ -100,7 +132,11 @@ if [ -f "$gitdir/index" ]; then
   # newer, so a new time hides an edit of the same size.
   cp -p "$gitdir/index" "$index" 2>/dev/null || fail "cannot read the index"
 fi
-message=$(s add -u 2>&1 >/dev/null) || fail "$(printf '%s\n' "$message" | tail -n 1)"
+# Why not `add -u`: it runs `git status` in every submodule, with the
+# submodule's own config.
+message=$(s ls-files --modified --deleted -z 2>&1 >"$index.changed" &&
+  s update-index --add --remove -z --stdin 2>&1 <"$index.changed") ||
+  fail "$(printf '%s\n' "$message" | tail -n 1)"
 cd "$top" || fail "cannot enter $top"
 # $1 `keep` prints the untracked files a snapshot takes, `skip` the others.
 # Why `./`: a name can start with a dash. Nested repositories are folders here.
@@ -137,15 +173,15 @@ if [ -n "$6" ] && s cat-file -e "$6^{{tree}}" 2>/dev/null; then
   since=task; base=$6
 else
   since=head
-  if head=$(s rev-parse --verify --quiet 'HEAD^{{commit}}'); then
+  if head=$(g rev-parse --verify --quiet 'HEAD^{{commit}}'); then
     base=$head
     for branch in {branches}; do
-      tip=$(s rev-parse --verify --quiet "$branch^{{commit}}") || continue
-      fork=$(s merge-base "$head" "$tip" 2>/dev/null)
+      tip=$(g rev-parse --verify --quiet "$branch^{{commit}}") || continue
+      fork=$(g merge-base "$head" "$tip" 2>/dev/null)
       if [ -n "$fork" ] && [ "$fork" != "$head" ]; then since=branch; base=$fork; fi
       break
     done
-    base=$(s rev-parse --verify --quiet "$base^{{tree}}")
+    base=$(g rev-parse --verify --quiet "$base^{{tree}}")
   else
     base=$(s mktree </dev/null)
   fi

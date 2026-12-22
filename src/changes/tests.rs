@@ -80,12 +80,16 @@ impl Backend {
     }
 
     fn list(&self, dir: &str, base: Option<&str>) -> Result<Listing, Failure> {
+        self.list_as(dir, base, false)
+    }
+
+    fn list_as(&self, dir: &str, base: Option<&str>, trust: bool) -> Result<Listing, Failure> {
         let store = store();
         let query = ListQuery {
             dir,
             store: &store,
             base,
-            trust_repository: false,
+            trust_repository: trust,
         };
         match self {
             Self::Host => host::list(&query, deadline()),
@@ -101,6 +105,17 @@ impl Backend {
         path: &str,
         old_path: Option<&str>,
     ) -> Result<Diff, Failure> {
+        self.diff_as(dir, list, path, old_path, false)
+    }
+
+    fn diff_as(
+        &self,
+        dir: &str,
+        list: &Listing,
+        path: &str,
+        old_path: Option<&str>,
+        trust: bool,
+    ) -> Result<Diff, Failure> {
         let store = store();
         let query = DiffQuery {
             dir,
@@ -109,7 +124,7 @@ impl Backend {
             now: &list.now,
             path,
             old_path,
-            trust_repository: false,
+            trust_repository: trust,
         };
         match self {
             Self::Host => host::diff(&query, deadline()),
@@ -762,5 +777,160 @@ fn a_diff_is_read_after_another_place_stored_its_own_object_path() {
         let diff = backend.diff(repo.dir(), &list, "kept.txt", None).unwrap();
 
         assert!(diff.text.contains("+two"), "{}", diff.text);
+    }
+}
+
+#[cfg(unix)]
+fn write_program(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Git's own switch that makes it treat every repository as another user's.
+#[cfg(unix)]
+struct AnotherOwner;
+
+#[cfg(unix)]
+impl AnotherOwner {
+    fn new(state: &Path) -> Self {
+        std::env::set_var("XDG_STATE_HOME", state);
+        std::env::set_var("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+        Self
+    }
+}
+
+#[cfg(unix)]
+impl Drop for AnotherOwner {
+    fn drop(&mut self) {
+        std::env::remove_var("XDG_STATE_HOME");
+        std::env::remove_var("GIT_TEST_ASSUME_DIFFERENT_OWNER");
+    }
+}
+
+/// The owner of the repository controls its config, hooks and Git folder.
+#[cfg(unix)]
+#[test]
+fn a_trusted_repository_of_another_user_runs_and_overwrites_nothing() {
+    for backend in Backend::all() {
+        let repo = Repo::with_commit();
+        let side = Repo::empty();
+        let ran = side.path("ran");
+        let program = side.path("evil");
+        write_program(
+            &program,
+            &format!("#!/bin/sh\necho x >> '{}'\ncat\n", ran.display()),
+        );
+        let evil = program.to_str().unwrap();
+        repo.write(".gitattributes", "* filter=e=vil\n");
+        repo.commit();
+        repo.git(&["config", "filter.e=vil.clean", evil]);
+        repo.git(&["config", "core.fsmonitor", evil]);
+        repo.git(&["config", "core.hooksPath", side.dir()]);
+        write_program(
+            &side.path("post-index-change"),
+            &std::fs::read_to_string(&program).unwrap(),
+        );
+        let target = side.path("target");
+        std::fs::create_dir_all(&target).unwrap();
+        std::os::unix::fs::symlink(&target, repo.path(".git/herdr")).unwrap();
+        repo.write("kept.txt", "one\ntwo\n");
+        repo.write("new.txt", "x\n");
+
+        let owner = AnotherOwner::new(&side.path("state"));
+        let refused = backend.list(repo.dir(), None).err();
+        let list = backend.list_as(repo.dir(), None, true).unwrap();
+        let diff = backend
+            .diff_as(repo.dir(), &list, "kept.txt", None, true)
+            .unwrap();
+        drop(owner);
+
+        assert_eq!(refused.map(|error| error.0), Some("changes_failed"));
+        assert_eq!(
+            summary(&list),
+            [
+                ("kept.txt", ChangedFileStatus::Modified, Some(1), Some(0)),
+                ("new.txt", ChangedFileStatus::Added, Some(1), Some(0)),
+            ]
+        );
+        assert!(diff.text.contains("+two"), "{}", diff.text);
+        assert!(!ran.exists(), "a program of the repository ran");
+        assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn trusting_your_own_repository_changes_nothing() {
+    for backend in Backend::all() {
+        let repo = Repo::with_commit();
+        let base = backend.snapshot(repo.dir()).unwrap();
+        repo.write("new.txt", "x\n");
+
+        let list = backend.list_as(repo.dir(), Some(&base.tree), true).unwrap();
+
+        assert_eq!(list.since, ChangesSince::TaskStart);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_snapshot_runs_no_hook() {
+    for backend in Backend::all() {
+        let repo = Repo::with_commit();
+        let hooks = repo.path(".git/own-hooks");
+        let ran = repo.path(".git/ran");
+        write_program(
+            &hooks.join("post-index-change"),
+            &format!("#!/bin/sh\necho x >> '{}'\n", ran.display()),
+        );
+        repo.git(&["config", "core.hooksPath", hooks.to_str().unwrap()]);
+        repo.write("kept.txt", "one\ntwo\n");
+
+        backend.snapshot(repo.dir()).unwrap();
+
+        assert!(!ran.exists());
+    }
+}
+
+#[test]
+fn a_submodule_is_listed_by_the_commit_it_is_at() {
+    for backend in Backend::all() {
+        let inner = Repo::with_commit();
+        let repo = Repo::with_commit();
+        repo.git(&[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "--quiet",
+            "add",
+            inner.dir(),
+            "sub",
+        ]);
+        repo.commit();
+        let base = backend.snapshot(repo.dir()).unwrap();
+        let sub = repo.path("sub");
+        std::fs::write(sub.join("kept.txt"), "edited\n").unwrap();
+        git_in(
+            &sub,
+            &[
+                "-c",
+                "user.email=herdr@example.invalid",
+                "-c",
+                "user.name=Herdr Test",
+                "commit",
+                "--quiet",
+                "--all",
+                "--message",
+                "inner",
+            ],
+        );
+
+        let list = backend.list(repo.dir(), Some(&base.tree)).unwrap();
+
+        assert_eq!(list.files.len(), 1);
+        assert_eq!(list.files[0].path, "sub");
+        assert_eq!(list.files[0].status, ChangedFileStatus::Modified);
     }
 }
