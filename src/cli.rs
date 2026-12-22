@@ -22,6 +22,7 @@ macro_rules! println {
 pub(crate) mod agent;
 mod api;
 mod assist;
+mod changes;
 mod completion;
 mod container;
 pub(crate) mod directory;
@@ -143,6 +144,7 @@ pub fn maybe_run(args: &[String]) -> std::io::Result<CommandOutcome> {
         "tab" => tab::run_tab_command(&args[2..])?,
         "notification" => notification::run_notification_command(&args[2..])?,
         "agent" => agent::run_agent_command(&args[2..])?,
+        "changes" => changes::run_changes_command(&args[2..])?,
         "task" => task::run_task_command(&args[2..])?,
         "terminal" => run_terminal_command(&args[2..])?,
         "pane" => pane::run_pane_command(&args[2..])?,
@@ -171,6 +173,7 @@ fn api_group(name: &str) -> Option<clap::Command> {
         "tab" => tab::command(),
         "notification" => notification::command(),
         "agent" => agent::command(),
+        "changes" => changes::command(),
         "task" => task::command(),
         "pane" => pane::command(),
         "plugin" => plugin::command(),

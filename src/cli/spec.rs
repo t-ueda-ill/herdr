@@ -46,6 +46,7 @@ pub(super) fn command() -> Command {
         .subcommand(notification_command())
         .subcommand(agent_command())
         .subcommand(super::task::command())
+        .subcommand(super::changes::command())
         .subcommand(pane_command())
         .subcommand(terminal_command())
         .subcommand(session_command())

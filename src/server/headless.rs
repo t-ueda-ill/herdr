@@ -3526,6 +3526,15 @@ impl HeadlessServer {
                 .handle_deferred_task_api_request(msg.request, msg.respond_to);
             return changed;
         }
+        // Read-only for app state; Git runs on a worker that answers `respond_to` itself.
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::ChangesList(_) | api::schema::Method::ChangesDiff(_)
+        ) {
+            self.app
+                .handle_deferred_changes_api_request(msg.request, msg.respond_to);
+            return changed;
+        }
         if matches!(
             &msg.request.method,
             api::schema::Method::PaneUploadBegin(_)

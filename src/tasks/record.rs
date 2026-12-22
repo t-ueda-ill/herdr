@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{AgentSnapshot, Lane, ResultPlace, Task, TaskId, TaskTable, FINISHED_TASKS_KEPT};
 use crate::api::schema::{AgentStatus, Location, TaskEvidence, TaskState};
+use crate::changes::TaskBase;
 use crate::terminal::TerminalId;
 
 pub(crate) const TASK_FILE_VERSION: u32 = 1;
@@ -56,6 +57,8 @@ pub(crate) struct TaskRecord {
     pub(crate) result: Option<SavedResult>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) screen_tail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) base: Option<TaskBase>,
 }
 
 /// The result file text, copied when the task finished.
@@ -202,6 +205,7 @@ impl From<&Task> for TaskRecord {
             parent: task.parent.map(|parent| parent.0),
             result: task.saved_result.clone(),
             screen_tail: task.screen_tail.clone(),
+            base: task.base.clone(),
         }
     }
 }
@@ -247,6 +251,13 @@ impl TaskRecord {
             },
             screen_tail: self.screen_tail,
             saved_result: self.result,
+            base: self.base.map(|base| match base {
+                // The answer went to the server that wrote the file.
+                TaskBase::Pending => TaskBase::Missing {
+                    reason: "the server stopped while the start was recorded".into(),
+                },
+                base => base,
+            }),
             submit_seq: 0,
             accept_deadline,
         }

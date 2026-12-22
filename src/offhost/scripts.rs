@@ -93,6 +93,11 @@ if [ -n "$repo" ]; then
 fi
 "#;
 
+/// Enters `$1` and finds its repository; `$2` is `1` to trust it.
+pub(crate) fn repository_prelude() -> String {
+    [ENTER_DIRECTORY, FIND_REPOSITORY, GIT_TOP].concat()
+}
+
 /// `$1` directory (empty: the login directory), `$2` `1` to trust the repository.
 ///
 /// Tokens: `ok`, physical path, login directory, then per entry `e kind target name`
@@ -100,10 +105,7 @@ fi
 /// one of `nogit`, `giterr message`, or `git prefix <ignored paths…> rc status`.
 pub(crate) fn list_script() -> String {
     let cap = LIST_SCRIPT_ENTRY_CAP;
-    let mut script = String::new();
-    script.push_str(ENTER_DIRECTORY);
-    script.push_str(FIND_REPOSITORY);
-    script.push_str(GIT_TOP);
+    let mut script = repository_prelude();
     script.push_str(&format!(
         r#"
 n=0
@@ -171,10 +173,7 @@ const STATUS_RECORD: &str = r#"printf '/status\0%s\0' "$?""#;
 /// paths, so no path can equal a marker.
 pub(crate) fn index_script() -> String {
     let cap = INDEX_STREAM_BYTE_CAP;
-    let mut script = String::new();
-    script.push_str(ENTER_DIRECTORY);
-    script.push_str(FIND_REPOSITORY);
-    script.push_str(GIT_TOP);
+    let mut script = repository_prelude();
     script.push_str(&format!(
         r#"
 if [ "$gitstate" = git ]; then

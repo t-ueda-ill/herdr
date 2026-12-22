@@ -613,3 +613,21 @@ fn a_board_card_of_a_protected_pane_cannot_be_chosen() {
     assert!(app.protected_host_denial(&choose(&prod)).is_some());
     assert_eq!(app.protected_host_denial(&choose(&local)), None);
 }
+
+#[test]
+fn the_changes_of_a_protected_pane_cannot_be_read() {
+    let (app, protected, local) = app_with(Kind::Ssh("noref_prod"), Kind::Local);
+    let list = |pane: &str| {
+        request(Method::ChangesList(crate::api::schema::ChangesListParams {
+            pane_id: Some(pane.into()),
+            ..Default::default()
+        }))
+    };
+
+    let denial = app
+        .protected_host_denial(&list(&protected))
+        .expect("refused");
+
+    assert_eq!(error_code(&denial), "protected_host");
+    assert_eq!(app.protected_host_denial(&list(&local)), None);
+}

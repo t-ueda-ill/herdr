@@ -89,6 +89,8 @@ pub(crate) struct AppPolicy {
     pub(crate) background_updates: bool,
     /// Keeps saved tasks that had not finished: the agents kept running.
     pub(crate) carry_unfinished_tasks: bool,
+    /// Records the work tree when a task is sent, in the repository's Git folder.
+    pub(crate) record_task_bases: bool,
 }
 
 impl AppPolicy {
@@ -98,6 +100,7 @@ impl AppPolicy {
         persist_plugin_registry: true,
         background_updates: true,
         carry_unfinished_tasks: false,
+        record_task_bases: true,
     };
 
     #[cfg(test)]
@@ -107,6 +110,8 @@ impl AppPolicy {
         persist_plugin_registry: false,
         background_updates: false,
         carry_unfinished_tasks: false,
+        // Why: a test pane can sit in the developer's own checkout.
+        record_task_bases: false,
     };
 
     #[cfg(unix)]
@@ -116,6 +121,7 @@ impl AppPolicy {
         persist_plugin_registry: true,
         background_updates: true,
         carry_unfinished_tasks: true,
+        record_task_bases: true,
     };
 }
 

@@ -131,7 +131,7 @@ pub(super) fn read_off_host_prefix(
     ops::read_prefix(&runner, path, cap)
 }
 
-fn ensure_platform_supported() -> Result<(), Failure> {
+pub(super) fn ensure_platform_supported() -> Result<(), Failure> {
     if !crate::platform::OFFHOST_FILE_VIEWER_SUPPORTED {
         return Err((
             "platform_unsupported",

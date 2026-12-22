@@ -75,7 +75,7 @@ fn tokens(output: &[u8]) -> Vec<&[u8]> {
     parts
 }
 
-fn status_of(token: &[u8]) -> Option<ScriptStatus> {
+pub(crate) fn status_of(token: &[u8]) -> Option<ScriptStatus> {
     Some(match token {
         b"enoent" => ScriptStatus::NotFound,
         b"notdir" => ScriptStatus::NotDirectory,

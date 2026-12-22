@@ -1526,7 +1526,8 @@ impl AppState {
             }
             AppEvent::WorktreeRuntimeRestoreFailed { .. }
             | AppEvent::TaskSubmitFailed { .. }
-            | AppEvent::TaskResultRead { .. } => Vec::new(),
+            | AppEvent::TaskResultRead { .. }
+            | AppEvent::TaskBaseCaptured { .. } => Vec::new(),
             AppEvent::UpdateReady {
                 version,
                 install_command,

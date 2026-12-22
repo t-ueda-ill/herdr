@@ -268,6 +268,7 @@ impl App {
                     }
                 }
                 Effect::Submit(task) => {
+                    self.start_base_capture(task);
                     if let Err(reason) = self.write_task_prompt(task) {
                         pending.extend(self.state.tasks.submit_failed(task, reason, task_now()));
                     }
@@ -287,7 +288,11 @@ impl App {
     }
 
     /// Where the pane's shell runs now, as the place of a result file.
-    fn running_result_place(&self, ws_idx: usize, pane_id: crate::layout::PaneId) -> ResultPlace {
+    pub(super) fn running_result_place(
+        &self,
+        ws_idx: usize,
+        pane_id: crate::layout::PaneId,
+    ) -> ResultPlace {
         match crate::server::client_shell::running_pane_off_host_shell(self, ws_idx, pane_id) {
             Some(crate::server::client_shell::RunningOffHostShell::Container(launch)) => {
                 ResultPlace::OffHost(Box::new(crate::offhost::PaneEnvironment::Container(
@@ -305,7 +310,7 @@ impl App {
 
     /// A task carried over a handoff lost its off-host place with the old
     /// server; the pane that still runs it knows the place again.
-    fn find_carried_result_place(&mut self, task: TaskId) {
+    pub(super) fn find_carried_result_place(&mut self, task: TaskId) {
         let Some(terminal) = self
             .state
             .tasks

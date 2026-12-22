@@ -5,6 +5,7 @@ use super::{
     ACCEPT_TIMEOUT, FINISHED_TASKS_KEPT,
 };
 use crate::api::schema::{AgentStatus, Location, TaskEvidence, TaskState};
+use crate::changes::TaskBase;
 use crate::terminal::TerminalId;
 
 struct Clock {
@@ -886,4 +887,31 @@ fn a_cycle_is_found_through_any_of_several_requesters() {
     );
 
     assert!(table.would_cycle(&terminal("y"), Some(&terminal("b"))));
+}
+
+#[test]
+fn tasks_share_a_work_tree_only_while_both_run_in_it() {
+    let clock = Clock::new();
+    let mut table = TaskTable::default();
+    let idle = agent(AgentStatus::Idle, 1);
+    let base = |top: &str| TaskBase::Recorded {
+        top: top.into(),
+        tree: "aa".into(),
+    };
+    let mut start = |name: &str, top: &str, at: u64| {
+        let (id, _) = table.submit(task(name, "work"), idle, clock.at(at));
+        table.set_base(id, base(top));
+        id
+    };
+    let early = start("a", "/repo", 0);
+    let late = start("b", "/repo", 200);
+    let elsewhere = start("c", "/other", 200);
+    let running = start("d", "/repo", 300);
+    // `early` ends before `late` starts.
+    table.on_terminal_gone(&terminal("a"), "closed", clock.at(100));
+
+    assert_eq!(table.sharing_work_tree(early), []);
+    assert_eq!(table.sharing_work_tree(late), [running]);
+    assert_eq!(table.sharing_work_tree(running), [late]);
+    assert_eq!(table.sharing_work_tree(elsewhere), []);
 }

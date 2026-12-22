@@ -70,8 +70,23 @@ pub(crate) fn run_with_deadline_raw<S: AsRef<OsStr>>(
     stdin: Option<Vec<u8>>,
     deadline: Instant,
 ) -> Result<RawProcessOutput, RunError> {
+    run_with_deadline_limited(program, args, &[], stdin, usize::MAX, deadline)
+}
+
+/// [`run_with_deadline_raw`] with variables added to the environment, keeping
+/// the first `stdout_limit` bytes of stdout. Why the rest is still read: a
+/// closed pipe would end the child with an error.
+pub(crate) fn run_with_deadline_limited<S: AsRef<OsStr>>(
+    program: &Path,
+    args: &[S],
+    env: &[(&str, &OsStr)],
+    stdin: Option<Vec<u8>>,
+    stdout_limit: usize,
+    deadline: Instant,
+) -> Result<RawProcessOutput, RunError> {
     let mut child = command(program)
         .args(args)
+        .envs(env.iter().copied())
         .stdin(if stdin.is_some() {
             Stdio::piped()
         } else {
@@ -88,8 +103,8 @@ pub(crate) fn run_with_deadline_raw<S: AsRef<OsStr>>(
             },
         })?;
 
-    let stdout = drain(child.stdout.take(), "herdr-cli-stdout");
-    let stderr = drain(child.stderr.take(), "herdr-cli-stderr");
+    let stdout = drain(child.stdout.take(), stdout_limit, "herdr-cli-stdout");
+    let stderr = drain(child.stderr.take(), usize::MAX, "herdr-cli-stderr");
     let feeder = match stdin.map(|input| feed(child.stdin.take(), input)) {
         Some(Ok(feeder)) => Some(feeder),
         Some(Err(err)) => {
@@ -259,13 +274,19 @@ fn wait_until(
     }
 }
 
-fn drain<R: Read + Send + 'static>(stream: Option<R>, name: &str) -> Option<Receiver<Vec<u8>>> {
+fn drain<R: Read + Send + 'static>(
+    stream: Option<R>,
+    limit: usize,
+    name: &str,
+) -> Option<Receiver<Vec<u8>>> {
     let mut stream = stream?;
     let (tx, rx) = mpsc::channel();
     // A failed spawn drops `tx`, which reads as an empty result below.
     crate::thread_spawn::spawn_named(name, move || {
         let mut buf = Vec::new();
-        let _ = stream.read_to_end(&mut buf);
+        let limit = u64::try_from(limit).unwrap_or(u64::MAX);
+        let _ = stream.by_ref().take(limit).read_to_end(&mut buf);
+        let _ = io::copy(&mut stream, &mut io::sink());
         let _ = tx.send(buf);
     })
     .ok()?;
