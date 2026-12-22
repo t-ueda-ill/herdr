@@ -607,7 +607,7 @@ pub(crate) use url_openers::{browser_env_openers, dedup};
 pub(crate) use url_openers::{command_with_url, UrlOpener};
 mod client_state;
 pub(crate) use client_state::{
-    create_private_dir, create_private_state_file, replace_file, sync_parent_directory,
+    create_private_dir, create_private_state_file, is_own_dir, replace_file, sync_parent_directory,
 };
 
 #[cfg(not(unix))]

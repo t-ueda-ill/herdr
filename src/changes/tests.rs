@@ -934,3 +934,30 @@ fn a_submodule_is_listed_by_the_commit_it_is_at() {
         assert_eq!(list.files[0].status, ChangedFileStatus::Modified);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn a_linked_state_folder_is_refused_for_a_repository_of_another_user() {
+    for backend in Backend::all() {
+        let repo = Repo::with_commit();
+        let side = Repo::empty();
+        let target = side.path("target");
+        std::fs::create_dir_all(&target).unwrap();
+        let state = side.path("state");
+        std::fs::create_dir_all(&state).unwrap();
+        for app in ["herdr", "herdr-dev"] {
+            std::os::unix::fs::symlink(&target, state.join(app)).unwrap();
+        }
+
+        let owner = AnotherOwner::new(&state);
+        let refused = backend.list_as(repo.dir(), None, true).err();
+        drop(owner);
+
+        let (code, message) = refused.unwrap();
+        assert_eq!(code, "changes_failed");
+        assert!(
+            message.contains("is not a folder of this user"),
+            "{message}"
+        );
+    }
+}

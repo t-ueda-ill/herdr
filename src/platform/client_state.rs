@@ -47,6 +47,22 @@ pub(crate) fn create_private_dir(dir: &Path) -> std::io::Result<()> {
     super::windows::create_remote_private_dir(dir)
 }
 
+/// Whether `dir` is a real folder of this user: another user's folder or link
+/// could redirect what is written below it.
+#[cfg(unix)]
+pub(crate) fn is_own_dir(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: `geteuid` has no preconditions and cannot fail.
+    let user = unsafe { libc::geteuid() };
+    std::fs::symlink_metadata(dir).is_ok_and(|found| found.is_dir() && found.uid() == user)
+}
+
+/// Why no owner check: Windows gives each user a state folder of their own.
+#[cfg(windows)]
+pub(crate) fn is_own_dir(dir: &Path) -> bool {
+    std::fs::symlink_metadata(dir).is_ok_and(|found| found.is_dir())
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;

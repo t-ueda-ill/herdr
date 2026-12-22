@@ -21,7 +21,6 @@ struct Repository {
     top: String,
     git_dir: PathBuf,
     objects: PathBuf,
-    common: PathBuf,
     /// Holds one folder of snapshot objects per store.
     stores: PathBuf,
     /// Before a store's name, where repositories share `stores`.
@@ -61,9 +60,6 @@ fn run(
         // Why: a split index would leave its shared half in the user's Git folder.
         "-c",
         "core.splitIndex=false",
-        // Why: Git calls a hook after it writes an index, also a copy of it.
-        "-c",
-        "core.hooksPath=/dev/null",
     ];
     let mut env = env.to_vec();
     if trust {
@@ -150,12 +146,11 @@ impl Repository {
             objects: common.join("objects"),
             stores: common.join("herdr").join("changes"),
             prefix: String::new(),
-            common,
             foreign,
             deadline,
         };
         if foreign {
-            let name = repository.common.display().to_string().into_bytes();
+            let name = common.display().to_string().into_bytes();
             let id = succeeded(repository.git(&["hash-object", "--stdin"], Some(name))?)?;
             repository.prefix = format!("{}-", line(&id));
             repository.stores = crate::config::state_dir().join("changes");
@@ -241,6 +236,12 @@ impl Session<'_> {
                 }
                 _ => {}
             }
+            if self.repository.foreign && !crate::platform::is_own_dir(folder) {
+                return Err(failure(format!(
+                    "{} is not a folder of this user",
+                    folder.display()
+                )));
+            }
         }
         std::fs::create_dir_all(info).map_err(failure)?;
         self.mark_used()?;
@@ -256,11 +257,10 @@ impl Session<'_> {
         self.folder.join("git")
     }
 
-    /// The least Git takes for a repository, plus the format of the objects
-    /// and the names the owner excluded.
+    /// The least Git takes for a repository, plus the format of the objects.
     fn prepare_own_git_dir(&self) -> Result<(), Failure> {
         let own = self.own_git_dir();
-        for folder in ["objects", "refs", "info"] {
+        for folder in ["objects", "refs"] {
             std::fs::create_dir_all(own.join(folder)).map_err(failure)?;
         }
         std::fs::write(own.join("HEAD"), "ref: refs/heads/none\n").map_err(failure)?;
@@ -273,10 +273,7 @@ impl Session<'_> {
         } else {
             "[core]\n\trepositoryformatversion = 0\n"
         };
-        std::fs::write(own.join("config"), config).map_err(failure)?;
-        let excluded = self.repository.common.join("info").join("exclude");
-        let excluded = std::fs::read(excluded).unwrap_or_default();
-        std::fs::write(own.join("info").join("exclude"), excluded).map_err(failure)
+        std::fs::write(own.join("config"), config).map_err(failure)
     }
 
     /// Lets Git read the repository's own objects beside the snapshots. Why
@@ -308,6 +305,10 @@ impl Session<'_> {
         input: Option<Vec<u8>>,
         stdout_limit: usize,
     ) -> Result<RawProcessOutput, Failure> {
+        // Why: Git calls a hook after it writes an index, also a copy of it.
+        // Why a missing folder in ours: on Windows anyone can make `/dev/null`.
+        let no_hooks = format!("core.hooksPath={}", self.folder.join("no-hooks").display());
+        let args = [&["-c", no_hooks.as_str()], args].concat();
         let own = self.own_git_dir();
         let mut env = vec![
             ("GIT_INDEX_FILE", self.index.as_os_str()),
@@ -322,7 +323,7 @@ impl Session<'_> {
         run(
             &self.repository.top,
             self.repository.foreign,
-            args,
+            &args,
             &env,
             input,
             stdout_limit,

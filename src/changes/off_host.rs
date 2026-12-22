@@ -65,7 +65,7 @@ if [ -n "$5" ] && command -v timeout >/dev/null 2>&1; then limit="timeout $5"; f
 s() {{
   # Why no hooks: Git calls one after it writes an index, also a copy of it.
   set -- -C "$repo" -c core.fsmonitor=false -c core.splitIndex=false \
-    -c core.hooksPath=/dev/null "$@"
+    -c "core.hooksPath=$folder/no-hooks" "$@"
   if [ "$trust" = 1 ]; then
     GIT_DIR="$folder/git" GIT_WORK_TREE="$repo" GIT_INDEX_FILE="$index" \
       GIT_OBJECT_DIRECTORY="$folder" $limit git --literal-pathspecs "$@"
@@ -74,18 +74,16 @@ s() {{
   fi
 }}
 umask 077
-# The least Git takes for a repository, plus the format of the objects and the
-# names the owner excluded.
+# The least Git takes for a repository, plus the format of the objects.
 prepare_own_git_dir() {{
   own=$folder/git
-  mkdir -p "$own/objects" "$own/refs" "$own/info" &&
+  mkdir -p "$own/objects" "$own/refs" &&
     echo 'ref: refs/heads/none' > "$own/HEAD" || return
   if [ "$(g rev-parse --show-object-format 2>/dev/null)" = sha256 ]; then
     printf '[core]\nrepositoryformatversion = 1\n[extensions]\nobjectformat = sha256\n'
   else
     printf '[core]\nrepositoryformatversion = 0\n'
-  fi > "$own/config" || return
-  cat "$common/info/exclude" > "$own/info/exclude" 2>/dev/null || :
+  fi > "$own/config"
 }}
 # Lets Git read the repository's own objects beside the snapshots. Why before
 # each read: a host can see the same repository elsewhere and leave its path.
@@ -121,6 +119,13 @@ fi
 
 folder=$stores/$prefix${{4%% *}}
 index=$folder/index.$$
+if [ "$trust" = 1 ]; then
+  mkdir -p "$stores" 2>/dev/null
+  # Another user's folder or link could redirect what is written below it.
+  for own in "${{stores%/*}}" "$stores"; do
+    [ -d "$own" ] && [ ! -L "$own" ] && [ -O "$own" ] || fail "$own is not a folder of this user"
+  done
+fi
 mkdir -p "$folder/info" 2>/dev/null && : > "$folder/used" &&
   link_objects && {{ [ "$trust" != 1 ] || prepare_own_git_dir; }} ||
   fail "cannot write to $stores"
