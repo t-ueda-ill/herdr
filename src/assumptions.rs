@@ -107,6 +107,12 @@ pub(crate) fn parse(text: &str) -> Vec<Assumption> {
             append(field(item, label), line.trim());
         }
     }
+    for item in &mut items {
+        for text in [&mut item.decided, &mut item.basis, &mut item.if_wrong] {
+            // Why here too: the user must see exactly what is sent back.
+            *text = one_line(text);
+        }
+    }
     items.retain(|item| !item.decided.is_empty() && item.decided != DECIDED_PLACEHOLDER);
     items.truncate(MAX_ITEMS);
     items
@@ -121,8 +127,16 @@ fn field(item: &mut Assumption, label: Label) -> &mut String {
 }
 
 /// Why on one line: a line break in a reply could look like the next item.
+///
+/// Why without control characters: an escape sequence in the agent's file, or
+/// in a reply, could end the paste early and press keys in the agent.
 fn one_line(text: &str) -> String {
-    text.split_whitespace().collect::<Vec<_>>().join(" ")
+    let spaced = text.replace(char::is_whitespace, " ");
+    spaced
+        .replace(char::is_control, "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The message with the user's replies, or why they cannot be sent.
@@ -239,6 +253,20 @@ mod tests {
         let screen = "Decided: old\n> write to /tmp/ab\n  c/t_2.md.\nDecided: new";
         assert_eq!(after(screen, "/tmp/abc/t_2.md"), Some(".\nDecided: new"));
         assert_eq!(after(screen, "/tmp/abc/t_3.md"), None);
+    }
+
+    #[test]
+    fn control_characters_reach_neither_the_screen_nor_the_agent() {
+        let items = parse("Decided: A\u{1b}[201~\u{1b}[Z\u{9b}\u{7f}\tB\nBasis: b\u{7}");
+        assert_eq!(items, [item("A[201~[Z B", "b", "")]);
+        let raw = [item("A\u{1b}[201~", "", "")];
+        let reply = AssumptionReply {
+            verdict: None,
+            text: Some("no\u{1b}[201~\rgo".into()),
+        };
+        let message = reply_text(&raw, &[reply]).unwrap();
+        assert!(!message.contains(|c: char| c.is_control() && c != '\n'));
+        assert!(message.contains("no[201~ go"), "{message}");
     }
 
     #[test]
