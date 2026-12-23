@@ -61,6 +61,11 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                if action == crate::input::KeybindAction::CheckAssumptions {
+                    self.check_focused_assumptions(outcome);
+                    outcome.repaint = true;
+                    return;
+                }
                 if action == crate::input::KeybindAction::RecordPane {
                     self.record_focused_pane(outcome);
                     return;
@@ -597,6 +602,11 @@ impl ClientShellState {
             let shown_inline = match &pending.kind {
                 PendingEndpointKind::FileViewer(request) => request.reports_errors_inline(code),
                 PendingEndpointKind::Investigation(request) => request.reports_errors_inline(code),
+                // The screen asks the user to allow it instead.
+                PendingEndpointKind::AssumptionsAsk { .. }
+                | PendingEndpointKind::AssumptionsReply { .. } => {
+                    code == "agent_off_host_undeclared"
+                }
                 _ => false,
             };
             if !shown_inline
@@ -1007,6 +1017,12 @@ impl ClientShellState {
             | PendingEndpointKind::AssistRefresh
             | PendingEndpointKind::AssistList) => {
                 return self.handle_assist_endpoint_result(kind, result);
+            }
+            kind @ (PendingEndpointKind::AssumptionsAsk { .. }
+            | PendingEndpointKind::AssumptionsGet
+            | PendingEndpointKind::AssumptionsReply { .. }) => {
+                self.handle_assumptions_endpoint_result(kind, result);
+                return (true, Vec::new());
             }
             PendingEndpointKind::RecordingStart { remember, quick } => {
                 let mut outcome = ClientShellInput::default();

@@ -22,7 +22,7 @@ children = [
 "y" = "collapse:side"
 "#;
 
-fn state_choosing(name: &str) -> ClientShellState {
+pub(super) fn state_choosing(name: &str) -> ClientShellState {
     let mut config = Config::default();
     config.ui.layout = Some(name.to_string());
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&config));
@@ -31,7 +31,7 @@ fn state_choosing(name: &str) -> ClientShellState {
     state
 }
 
-fn give_plugin_layout(state: &mut ClientShellState, name: &str, text: &str) {
+pub(super) fn give_plugin_layout(state: &mut ClientShellState, name: &str, text: &str) {
     state.receive_plugin_layout(Ok(ResponseResult::PluginLayout {
         layout: PluginLayoutInfo {
             layout: name.into(),

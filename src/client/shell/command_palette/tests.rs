@@ -207,6 +207,7 @@ fn every_action_is_listed_or_left_out_on_purpose() {
         A::OpenContainerWorkspace,
         A::OpenFiles,
         A::AskAi,
+        A::CheckAssumptions,
         A::Memo,
         A::RecordPane,
         A::RenameWorkspace,
@@ -274,6 +275,7 @@ fn every_action_is_listed_or_left_out_on_purpose() {
             | A::CommandPalette => true,
             A::NewWorkspace | A::NewWorktree | A::OpenWorktree | A::RemoveWorktree
             | A::OpenSshWorkspace | A::OpenContainerWorkspace | A::OpenFiles | A::AskAi
+            | A::CheckAssumptions
             | A::Memo | A::RecordPane | A::RenameWorkspace | A::CloseWorkspace
             | A::WorkspacePicker | A::PreviousWorkspace | A::NextWorkspace | A::PreviousAgent
             | A::NextAgent | A::NewTab | A::RenameTab | A::PreviousTab | A::NextTab

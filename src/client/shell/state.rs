@@ -180,6 +180,8 @@ pub(super) struct ShellHitMap {
     pub(super) memo_popup: Rect,
     pub(super) memo_body: Rect,
     pub(super) memo_buttons: Vec<(Rect, MemoButton)>,
+    pub(super) assumptions_buttons: Vec<(Rect, super::assumptions::AssumptionsButton)>,
+    pub(super) assumptions_max_scroll: usize,
     pub(super) memo_scroll: usize,
     pub(super) overlay_favorite: Rect,
     /// A list picker's extra action button, such as stopping a preview.
@@ -391,6 +393,7 @@ pub(super) enum ClientShellOverlayKind {
     Previews,
     CommandPalette,
     Assist,
+    Assumptions,
     OpenPicker,
     FileViewer,
     ContextMenu,
@@ -1013,6 +1016,7 @@ pub(super) enum ClientContextMenuAction {
     ToggleRightClickPassthrough,
     AskAi,
     SendLatestToAssist,
+    CheckAssumptions,
     ClosePane,
 }
 
@@ -1043,6 +1047,7 @@ pub(super) enum ClientContextMenuTarget {
         right_click_passthrough: bool,
         /// The server opens assists and this pane is not one.
         offers_ask_ai: bool,
+        offers_assumptions: bool,
         /// The pane is an assist or has one.
         offers_send_latest: bool,
     },
@@ -1104,6 +1109,7 @@ pub(super) enum ClientShellOverlay {
     Previews(ClientPreviewsOverlay),
     CommandPalette(super::command_palette::ClientCommandPaletteOverlay),
     Assist(ClientAssistOverlay),
+    Assumptions(super::assumptions::ClientAssumptionsOverlay),
     OpenPicker(ClientOpenPickerOverlay),
     FileViewer(Box<ClientFileViewerOverlay>),
     ContextMenu(ClientContextMenuOverlay),
@@ -1133,6 +1139,7 @@ impl ClientShellOverlay {
             Self::Previews(_) => ClientShellOverlayKind::Previews,
             Self::CommandPalette(_) => ClientShellOverlayKind::CommandPalette,
             Self::Assist(_) => ClientShellOverlayKind::Assist,
+            Self::Assumptions(_) => ClientShellOverlayKind::Assumptions,
             Self::OpenPicker(_) => ClientShellOverlayKind::OpenPicker,
             Self::FileViewer(_) => ClientShellOverlayKind::FileViewer,
             Self::ContextMenu(_) => ClientShellOverlayKind::ContextMenu,
@@ -1191,6 +1198,16 @@ pub(super) enum PendingEndpointKind {
     AssistStart,
     AssistRefresh,
     AssistList,
+    AssumptionsAsk {
+        pane_id: String,
+    },
+    AssumptionsGet,
+    /// Keeps the replies: allowing an off-host agent sends them again.
+    AssumptionsReply {
+        pane_id: String,
+        task_id: String,
+        replies: Vec<crate::api::schema::AssumptionReply>,
+    },
     PrepareOpenPicker(OpenPickerSource),
     /// Lists one docker host's containers for the second picker stage.
     ListContainers(OpenPickerHost),
@@ -1590,6 +1607,7 @@ pub(crate) struct ClientShellState {
     /// Ask AI waits for `assist.products` or `assist.start`; a second ask
     /// sends nothing until the answer arrives.
     pub(super) assist_pending: bool,
+    pub(super) assumptions: super::assumptions::AssumptionMarks,
     /// When that wait ends. Why apart from the intent: the retried
     /// activation keeps the first deadline.
     pub(crate) query_activation_deadline: Option<(ClientEndpointId, std::time::Instant)>,
@@ -1832,6 +1850,7 @@ impl ClientShellState {
             deferred_query_activation: None,
             assist_links: Vec::new(),
             assist_pending: false,
+            assumptions: Default::default(),
             query_activation_deadline: None,
             pending_integration_installs: 0,
             pending_notifications: Vec::new(),
@@ -2201,6 +2220,7 @@ impl ClientShellState {
         // Why: pane ids repeat across servers and boots.
         self.assist_links.clear();
         self.assist_pending = false;
+        self.reset_assumptions();
         self.pane_surface = None;
         self.pending_pane_surface = None;
         self.stale_pane_frame = None;

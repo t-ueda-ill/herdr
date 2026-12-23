@@ -142,6 +142,15 @@ impl App {
         id: String,
         params: &AgentPromptParams,
     ) -> Result<ValidatedAgentPrompt, String> {
+        self.validate_permitted_agent_prompt(id, params, None)
+    }
+
+    pub(super) fn validate_permitted_agent_prompt(
+        &self,
+        id: String,
+        params: &AgentPromptParams,
+        permit: Option<crate::tasks::OffHostPermit>,
+    ) -> Result<ValidatedAgentPrompt, String> {
         if params.text.is_empty() {
             return Err(encode_error(
                 id,
@@ -184,7 +193,19 @@ impl App {
         let Some(runtime) = self.lookup_runtime_sender(resolved.ws_idx, resolved.pane_id) else {
             return Err(agent_not_found(id, &params.target));
         };
-        if let Err(refusal) = super::super::agents::agent_input_access(runtime, expected_agent) {
+        let here = crate::tasks::OffHostPermit {
+            agent: expected_agent,
+            process: runtime.child_pid(),
+        };
+        let access = match super::super::agents::agent_input_access(runtime, expected_agent) {
+            Err(super::super::agents::AgentInputRefusal::OffHostUndeclared { .. })
+                if permit == Some(here) =>
+            {
+                Ok(())
+            }
+            access => access,
+        };
+        if let Err(refusal) = access {
             let pane = self
                 .public_pane_id(resolved.ws_idx, resolved.pane_id)
                 .unwrap_or_else(|| params.target.clone());

@@ -41,6 +41,8 @@ fn task(terminal_name: &str, text: &str) -> NewTask {
         result_dir: None,
         requester: None,
         result_place: super::ResultPlace::Host,
+        purpose: None,
+        off_host_permit: None,
     }
 }
 
@@ -914,4 +916,18 @@ fn tasks_share_a_work_tree_only_while_both_run_in_it() {
     assert_eq!(table.sharing_work_tree(late), [running]);
     assert_eq!(table.sharing_work_tree(running), [late]);
     assert_eq!(table.sharing_work_tree(elsewhere), []);
+}
+
+#[test]
+fn a_session_tells_agents_apart_and_an_exit_only_without_one() {
+    let asked = |session: Option<&str>, exited| crate::tasks::AskedAgent {
+        label: "claude".into(),
+        session: session.map(str::to_string),
+        exited,
+    };
+    assert!(asked(Some("a"), true).is("claude", Some("a")));
+    assert!(!asked(Some("a"), false).is("claude", Some("b")));
+    assert!(!asked(Some("a"), false).is("codex", Some("a")));
+    assert!(asked(None, false).is("claude", Some("a")));
+    assert!(!asked(None, true).is("claude", None));
 }

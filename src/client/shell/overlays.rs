@@ -1,6 +1,8 @@
 use super::*;
 
 mod assist_overlays;
+#[path = "assumptions_overlay.rs"]
+mod assumptions_overlay;
 mod file_viewer_overlay;
 mod goto_preview_overlay;
 mod list_picker_overlay;
@@ -43,6 +45,9 @@ pub(crate) struct OverlayRender {
     pub(crate) memo_body: Rect,
     pub(crate) memo_buttons: Vec<(Rect, MemoButton)>,
     pub(crate) memo_scroll: usize,
+    pub(crate) assumptions_buttons:
+        Vec<(Rect, crate::client::shell::assumptions::AssumptionsButton)>,
+    pub(crate) assumptions_max_scroll: usize,
     pub(crate) favorite: Rect,
     pub(crate) secondary: Rect,
     pub(crate) favorite_marks: Vec<(Rect, usize)>,
@@ -123,6 +128,9 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::Previews(v) => preview_overlays::render_previews_overlay(b, v, p),
         ClientShellOverlay::CommandPalette(v) => preview_overlays::render_command_palette(b, v, p),
         ClientShellOverlay::Assist(v) => assist_overlays::render_assist_overlay(b, v, p),
+        ClientShellOverlay::Assumptions(v) => {
+            assumptions_overlay::render_assumptions_overlay(b, v, p)
+        }
         ClientShellOverlay::OpenPicker(v) => {
             open_picker_overlays::render_open_picker_overlay(b, v, p)
         }

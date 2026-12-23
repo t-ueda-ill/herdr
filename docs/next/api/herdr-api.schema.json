@@ -1301,6 +1301,17 @@
                 "null"
               ]
             },
+            "purpose": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/event/$defs/TaskPurpose"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What herdr itself sent the task for; absent for a caller's own prompt."
+            },
             "reason": {
               "description": "Why the task stalled, was lost, or was cancelled.",
               "type": [
@@ -1358,6 +1369,26 @@
             "created_at_ms"
           ],
           "type": "object"
+        },
+        "TaskPurpose": {
+          "oneOf": [
+            {
+              "enum": [
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "assumptions",
+              "description": "`agent.assumptions.ask` sent it.",
+              "type": "string"
+            },
+            {
+              "const": "assumption_replies",
+              "description": "`agent.assumptions.reply` sent it.",
+              "type": "string"
+            }
+          ]
         },
         "TaskState": {
           "description": "Lifecycle of one prompt sent through `task.submit`. Separate from\n`AgentStatus`, which describes the agent and not this prompt.",
@@ -2158,6 +2189,84 @@
           },
           "required": [
             "pane_id"
+          ],
+          "type": "object"
+        },
+        "AssumptionReply": {
+          "description": "The user's answer to one item. A verdict, a text, or both.",
+          "properties": {
+            "text": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "verdict": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/request/$defs/AssumptionVerdict"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "AssumptionVerdict": {
+          "enum": [
+            "right",
+            "wrong"
+          ],
+          "type": "string"
+        },
+        "AssumptionsAskParams": {
+          "properties": {
+            "allow_off_host": {
+              "description": "Allow `agent.assumptions.*` to write to the agent detected in an ssh or\ncontainer pane, as long as its connection lasts. Without it such a pane\nis refused with `agent_off_host_undeclared`. Nothing else may write to\nthe agent; `pane.declare_agent` allows that.",
+              "type": "boolean"
+            },
+            "pane_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id"
+          ],
+          "type": "object"
+        },
+        "AssumptionsReplyParams": {
+          "properties": {
+            "allow_off_host": {
+              "description": "As in `agent.assumptions.ask`.",
+              "type": "boolean"
+            },
+            "replies": {
+              "description": "One for each item, in the order of the items.",
+              "items": {
+                "$ref": "#/schemas/request/$defs/AssumptionReply"
+              },
+              "type": "array"
+            },
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "task_id",
+            "replies"
+          ],
+          "type": "object"
+        },
+        "AssumptionsTarget": {
+          "properties": {
+            "task_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "task_id"
           ],
           "type": "object"
         },
@@ -9384,6 +9493,70 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.assumptions.ask",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AssumptionsAskParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.assumptions.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.assumptions.get",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AssumptionsTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.assumptions.reply",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AssumptionsReplyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -9987,6 +10160,145 @@
             "path"
           ],
           "type": "object"
+        },
+        "Assumption": {
+          "description": "One thing the agent decided, or left undecided, without its user.",
+          "properties": {
+            "basis": {
+              "description": "Where the user's messages say it, or that they do not.",
+              "type": "string"
+            },
+            "decided": {
+              "type": "string"
+            },
+            "if_wrong": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "decided"
+          ],
+          "type": "object"
+        },
+        "AssumptionsAnswer": {
+          "description": "The newest question of one agent, without what the agent wrote.",
+          "properties": {
+            "count": {
+              "description": "How many items the agent wrote.",
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "items": {
+              "description": "The one that costs most if it is wrong comes first.",
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/Assumption"
+              },
+              "type": "array"
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "reason": {
+              "description": "Why the agent gave no answer.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "state": {
+              "$ref": "#/schemas/success_response/$defs/AssumptionsState"
+            },
+            "task_id": {
+              "description": "The task that asked; `t_<n>`.",
+              "type": "string"
+            },
+            "text": {
+              "description": "What the agent wrote, when no item could be read from it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "task_id",
+            "pane_id",
+            "state",
+            "count",
+            "items"
+          ],
+          "type": "object"
+        },
+        "AssumptionsInfo": {
+          "description": "The newest question of one agent, without what the agent wrote.",
+          "properties": {
+            "count": {
+              "description": "How many items the agent wrote.",
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "reason": {
+              "description": "Why the agent gave no answer.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "state": {
+              "$ref": "#/schemas/success_response/$defs/AssumptionsState"
+            },
+            "task_id": {
+              "description": "The task that asked; `t_<n>`.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "task_id",
+            "pane_id",
+            "state",
+            "count"
+          ],
+          "type": "object"
+        },
+        "AssumptionsState": {
+          "description": "Where one question to an agent stands.",
+          "oneOf": [
+            {
+              "const": "asking",
+              "description": "The agent was asked, or will be once it is idle.",
+              "type": "string"
+            },
+            {
+              "const": "needs_input",
+              "description": "The agent waits for its user before it can answer.",
+              "type": "string"
+            },
+            {
+              "const": "ready",
+              "description": "The agent answered; the user has not.",
+              "type": "string"
+            },
+            {
+              "const": "answered",
+              "description": "The user's answers went to the agent.",
+              "type": "string"
+            },
+            {
+              "const": "failed",
+              "description": "The agent gave no answer.",
+              "type": "string"
+            },
+            {
+              "const": "unknown",
+              "description": "A state a newer server adds.",
+              "type": "string"
+            }
+          ]
         },
         "ChangeSet": {
           "properties": {
@@ -14782,6 +15094,57 @@
             },
             {
               "properties": {
+                "assumptions": {
+                  "$ref": "#/schemas/success_response/$defs/AssumptionsInfo"
+                },
+                "type": {
+                  "const": "assumptions",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "assumptions"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "assumptions": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/AssumptionsInfo"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "assumptions_list",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "assumptions"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "answer": {
+                  "$ref": "#/schemas/success_response/$defs/AssumptionsAnswer"
+                },
+                "type": {
+                  "const": "assumptions_answer",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "answer"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
                 "active": {
                   "type": "boolean"
                 },
@@ -16554,6 +16917,17 @@
                 "null"
               ]
             },
+            "purpose": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/TaskPurpose"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "What herdr itself sent the task for; absent for a caller's own prompt."
+            },
             "reason": {
               "description": "Why the task stalled, was lost, or was cancelled.",
               "type": [
@@ -16611,6 +16985,26 @@
             "created_at_ms"
           ],
           "type": "object"
+        },
+        "TaskPurpose": {
+          "oneOf": [
+            {
+              "enum": [
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "assumptions",
+              "description": "`agent.assumptions.ask` sent it.",
+              "type": "string"
+            },
+            {
+              "const": "assumption_replies",
+              "description": "`agent.assumptions.reply` sent it.",
+              "type": "string"
+            }
+          ]
         },
         "TaskResult": {
           "properties": {

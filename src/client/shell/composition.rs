@@ -29,6 +29,7 @@ impl ClientShellState {
                 .fg(self.config.palette.text)
                 .bg(self.config.palette.panel_bg),
         );
+        self.assumptions.hits.clear();
         self.hits = ShellHitMap::default();
         let sidebar = if layout.sidebar.width > 0 {
             layout.sidebar
@@ -293,6 +294,7 @@ impl ClientShellState {
         cols: u16,
         rows: u16,
     ) -> Option<crate::client::frame_output::ComposedFrame> {
+        self.reserve_board_marks();
         self.last_composed_at = Some(std::time::Instant::now());
         self.selection_repaint_deadline = None;
         // Every path below either redraws the card or leaves it undrawn, so a
@@ -463,6 +465,7 @@ impl ClientShellState {
                 &mut self.layout_view_hits,
             );
         }
+        self.assumptions.hits = self.draw_assumption_marks(&mut buffer, false);
         self.layout_hits = cut.clone();
         self.hits.panes = surface
             .panes
@@ -1018,6 +1021,7 @@ impl ClientShellState {
                 &mut self.layout_view_uis,
                 &mut self.layout_view_hits,
             );
+            self.assumptions.hits = self.draw_assumption_marks(&mut composed, true);
             layout_parts::render_strips(&mut composed, &cut, &self.config.palette);
             layout_parts::render_dividers(&mut composed, &cut, &self.config.palette);
         }
@@ -1130,6 +1134,8 @@ impl ClientShellState {
                 self.hits.memo_body = rendered.memo_body;
                 self.hits.memo_buttons = rendered.memo_buttons;
                 self.hits.memo_scroll = rendered.memo_scroll;
+                self.hits.assumptions_buttons = rendered.assumptions_buttons;
+                self.hits.assumptions_max_scroll = rendered.assumptions_max_scroll;
                 self.hits.overlay_favorite = rendered.favorite;
                 self.hits.overlay_secondary = rendered.secondary;
                 self.hits.open_picker_favorites = rendered.favorite_marks;
@@ -1194,6 +1200,10 @@ impl ClientShellState {
         let layout = self.layout(cols, rows);
         let frame = self.compose_unavailable(cols, rows);
         let mut buffer = frame.to_ratatui_buffer()?;
+        // Why only with a sidebar: without one the files cover the rows.
+        if layout.sidebar.width > 0 {
+            self.assumptions.hits = self.draw_assumption_marks(&mut buffer, false);
+        }
         if layout.files_region.is_some() {
             // Why not after the files: a files menu is clamped to the
             // screen, not the region, and may cross the divider column.

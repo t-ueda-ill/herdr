@@ -297,6 +297,11 @@ fn newest_task_by_pane(tasks: Vec<TaskInfo>) -> HashMap<String, TaskInfo> {
     };
     let mut by_pane: HashMap<String, TaskInfo> = HashMap::new();
     for task in tasks {
+        // Why skipped: its answer has a screen of its own, and it would hide
+        // the result of the work it asks about.
+        if task.purpose == Some(crate::api::schema::TaskPurpose::Assumptions) {
+            continue;
+        }
         let Some(pane_id) = task.pane_id.clone() else {
             continue;
         };

@@ -26,6 +26,7 @@ mod investigation;
 use file_viewer::{ClientFileViewerOverlay, FileViewerButton, FileViewerRequest};
 use memo::{ClientMemoOverlay, MemoButton};
 mod assists;
+mod assumptions;
 mod divider_highlight;
 mod global_menu;
 mod goto_preview;

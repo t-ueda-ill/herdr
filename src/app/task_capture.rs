@@ -18,14 +18,16 @@ pub(crate) struct TaskCaptures {
 }
 
 impl TaskCaptures {
-    pub(crate) fn enqueue(&mut self, task: TaskId) {
+    /// Returns the task that gave up its place in a full queue.
+    pub(crate) fn enqueue(&mut self, task: TaskId) -> Option<TaskId> {
         if self.queue.contains(&task) {
-            return;
+            return None;
         }
-        if self.queue.len() >= QUEUE_LIMIT {
-            self.queue.pop_front();
-        }
+        let dropped = (self.queue.len() >= QUEUE_LIMIT)
+            .then(|| self.queue.pop_front())
+            .flatten();
         self.queue.push_back(task);
+        dropped
     }
 
     /// The next task to read, while fewer than the limit run.
@@ -76,7 +78,7 @@ mod tests {
     fn at_most_two_copies_run_and_the_rest_wait_their_turn() {
         let mut captures = TaskCaptures::default();
         for n in 1..=3 {
-            captures.enqueue(id(n));
+            let _ = captures.enqueue(id(n));
         }
 
         let first = captures.next_to_start();
@@ -93,8 +95,8 @@ mod tests {
     #[test]
     fn a_task_is_queued_once() {
         let mut captures = TaskCaptures::default();
-        captures.enqueue(id(1));
-        captures.enqueue(id(1));
+        let _ = captures.enqueue(id(1));
+        let _ = captures.enqueue(id(1));
 
         assert_eq!(captures.next_to_start(), Some(id(1)));
         assert_eq!(captures.next_to_start(), None);
@@ -104,7 +106,7 @@ mod tests {
     fn a_full_queue_drops_its_oldest_task() {
         let mut captures = TaskCaptures::default();
         for n in 0..=QUEUE_LIMIT as u64 {
-            captures.enqueue(id(n));
+            let _ = captures.enqueue(id(n));
         }
 
         assert_eq!(captures.next_to_start(), Some(id(1)));
@@ -114,7 +116,7 @@ mod tests {
     fn captures_are_idle_only_with_nothing_queued_or_running() {
         let mut captures = TaskCaptures::default();
         assert!(captures.idle());
-        captures.enqueue(id(1));
+        let _ = captures.enqueue(id(1));
         assert!(!captures.idle());
         let _ = captures.next_to_start();
         captures.started();

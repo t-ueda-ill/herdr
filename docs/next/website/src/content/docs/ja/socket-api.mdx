@@ -109,6 +109,7 @@ herdr pane read w1:p2 --source recent --lines 50
 | アシスト | `assist.products`、`assist.list`、`assist.start`、`assist.refresh` |
 | タスク | `task.submit`、`task.get`、`task.list`、`task.wait`、`task.cancel`、`task.result` |
 | 変更 | `changes.list`、`changes.diff` |
+| 前提の確認 | `agent.assumptions.ask`、`agent.assumptions.list`、`agent.assumptions.get`、`agent.assumptions.reply` |
 | イベント | `events.subscribe`、`events.wait` |
 | 記録 | `recording.start`、`recording.stop` |
 | インテグレーション | `integration.list`、`integration.install`、`integration.uninstall` |
@@ -701,6 +702,30 @@ worktree コマンドはライフサイクルイベントも発行します。`w
 `task.wait` は `task_id` と、省略可能な `until`（状態のリスト）と `timeout_ms` を受け取ります。タスクが終わるか `until` の状態になると `task_info` を返し、先に時間が切れると `timeout` を返します。タスク自体は続きます。`task.get` は `task_id` を受け取ります。`task.list` は古い順にタスクを返します。`location` を渡すと、その場所 ID のタスクだけを返します。`ssh:<alias>` はそのホスト経由のコンテナも含みます。`task.cancel` は `task_id` を受け取り、`queued` のタスクにだけ効きます。ほかの状態では `task_already_sent` を返します。不明な ID には `task_not_found` を返します。Herdr は終わったタスクを直近 200 件残し、タスクの一覧を `session.json` と同じフォルダの `tasks.json` に保存します。このファイルは自分のユーザーだけが読めます。そのため、終わったタスクと結果はサーバーを再起動しても残ります。サーバーが止まったときに終わっていなかったタスクは、理由 `the server stopped before the task finished` を持つ `lost` になり、Herdr は送り直しません。更新でペインを止めずにサーバーを入れ替えたときは、エージェントが動き続けるので、新しいサーバーは終わっていないタスクをそのまま引き継ぎます。残っているタスクの `key` で再送すると、そのタスクを返します。
 
 `task.updated` を購読すると、変化のたびに `task` オブジェクトを受け取れます。
+
+## 前提の確認
+
+`agent.assumptions.ask` は、ユーザーが言っていないのにエージェントが決めたことと、まだ決まっていないことをエージェントに尋ねます。エージェントは自分の会話をもとに答えるので、挙がるのは本人が気づいたものだけです。
+
+```json
+{"id":"req_1","method":"agent.assumptions.ask","params":{"pane_id":"w1:p1"}}
+{"id":"req_1","result":{"type":"assumptions","assumptions":{"task_id":"t_12","pane_id":"w1:p1","state":"asking","count":0}}}
+{"id":"req_2","method":"agent.assumptions.get","params":{"task_id":"t_12"}}
+{"id":"req_2","result":{"type":"assumptions_answer","answer":{"task_id":"t_12","pane_id":"w1:p1","state":"ready","count":1,"items":[{"decided":"One file per trip","basis":"The messages do not say it","if_wrong":"The layout has to be redone"}]}}}
+{"id":"req_3","method":"agent.assumptions.reply","params":{"task_id":"t_12","replies":[{"verdict":"wrong","text":"One file for all trips"}]}}
+```
+
+この質問はタスクです。エージェントの作業中は待ち、`task.list` では `purpose` が `assumptions` になります。回答を送るタスクでは `assumption_replies` です。答えを待っている間にもう一度尋ねると、同じ質問を返します。`agent.assumptions.list` は、エージェントごとに最新の質問を返します。項目の中身は含みません。
+
+| `state` | 意味 |
+| --- | --- |
+| `asking` | 尋ねた、またはエージェントの手が空くのを待っている |
+| `needs_input` | エージェントがユーザーの操作を待っている（答えの書き込みの許可など） |
+| `ready` | 答えが届き、まだ回答していない |
+| `answered` | 回答をエージェントに送った |
+| `failed` | 答えがなかった。理由は `reason` |
+
+`agent.assumptions.get` は `items` を返します。エージェントが書いた内容から項目を読み取れないときは、`items` が空になり、`text` に書かれたままの内容が入ります。`agent.assumptions.reply` は、項目と同じ順に、項目ごとに 1 つの回答を受け取ります。回答には `verdict`（`right` か `wrong`）、`text`、またはその両方を入れます。Herdr は全部を 1 通にまとめてエージェントに送ります。ssh やコンテナのペインのエージェントは、`allow_off_host` か `pane.declare_agent` で許可するまで `agent_off_host_undeclared` を返します。`allow_off_host` で書き込めるのはこれらのメソッドだけで、接続が続く間だけ有効です。質問はエージェントとともに終わり、ペインで別のエージェントやセッションが動き始めると一覧から消えます。保護ホストのエージェントは `protected_host` を返します。Herdr は答えを `tasks.json` に残すためです。
 
 ## 変更
 

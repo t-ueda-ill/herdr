@@ -988,6 +988,7 @@ mod tests {
                     result_path: None,
                     requester_terminal_id: None,
                     parent_task_id: None,
+                    purpose: None,
                 },
             },
         }

@@ -186,6 +186,8 @@ mod tests {
             "agent.send_keys",
             "task.submit",
             "task.cancel",
+            "agent.assumptions.ask",
+            "agent.assumptions.reply",
             "assist.start",
             "assist.refresh",
             "recording.start",

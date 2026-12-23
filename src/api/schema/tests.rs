@@ -2047,3 +2047,18 @@ fn task_and_screen_reads_are_advertised_and_need_no_surface() {
         assert!(advertised.contains(&name), "{name} is not advertised");
     }
 }
+
+#[test]
+fn assumption_methods_are_advertised_and_their_reads_need_no_surface() {
+    let task_id = String::from("t_1");
+    assert!(Method::AssumptionsList(EmptyParams::default()).independent_of_surface());
+    assert!(Method::AssumptionsGet(AssumptionsTarget { task_id }).independent_of_surface());
+    let advertised = operations::client_shell_method_names();
+    for name in ["ask", "get", "list", "reply"] {
+        let name = format!("agent.assumptions.{name}");
+        assert!(
+            advertised.contains(&name.as_str()),
+            "{name} is not advertised"
+        );
+    }
+}

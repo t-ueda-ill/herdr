@@ -97,6 +97,7 @@ impl ClientContextMenuOverlay {
                 has_manual_label,
                 right_click_passthrough,
                 offers_ask_ai,
+                offers_assumptions,
                 offers_send_latest,
                 ..
             } => {
@@ -111,6 +112,12 @@ impl ClientContextMenuOverlay {
                     item("Split right", Action::SplitRight),
                     item("Split down", Action::SplitDown),
                 ]);
+                if *offers_assumptions {
+                    items.push(item(
+                        super::assumptions::CHECK_LABEL,
+                        Action::CheckAssumptions,
+                    ));
+                }
                 if *offers_ask_ai {
                     items.push(item(super::assists::ASK_AI_LABEL, Action::AskAi));
                 }
@@ -223,6 +230,7 @@ impl ClientShellState {
         let has_manual_label = pane.label.is_some();
         let right_click_passthrough = pane.right_click_passthrough;
         let (offers_ask_ai, offers_send_latest) = self.assist_menu_offers(&pane_id);
+        let offers_assumptions = self.offers_assumptions(&pane_id);
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Pane {
                 pane_id,
@@ -230,6 +238,7 @@ impl ClientShellState {
                 source_pane_id,
                 has_manual_label,
                 right_click_passthrough,
+                offers_assumptions,
                 offers_ask_ai,
                 offers_send_latest,
             },
@@ -525,6 +534,7 @@ impl ClientShellState {
                 }),
                 outcome,
             ),
+            ClientContextMenuAction::CheckAssumptions => self.check_assumptions(pane_id, outcome),
             ClientContextMenuAction::AskAi => self.begin_assist(pane_id, outcome),
             ClientContextMenuAction::SendLatestToAssist => {
                 self.send_latest_to_assist(pane_id, outcome);

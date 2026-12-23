@@ -271,7 +271,7 @@ pub(super) fn render_stack(
                 let card = row(placed.y, height);
                 let on = highlighted == Some((column, place));
                 if compact {
-                    render_line_card(buffer, card, item, on, palette);
+                    render_line_card(buffer, card, item, on, ui.mark_room, palette);
                 } else {
                     render_card(buffer, card, item, on, palette);
                 }
