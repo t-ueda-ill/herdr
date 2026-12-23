@@ -7,7 +7,7 @@ use crate::api::schema::{
 };
 use crate::app::App;
 use crate::tasks::{
-    AgentSnapshot, CancelError, Effect, KeyConflict, NewTask, Now, ResultPlace, TaskId,
+    AgentSnapshot, CancelError, Effect, KeyConflict, NewTask, Now, ResultPlace, TaskId, TaskOrigin,
 };
 use crate::terminal::TerminalId;
 
@@ -16,13 +16,27 @@ use super::responses::{encode_error, encode_success};
 
 impl App {
     pub(super) fn handle_task_submit(&mut self, id: String, params: TaskSubmitParams) -> String {
+        match self.submit_task(&id, params, TaskOrigin::default()) {
+            Ok(task) => self.task_response(id, task),
+            Err(response) => response,
+        }
+    }
+
+    /// Sends or queues a prompt as a task; the error is a whole response.
+    pub(super) fn submit_task(
+        &mut self,
+        id: &str,
+        params: TaskSubmitParams,
+        origin: TaskOrigin,
+    ) -> Result<TaskId, String> {
+        let id = id.to_string();
         if let Some(key) = &params.key {
             if key.is_empty() || key.len() > MAX_TASK_KEY_LEN {
-                return encode_error(
+                return Err(encode_error(
                     id,
                     "invalid_params",
                     format!("task key must be 1 to {MAX_TASK_KEY_LEN} bytes"),
-                );
+                ));
             }
             // Why before the agent checks: a retry must get its task back even
             // when the agent now waits for input or its pane is gone.
@@ -31,19 +45,19 @@ impl App {
                 .tasks
                 .find_by_key(key, &params.target, &params.text)
             {
-                Ok(Some(task)) => return self.task_response(id, task),
+                Ok(Some(task)) => return Ok(task),
                 Ok(None) => {}
-                Err(conflict) => return task_key_conflict(id, key, conflict),
+                Err(conflict) => return Err(task_key_conflict(id, key, conflict)),
             }
         }
         // Why only tasks and not `agent.prompt`: an assist answers its user,
         // and herdr itself sends it lines through `assist.refresh`.
         if self.agent_target_is_assist(&params.target) {
-            return encode_error(
+            return Err(encode_error(
                 id,
                 "assist_not_task_target",
                 format!("{} is an assist and does not take tasks", params.target),
-            );
+            ));
         }
         let prompt = AgentPromptParams {
             target: params.target.clone(),
@@ -51,10 +65,8 @@ impl App {
             wait: None,
         };
         // Why not a separate check: a task must refuse exactly what `agent.prompt` refuses.
-        let validated = match self.validate_agent_prompt(id.clone(), &prompt) {
-            Ok(validated) => validated,
-            Err(response) => return response,
-        };
+        let validated =
+            self.validate_permitted_agent_prompt(id.clone(), &prompt, origin.off_host_permit)?;
         let Some(terminal) = self
             .state
             .workspaces
@@ -62,12 +74,20 @@ impl App {
             .and_then(|workspace| workspace.terminal_id(validated.pane_id))
             .cloned()
         else {
-            return encode_error(id, "agent_not_found", "agent terminal is gone");
+            return Err(encode_error(
+                id,
+                "agent_not_found",
+                "agent terminal is gone",
+            ));
         };
         let Some(agent) =
             self.task_agent_snapshot_at(validated.ws_idx, validated.pane_id, &terminal)
         else {
-            return encode_error(id, "agent_not_found", "agent terminal is gone");
+            return Err(encode_error(
+                id,
+                "agent_not_found",
+                "agent terminal is gone",
+            ));
         };
         // Why ignore an unknown pane: the caller may run in a pane of another server.
         let requester = params
@@ -77,14 +97,14 @@ impl App {
             .and_then(|(ws_idx, pane)| self.state.workspaces.get(ws_idx)?.terminal_id(pane))
             .cloned();
         if self.state.tasks.would_cycle(&terminal, requester.as_ref()) {
-            return encode_error(
+            return Err(encode_error(
                 id,
                 "task_cycle",
                 format!(
                     "{} already waits for the asking pane; the task would never start",
                     params.target
                 ),
-            );
+            ));
         }
         let location = self
             .pane_info(validated.ws_idx, validated.pane_id)
@@ -96,7 +116,7 @@ impl App {
         let result_dir = if params.result_file {
             match task_result_dir(&result_place) {
                 Ok(dir) => Some(dir),
-                Err(message) => return encode_error(id, "task_result_folder_unsafe", message),
+                Err(message) => return Err(encode_error(id, "task_result_folder_unsafe", message)),
             }
         } else {
             None
@@ -112,6 +132,9 @@ impl App {
                 text: params.text,
                 key: params.key,
                 requester,
+                purpose: origin.purpose,
+                off_host_permit: origin.off_host_permit,
+                asked_agent: origin.asked_agent,
             },
             agent,
             task_now(),
@@ -119,11 +142,15 @@ impl App {
         let (task, effects) = match submitted {
             Ok(submitted) => submitted,
             Err(conflict) => {
-                return task_key_conflict(id, key.as_deref().unwrap_or_default(), conflict)
+                return Err(task_key_conflict(
+                    id,
+                    key.as_deref().unwrap_or_default(),
+                    conflict,
+                ))
             }
         };
         self.run_task_effects(effects);
-        self.task_response(id, task)
+        Ok(task)
     }
 
     fn task_response(&self, id: String, task: TaskId) -> String {
@@ -339,7 +366,9 @@ impl App {
             return;
         }
         self.find_carried_result_place(task);
-        self.task_captures.enqueue(task);
+        if let Some(dropped) = self.task_captures.enqueue(task) {
+            self.state.tasks.settle_capture(dropped);
+        }
         self.pump_result_captures();
     }
 
@@ -353,6 +382,7 @@ impl App {
                 .filter(|task| task.saved_result.is_none())
                 .and_then(super::task_result::FileRead::of)
             else {
+                self.state.tasks.settle_capture(task);
                 continue;
             };
             let event_tx = self.event_tx.clone();
@@ -366,6 +396,7 @@ impl App {
                 Ok(_) => self.task_captures.started(),
                 Err(err) => {
                     tracing::warn!(err = %err, "failed to spawn task result capture thread");
+                    self.state.tasks.settle_capture(task);
                 }
             }
         }
@@ -384,6 +415,7 @@ impl App {
             // gone; task.result falls back to the screen either way.
             Err(message) => {
                 tracing::debug!(task = %task.public(), err = %message, "task result not copied");
+                self.state.tasks.settle_capture(task);
             }
         }
         self.pump_result_captures();
@@ -412,11 +444,27 @@ impl App {
 
     /// Writes the prompt with the same checks and encoding as `agent.prompt`.
     fn write_task_prompt(&mut self, task: TaskId) -> Result<(), String> {
-        let (terminal, text) = self
+        // Why here and not only at submit: the task may have waited behind
+        // work while another agent or session took the pane.
+        if self
             .state
             .tasks
             .get(task)
-            .map(|task| (task.terminal.clone(), task.prompt().into_owned()))
+            .is_some_and(|task| !self.asked_agent_is_there(task))
+        {
+            return Err("the agent it was meant for is gone".into());
+        }
+        let (terminal, text, permit) = self
+            .state
+            .tasks
+            .get(task)
+            .map(|task| {
+                (
+                    task.terminal.clone(),
+                    task.prompt().into_owned(),
+                    task.off_host_permit,
+                )
+            })
             .ok_or_else(|| "task was dropped".to_string())?;
         let pane = self
             .terminal_public_pane_id(&terminal)
@@ -427,7 +475,7 @@ impl App {
             wait: None,
         };
         let validated = self
-            .validate_agent_prompt(task.public(), &prompt)
+            .validate_permitted_agent_prompt(task.public(), &prompt, permit)
             .map_err(|response| response_error_message(&response))?;
         let (_, _, completion) = self
             .submit_agent_prompt(validated, &prompt)
@@ -480,6 +528,7 @@ impl App {
             result_path: task.result_path.clone(),
             requester_terminal_id: task.requester.as_ref().map(ToString::to_string),
             parent_task_id: task.parent.map(TaskId::public),
+            purpose: task.purpose,
         })
     }
 

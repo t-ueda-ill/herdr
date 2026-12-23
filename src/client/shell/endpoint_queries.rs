@@ -7,11 +7,13 @@
 use super::*;
 use crate::api::schema::{Method, ResponseResult};
 
-/// What a query answer updates. All belong to the Go to picker.
+/// What a query answer updates.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum EndpointQueryKind {
     /// `task.list` of one server.
     TaskList,
+    /// The marks of the active server's agents.
+    Assumptions,
     /// The preview of one pane.
     Preview(super::goto_preview::GotoPreviewRead),
     /// The full view of one pane.
@@ -140,6 +142,7 @@ impl ClientShellState {
         }
         match query.kind {
             EndpointQueryKind::TaskList => self.receive_goto_tasks(endpoint_id, result),
+            EndpointQueryKind::Assumptions => self.receive_assumptions(endpoint_id, result),
             EndpointQueryKind::Preview(read) => {
                 self.receive_goto_preview(endpoint_id, read, result)
             }

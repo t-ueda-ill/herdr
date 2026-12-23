@@ -5,6 +5,7 @@ mod agent_usage;
 mod agent_view;
 mod agents;
 mod assist;
+mod assumptions;
 mod changes;
 pub(super) use assist::remove_context as remove_assist_context;
 mod command_marks;
@@ -928,6 +929,7 @@ impl App {
                 .and_then(|workspace| workspace.terminal_id(update.pane_id))
                 .cloned()
             {
+                self.state.tasks.on_agent_exited(&terminal);
                 self.end_tasks_for_terminal(&terminal, "agent ended");
             }
         } else {
@@ -1403,6 +1405,16 @@ impl App {
             Method::AgentUsage(_) => return self.handle_agent_usage(request.id),
             Method::AgentReportUsage(params) => {
                 return self.handle_agent_report_usage(request.id, params);
+            }
+            Method::AssumptionsAsk(params) => {
+                return self.handle_assumptions_ask(request.id, params);
+            }
+            Method::AssumptionsList(_) => return self.handle_assumptions_list(request.id),
+            Method::AssumptionsGet(target) => {
+                return self.handle_assumptions_get(request.id, target);
+            }
+            Method::AssumptionsReply(params) => {
+                return self.handle_assumptions_reply(request.id, params);
             }
             Method::TaskSubmit(params) => return self.handle_task_submit(request.id, params),
             Method::TaskGet(target) => return self.handle_task_get(request.id, target),

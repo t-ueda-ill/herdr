@@ -411,7 +411,14 @@ fn render_column(
         let height = card_height(item, rect.width, compact);
         let card = Rect::new(rect.x, y, rect.width, height.min(floor - y));
         if compact {
-            render_line_card(buffer, card, item, highlighted == Some(place), palette);
+            render_line_card(
+                buffer,
+                card,
+                item,
+                highlighted == Some(place),
+                ui.mark_room,
+                palette,
+            );
         } else {
             render_card(buffer, card, item, highlighted == Some(place), palette);
         }
@@ -445,6 +452,7 @@ fn render_line_card(
     card: Rect,
     item: &PluginViewItem,
     on: bool,
+    mark_room: u16,
     palette: &Palette,
 ) {
     if card.width < 2 || card.height == 0 {
@@ -466,6 +474,13 @@ fn render_line_card(
         &" ".repeat(usize::from(card.width)),
         base,
     );
+    let card = Rect {
+        width: card
+            .width
+            .saturating_sub(super::assumptions::card_mark_room(mark_room, &item.id))
+            .max(2),
+        ..card
+    };
     let mark = if on { "▶" } else { "▌" };
     let tone = if on {
         palette.accent

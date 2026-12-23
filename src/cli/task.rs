@@ -569,6 +569,7 @@ mod tests {
             result_path: None,
             requester_terminal_id: requester.map(str::to_string),
             parent_task_id: parent.map(str::to_string),
+            purpose: None,
         }
     }
 

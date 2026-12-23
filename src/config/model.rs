@@ -362,6 +362,8 @@ pub struct KeysConfig {
     pub open_files: BindingConfig,
     /// Open a coding-agent CLI beside the focused pane to advise on it. Unset by default.
     pub ask_ai: BindingConfig,
+    /// Ask the focused agent what it decided without you, or show its answer. Unset by default.
+    pub check_assumptions: BindingConfig,
     /// Open the clipboard memo: paste, edit and copy back a temporary text. Unset by default.
     pub memo: BindingConfig,
     /// Start recording the focused pane into the last recording folder, or
@@ -511,6 +513,8 @@ pub(crate) struct KeysConfigOverlay {
     open_ssh_workspace: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     ask_ai: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    check_assumptions: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     memo: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -686,6 +690,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(remove_worktree);
         apply_field!(open_ssh_workspace);
         apply_field!(ask_ai);
+        apply_field!(check_assumptions);
         apply_field!(memo);
         apply_field!(record_pane);
         apply_field!(open_container_workspace);
@@ -798,6 +803,7 @@ impl KeysConfig {
         copy_effective_action_field!(remove_worktree, keybinds.remove_worktree);
         copy_effective_action_field!(open_ssh_workspace, keybinds.open_ssh_workspace);
         copy_effective_action_field!(ask_ai, keybinds.ask_ai);
+        copy_effective_action_field!(check_assumptions, keybinds.check_assumptions);
         copy_effective_action_field!(memo, keybinds.memo);
         copy_effective_action_field!(record_pane, keybinds.record_pane);
         copy_effective_action_field!(open_container_workspace, keybinds.open_container_workspace);
@@ -1311,6 +1317,7 @@ impl Default for KeysConfig {
             remove_worktree: BindingConfig::empty(),
             open_ssh_workspace: BindingConfig::empty(),
             ask_ai: BindingConfig::empty(),
+            check_assumptions: BindingConfig::empty(),
             memo: BindingConfig::empty(),
             record_pane: BindingConfig::empty(),
             open_container_workspace: BindingConfig::empty(),

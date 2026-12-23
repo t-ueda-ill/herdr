@@ -162,6 +162,15 @@ pub enum ResponseResult {
     TaskResult {
         result: super::tasks::TaskResult,
     },
+    Assumptions {
+        assumptions: super::assumptions::AssumptionsInfo,
+    },
+    AssumptionsList {
+        assumptions: Vec<super::assumptions::AssumptionsInfo>,
+    },
+    AssumptionsAnswer {
+        answer: super::assumptions::AssumptionsAnswer,
+    },
     AgentView {
         active: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]

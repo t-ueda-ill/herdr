@@ -18,6 +18,7 @@ mod agent_view_eval;
 pub mod api;
 mod app;
 mod assist;
+mod assumptions;
 mod build_info;
 mod changes;
 mod checksum;
@@ -197,6 +198,7 @@ const DEFAULT_CONFIG: &str = r##"# herdr configuration
 # open_container_workspace = "" # optional, unset by default; picks a running Docker container
 # open_files = "prefix+f" # browses the focused pane's directory
 # ask_ai = "" # optional, unset by default; opens claude, codex or copilot beside the focused pane
+# check_assumptions = "" # optional, unset by default; asks the focused agent what it decided without you
 # memo = "" # optional, unset by default; opens the clipboard memo
 # rename_workspace = "prefix+shift+w"
 # close_workspace = "prefix+shift+d"

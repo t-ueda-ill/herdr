@@ -917,6 +917,14 @@ impl ClientShellState {
         // Why before the handler: hiding the workbench makes Help stop passing
         // input through, so the decision cannot be read again afterwards.
         let help_passthrough = self.overlay.is_some() && self.help_mouse_passes_to_workbench(mouse);
+        // Why only with no layout menu: its rows are drawn over the marks.
+        if self.overlay.is_none()
+            && self.layout_menu.is_none()
+            && self.layout_edit.is_none()
+            && self.route_assumptions_mouse(mouse.kind, (mouse.column, mouse.row), outcome)
+        {
+            return;
+        }
         if self.overlay.is_none() && self.handle_layout_mouse(mouse, outcome) {
             return;
         }
@@ -1664,6 +1672,7 @@ impl ClientShellState {
             return;
         }
         if self.route_assist_mouse(mouse.kind, point, outcome)
+            || self.route_assumptions_mouse(mouse.kind, point, outcome)
             || self.route_recording_mouse(mouse.kind, point, outcome)
         {
             return;

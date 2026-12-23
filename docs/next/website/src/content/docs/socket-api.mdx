@@ -113,6 +113,7 @@ Raw socket method names use dot notation:
 | Assist | `assist.products`, `assist.list`, `assist.start`, `assist.refresh` |
 | Task | `task.submit`, `task.get`, `task.list`, `task.wait`, `task.cancel`, `task.result` |
 | Changes | `changes.list`, `changes.diff` |
+| Assumptions | `agent.assumptions.ask`, `agent.assumptions.list`, `agent.assumptions.get`, `agent.assumptions.reply` |
 | Events | `events.subscribe`, `events.wait` |
 | Recording | `recording.start`, `recording.stop` |
 | Integrations | `integration.list`, `integration.install`, `integration.uninstall` |
@@ -778,6 +779,30 @@ Each agent terminal runs one task at a time; later ones wait in order and go out
 `task.wait` takes `task_id`, optional `until` (a list of states), and optional `timeout_ms`. It answers `task_info` when the task finishes or reaches a state in `until`, and `timeout` when the time runs out first; the task itself keeps going. `task.get` takes `task_id`. `task.list` returns the tasks oldest first; `location` keeps the tasks at that location id, where `ssh:<alias>` also keeps the containers reached through it. `task.cancel` takes `task_id` and works only on a `queued` task; other states return `task_already_sent`. An unknown id returns `task_not_found`. Herdr keeps the last 200 finished tasks and saves the task list to `tasks.json` beside `session.json`, readable by your user only, so finished tasks and their results survive a server restart. A task that had not finished when the server stopped comes back as `lost` with the reason `the server stopped before the task finished`; Herdr does not send it again. When an update replaces the server without stopping the panes, the new server keeps unfinished tasks as they were, because the agents keep running. A retry with the `key` of a kept task still returns that task.
 
 Subscribe to `task.updated` to receive the `task` object on each change.
+
+## Assumptions
+
+`agent.assumptions.ask` asks an agent what it decided although its user did not say it, and what is still undecided. The agent answers from its own conversation, so it lists only what it noticed itself.
+
+```json
+{"id":"req_1","method":"agent.assumptions.ask","params":{"pane_id":"w1:p1"}}
+{"id":"req_1","result":{"type":"assumptions","assumptions":{"task_id":"t_12","pane_id":"w1:p1","state":"asking","count":0}}}
+{"id":"req_2","method":"agent.assumptions.get","params":{"task_id":"t_12"}}
+{"id":"req_2","result":{"type":"assumptions_answer","answer":{"task_id":"t_12","pane_id":"w1:p1","state":"ready","count":1,"items":[{"decided":"One file per trip","basis":"The messages do not say it","if_wrong":"The layout has to be redone"}]}}}
+{"id":"req_3","method":"agent.assumptions.reply","params":{"task_id":"t_12","replies":[{"verdict":"wrong","text":"One file for all trips"}]}}
+```
+
+The question is a task: it waits while the agent works, and its `purpose` in `task.list` is `assumptions`. The task that carries the replies has `assumption_replies`. Asking again while one is open returns that one. `agent.assumptions.list` returns the newest question of each agent without its items.
+
+| `state` | Meaning |
+| --- | --- |
+| `asking` | The agent was asked, or will be once it is idle |
+| `needs_input` | The agent waits for its user, for example to allow writing the answer |
+| `ready` | The answer is there and has no replies yet |
+| `answered` | The replies went to the agent |
+| `failed` | The agent gave no answer; `reason` tells why |
+
+`agent.assumptions.get` returns the `items`. When Herdr cannot read items from what the agent wrote, `items` is empty and `text` holds it. `agent.assumptions.reply` takes one reply for each item, in order, each with a `verdict` (`right` or `wrong`), a `text`, or both, and sends them to the agent as one message. An agent in an ssh or container pane returns `agent_off_host_undeclared` until you allow it with `allow_off_host` or `pane.declare_agent`. `allow_off_host` lets only these methods write to the agent, as long as the connection lasts. A question ends with its agent: once another agent or session runs in the pane, it is no longer listed. An agent on a protected host returns `protected_host`, because Herdr keeps the answers in `tasks.json`.
 
 ## Changes
 

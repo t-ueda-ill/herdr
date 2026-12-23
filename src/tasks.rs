@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use crate::api::schema::{AgentStatus, Location, TaskEvidence, TaskState};
+use crate::api::schema::{AgentStatus, Location, TaskEvidence, TaskPurpose, TaskState};
 use crate::changes::TaskBase;
 use crate::terminal::TerminalId;
 
@@ -55,6 +55,50 @@ pub(crate) struct NewTask {
     pub(crate) requester: Option<TerminalId>,
     /// Where the pane's shell ran at submit, so the file stays readable later.
     pub(crate) result_place: ResultPlace,
+    pub(crate) purpose: Option<TaskPurpose>,
+    pub(crate) off_host_permit: Option<OffHostPermit>,
+    pub(crate) asked_agent: Option<AskedAgent>,
+}
+
+/// What herdr's own tasks carry beyond what a caller can ask for.
+#[derive(Debug, Default)]
+pub(crate) struct TaskOrigin {
+    pub(crate) purpose: Option<TaskPurpose>,
+    pub(crate) off_host_permit: Option<OffHostPermit>,
+    /// The only agent the task may go to.
+    pub(crate) asked_agent: Option<AskedAgent>,
+}
+
+/// The user let one kind of message reach an agent herdr cannot verify.
+/// Why not a declared agent: that opens the pane to every API caller, also
+/// after the agent has exited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct OffHostPermit {
+    pub(crate) agent: crate::detect::Agent,
+    /// The pane's process, so a new connection asks again.
+    pub(crate) process: Option<u32>,
+}
+
+/// The agent a question went to. Why kept: another agent in the same pane
+/// did not decide what the answer lists.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct AskedAgent {
+    pub(crate) label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) session: Option<String>,
+    /// It exited. Only counts when the session cannot tell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) exited: bool,
+}
+
+impl AskedAgent {
+    pub(crate) fn is(&self, label: &str, session: Option<&str>) -> bool {
+        self.label == label
+            && match (self.session.as_deref(), session) {
+                (Some(asked), Some(now)) => asked == now,
+                _ => !self.exited,
+            }
+    }
 }
 
 /// Where `task.result` reads the result file.
@@ -101,6 +145,14 @@ pub(crate) struct Task {
     pub(crate) saved_result: Option<record::SavedResult>,
     /// The work tree when the task was sent; `None` before that.
     pub(crate) base: Option<TaskBase>,
+    pub(crate) purpose: Option<TaskPurpose>,
+    /// The task that carried the user's replies to this one's answer.
+    pub(crate) answered_by: Option<TaskId>,
+    /// No copy of the result file will come any more.
+    pub(crate) capture_settled: bool,
+    /// Why not saved: the connection it was given for ends with the server.
+    pub(crate) off_host_permit: Option<OffHostPermit>,
+    pub(crate) asked_agent: Option<AskedAgent>,
     submit_seq: u64,
     accept_deadline: Option<Instant>,
 }
@@ -243,6 +295,11 @@ impl TaskTable {
                 screen_tail: None,
                 saved_result: None,
                 base: None,
+                purpose: new.purpose,
+                answered_by: None,
+                capture_settled: false,
+                off_host_permit: new.off_host_permit,
+                asked_agent: new.asked_agent,
                 submit_seq: 0,
                 accept_deadline: None,
             },
@@ -330,6 +387,14 @@ impl TaskTable {
             effects.push(Effect::Emit(id));
         }
         effects
+    }
+
+    pub(crate) fn on_agent_exited(&mut self, terminal: &TerminalId) {
+        for task in self.tasks.values_mut() {
+            if let Some(agent) = &mut task.asked_agent {
+                agent.exited |= task.terminal == *terminal;
+            }
+        }
     }
 
     pub(crate) fn on_terminal_gone(
@@ -442,6 +507,19 @@ impl TaskTable {
     pub(crate) fn save_result(&mut self, id: TaskId, result: record::SavedResult) {
         if let Some(task) = self.tasks.get_mut(&id) {
             task.saved_result = Some(result);
+            task.capture_settled = true;
+        }
+    }
+
+    pub(crate) fn settle_capture(&mut self, id: TaskId) {
+        if let Some(task) = self.tasks.get_mut(&id) {
+            task.capture_settled = true;
+        }
+    }
+
+    pub(crate) fn set_answered(&mut self, id: TaskId, by: TaskId) {
+        if let Some(task) = self.tasks.get_mut(&id) {
+            task.answered_by = Some(by);
         }
     }
 

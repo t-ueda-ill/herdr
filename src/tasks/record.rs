@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use serde::{Deserialize, Serialize};
 
 use super::{AgentSnapshot, Lane, ResultPlace, Task, TaskId, TaskTable, FINISHED_TASKS_KEPT};
-use crate::api::schema::{AgentStatus, Location, TaskEvidence, TaskState};
+use crate::api::schema::{AgentStatus, Location, TaskEvidence, TaskPurpose, TaskState};
 use crate::changes::TaskBase;
 use crate::terminal::TerminalId;
 
@@ -59,6 +59,12 @@ pub(crate) struct TaskRecord {
     pub(crate) screen_tail: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) base: Option<TaskBase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) purpose: Option<TaskPurpose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) answered_by: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) asked_agent: Option<super::AskedAgent>,
 }
 
 /// The result file text, copied when the task finished.
@@ -206,6 +212,9 @@ impl From<&Task> for TaskRecord {
             result: task.saved_result.clone(),
             screen_tail: task.screen_tail.clone(),
             base: task.base.clone(),
+            purpose: task.purpose,
+            answered_by: task.answered_by.map(|by| by.0),
+            asked_agent: task.asked_agent.clone(),
         }
     }
 }
@@ -258,6 +267,12 @@ impl TaskRecord {
                 },
                 base => base,
             }),
+            purpose: self.purpose,
+            answered_by: self.answered_by.map(TaskId),
+            // Why: a copy that had not landed went to the old server.
+            capture_settled: state.is_finished(),
+            off_host_permit: None,
+            asked_agent: self.asked_agent,
             submit_seq: 0,
             accept_deadline,
         }

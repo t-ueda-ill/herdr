@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 pub mod agent_usage;
 pub mod agents;
 pub mod assist;
+pub mod assumptions;
 pub mod changes;
 pub mod commands;
 pub mod common;
@@ -33,6 +34,7 @@ pub mod worktrees;
 pub use agent_usage::*;
 pub use agents::*;
 pub use assist::*;
+pub use assumptions::*;
 pub use changes::*;
 pub use commands::*;
 pub use common::*;
@@ -240,6 +242,10 @@ operations::define_operations! {
     RecordingStop(RecordingStopParams) => "recording.stop", true, true;
     ChangesList(ChangesListParams) => "changes.list", false, false;
     ChangesDiff(ChangesDiffParams) => "changes.diff", false, false;
+    AssumptionsAsk(AssumptionsAskParams) => "agent.assumptions.ask", true, true;
+    AssumptionsList(EmptyParams) => "agent.assumptions.list", false, true;
+    AssumptionsGet(AssumptionsTarget) => "agent.assumptions.get", false, true;
+    AssumptionsReply(AssumptionsReplyParams) => "agent.assumptions.reply", true, true;
 }
 
 #[cfg(test)]
@@ -290,6 +296,8 @@ impl Method {
                 | Self::TaskList(_)
                 | Self::TaskResult(_)
                 | Self::PaneRead(_)
+                | Self::AssumptionsList(_)
+                | Self::AssumptionsGet(_)
         )
     }
 }

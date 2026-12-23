@@ -83,6 +83,20 @@ pub struct TaskInfo {
     /// The task the requester ran when it asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_task_id: Option<String>,
+    /// What herdr itself sent the task for; absent for a caller's own prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<TaskPurpose>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskPurpose {
+    /// `agent.assumptions.ask` sent it.
+    Assumptions,
+    /// `agent.assumptions.reply` sent it.
+    AssumptionReplies,
+    #[serde(other)]
+    Unknown,
 }
 
 /// Where the text of `task.result` came from.

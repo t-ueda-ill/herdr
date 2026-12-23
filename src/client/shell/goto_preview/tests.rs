@@ -127,6 +127,30 @@ fn a_pane_with_a_finished_task_previews_its_result() {
 }
 
 #[test]
+fn the_question_about_assumptions_does_not_hide_the_result_of_the_work() {
+    let mut state = picker(&READS);
+    let now = Instant::now();
+    let list = sync(&mut state, now);
+    let mut question = task("t_2", "completed", Some(9));
+    question.purpose = Some(crate::api::schema::TaskPurpose::Assumptions);
+    answer(
+        &mut state,
+        &list[0],
+        ResponseResult::TaskList {
+            tasks: vec![task("t_1", "completed", Some(5)), question],
+        },
+    );
+    select_pane(&mut state);
+
+    let read = sync(&mut state, now);
+
+    assert!(
+        matches!(&read[..], [Request { method: Method::TaskResult(target), .. }] if target.task_id == "t_1"),
+        "{read:?}"
+    );
+}
+
+#[test]
 fn a_pane_with_a_running_task_previews_its_screen() {
     let mut state = picker(&READS);
     let now = Instant::now();

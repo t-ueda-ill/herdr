@@ -125,6 +125,11 @@ fn actions(keybinds: &crate::config::Keybinds) -> Vec<(&'static str, A, String)>
         ),
         ("Open the files", A::OpenFiles, label(&keybinds.open_files)),
         ("Ask AI about the pane", A::AskAi, label(&keybinds.ask_ai)),
+        (
+            "Check the agent's assumptions",
+            A::CheckAssumptions,
+            label(&keybinds.check_assumptions),
+        ),
         ("Clipboard memo", A::Memo, label(&keybinds.memo)),
         (
             "Record the pane",

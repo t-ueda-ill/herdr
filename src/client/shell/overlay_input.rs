@@ -454,6 +454,7 @@ impl ClientShellState {
 
     pub(super) fn insert_overlay_text(&mut self, text: &str) -> bool {
         if self.insert_memo_text(text)
+            || self.insert_assumptions_text(text)
             || self.insert_recording_overlay_text(text)
             || self.insert_worktree_overlay_text(text)
             || self.insert_previews_overlay_text(text)
@@ -601,6 +602,7 @@ impl ClientShellState {
             || self.route_previews_overlay_key(key, outcome)
             || self.route_palette_key(key, outcome)
             || self.route_assist_overlay_key(key, outcome)
+            || self.route_assumptions_key(key, outcome)
             || self.route_open_picker_overlay_key(key, outcome)
             || matches!(self.overlay, Some(ClientShellOverlay::FileViewer(_)))
                 && self.route_file_viewer_overlay_key(key, outcome)

@@ -548,6 +548,12 @@
           "description": "Open a coding-agent CLI beside the focused pane to advise on it. Unset by default."
         },
         {
+          "key": "keys.check_assumptions",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Ask the focused agent what it decided without you, or show its answer. Unset by default."
+        },
+        {
           "key": "keys.memo",
           "type": "keybinding",
           "default": "unset",

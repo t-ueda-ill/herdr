@@ -162,6 +162,21 @@ A blocked agent makes its pane, tab, and workspace look blocked. A working agent
 
 This is the main Herdr workflow: start several agents, let them work in parallel, and use the sidebar to see which project needs a decision, which one is still running, and which one is ready to review.
 
+## Check what an agent assumed
+
+An agent often fills a gap in your request without telling you. Click the `[?]` beside it in the agents list or on its card on the agent board. Herdr asks the agent what it decided although you did not say it, and what is still undecided. You can also choose `Check assumptions` in the pane's right-click menu, pick `Check the agent's assumptions` in the command palette, or set `keys.check_assumptions`.
+
+| Mark | Meaning |
+| --- | --- |
+| `[?]` | Not asked, or you already replied; click to ask |
+| `[…]` | The agent works on its answer; when it waits for you, a click goes to its pane |
+| `[3]` | Three items wait for your reply; click to read them |
+| `[!]` | No answer; click to see why and ask again |
+
+Reply to each item with `y` (right), `n` (wrong), or `e` (your own words). Once every item has a reply, Enter sends them together, and the agent corrects its work and goes on. Replies you have not sent stay while the client runs.
+
+The agent lists only what it noticed itself, so an empty list does not prove there was nothing. For an agent over ssh or in a container, Herdr asks for your permission once per connection. It covers only this question and your replies. It does not ask agents on [protected hosts](/docs/configuration/#protected-ssh-hosts).
+
 ## Custom agent labels
 
 You can rename an agent target for display:

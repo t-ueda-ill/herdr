@@ -553,6 +553,9 @@ impl ClientShellState {
                 | PendingEndpointKind::AssistStart
                 | PendingEndpointKind::AssistRefresh
                 | PendingEndpointKind::AssistList
+                | PendingEndpointKind::AssumptionsAsk { .. }
+                | PendingEndpointKind::AssumptionsGet
+                | PendingEndpointKind::AssumptionsReply { .. }
                 | PendingEndpointKind::RecordingStart { .. },
                 Err(_),
             ) => true,

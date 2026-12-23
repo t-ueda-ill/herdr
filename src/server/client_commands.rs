@@ -509,6 +509,25 @@ mod tests {
         }
         assert_eq!(assist_actual, assist, "assist method shapes");
 
+        let assumptions: BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-method-shapes-assumptions.json"
+        )))
+        .expect("assumptions endpoint method shape fixture");
+        let mut assumptions_actual = BTreeMap::new();
+        for method in [
+            "agent.assumptions.ask",
+            "agent.assumptions.get",
+            "agent.assumptions.list",
+            "agent.assumptions.reply",
+        ] {
+            assumptions_actual.insert(
+                method.to_owned(),
+                actual.remove(method).expect("assumptions method"),
+            );
+        }
+        assert_eq!(assumptions_actual, assumptions, "assumptions method shapes");
+
         let command_marks: BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/endpoint-method-shapes-command-marks.json"

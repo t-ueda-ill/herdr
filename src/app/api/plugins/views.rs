@@ -234,7 +234,14 @@ impl App {
         let now = Instant::now();
         let now_ms = current_unix_ms();
         let agents = self.collect_agent_infos();
-        let tasks: Vec<&crate::tasks::Task> = self.state.tasks.iter().collect();
+        // Why not what herdr sent about assumptions: its agent keeps the
+        // card, which carries the mark that asks and shows the answer.
+        let tasks: Vec<&crate::tasks::Task> = self
+            .state
+            .tasks
+            .iter()
+            .filter(|task| task.purpose.is_none())
+            .collect();
         let spaces = self
             .state
             .workspaces
