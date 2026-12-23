@@ -669,3 +669,22 @@ fn replies_that_wait_to_be_allowed_are_not_swapped_for_a_new_question() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_narrow_screen_keeps_the_button_that_closes_it() {
+    let mut state = shell();
+    open(&mut state, vec![item("A"), item("B")]);
+    key(&mut state, KeyCode::Char('y'));
+    key(&mut state, KeyCode::Char('y'));
+    state.compose(50, 24).expect("frame");
+    let (close, _) = *state
+        .hits
+        .assumptions_buttons
+        .iter()
+        .find(|(_, button)| *button == crate::client::shell::assumptions::AssumptionsButton::Close)
+        .expect("a close button");
+
+    click(&mut state, close.x + 1, close.y);
+
+    assert!(!is_open(&state));
+}

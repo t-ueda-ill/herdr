@@ -230,11 +230,26 @@ fn render_buttons(
     let y = inner.bottom().saturating_sub(1);
     let mut x = inner.x;
     let mut hits = Vec::new();
-    for (label, action, primary) in buttons(&overlay.page) {
+    let buttons = buttons(&overlay.page);
+    // Why kept: a click outside does not close the screen, so without this
+    // button the mouse could not leave it.
+    let mut close_room = buttons
+        .iter()
+        .find(|(_, action, _)| *action == AssumptionsButton::Close)
+        .map_or(0, |(label, ..)| display_width(label));
+    for (label, action, primary) in buttons {
         let width = display_width(label);
+        let room = if action == AssumptionsButton::Close {
+            std::mem::take(&mut close_room);
+            0
+        } else if close_room > 0 {
+            close_room + 1
+        } else {
+            0
+        };
         // Why left out and not cut: each has a key, and a cut one misleads.
-        if x + width > inner.right() {
-            break;
+        if x + width + room > inner.right() {
+            continue;
         }
         let rect = Rect::new(x, y, width, 1);
         let style = if primary {

@@ -57,6 +57,16 @@ pub(crate) struct NewTask {
     pub(crate) result_place: ResultPlace,
     pub(crate) purpose: Option<TaskPurpose>,
     pub(crate) off_host_permit: Option<OffHostPermit>,
+    pub(crate) asked_agent: Option<AskedAgent>,
+}
+
+/// What herdr's own tasks carry beyond what a caller can ask for.
+#[derive(Debug, Default)]
+pub(crate) struct TaskOrigin {
+    pub(crate) purpose: Option<TaskPurpose>,
+    pub(crate) off_host_permit: Option<OffHostPermit>,
+    /// The only agent the task may go to.
+    pub(crate) asked_agent: Option<AskedAgent>,
 }
 
 /// The user let one kind of message reach an agent herdr cannot verify.
@@ -289,7 +299,7 @@ impl TaskTable {
                 answered_by: None,
                 capture_settled: false,
                 off_host_permit: new.off_host_permit,
-                asked_agent: None,
+                asked_agent: new.asked_agent,
                 submit_seq: 0,
                 accept_deadline: None,
             },
@@ -377,12 +387,6 @@ impl TaskTable {
             effects.push(Effect::Emit(id));
         }
         effects
-    }
-
-    pub(crate) fn set_asked_agent(&mut self, id: TaskId, agent: AskedAgent) {
-        if let Some(task) = self.tasks.get_mut(&id) {
-            task.asked_agent = Some(agent);
-        }
     }
 
     pub(crate) fn on_agent_exited(&mut self, terminal: &TerminalId) {

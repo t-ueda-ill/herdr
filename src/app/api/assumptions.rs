@@ -7,7 +7,7 @@ use crate::api::schema::{
     AssumptionsState, AssumptionsTarget, ResponseResult, TaskPurpose, TaskState, TaskSubmitParams,
 };
 use crate::app::App;
-use crate::tasks::{AskedAgent, OffHostPermit, Task, TaskId};
+use crate::tasks::{AskedAgent, OffHostPermit, Task, TaskId, TaskOrigin};
 use crate::terminal::TerminalId;
 
 use super::responses::{encode_error, encode_success};
@@ -71,7 +71,7 @@ impl App {
             return self.assumptions_response(id, running);
         }
         let permit = self.off_host_permit(&params.pane_id, params.allow_off_host);
-        let agent = self.agent_there(&terminal);
+        let asked_agent = self.agent_there(&terminal);
         let submitted = self.submit_task(
             &id,
             TaskSubmitParams {
@@ -81,17 +81,14 @@ impl App {
                 result_file: true,
                 requested_by: None,
             },
-            Some(TaskPurpose::Assumptions),
-            permit,
+            TaskOrigin {
+                purpose: Some(TaskPurpose::Assumptions),
+                off_host_permit: permit,
+                asked_agent,
+            },
         );
         match submitted {
-            Ok(task) => {
-                if let Some(agent) = agent {
-                    self.state.tasks.set_asked_agent(task, agent);
-                    self.schedule_task_save();
-                }
-                self.assumptions_response(id, task)
-            }
+            Ok(task) => self.assumptions_response(id, task),
             Err(response) => response,
         }
     }
@@ -135,9 +132,14 @@ impl App {
         id: String,
         params: AssumptionsReplyParams,
     ) -> String {
-        let Some((question, answer)) = self
-            .question(&params.task_id)
-            .and_then(|task| Some((task.id, self.assumptions_answer(task)?)))
+        let Some((question, asked_agent, answer)) =
+            self.question(&params.task_id).and_then(|task| {
+                Some((
+                    task.id,
+                    self.agent_there(&task.terminal),
+                    self.assumptions_answer(task)?,
+                ))
+            })
         else {
             return question_not_found(id, &params.task_id);
         };
@@ -172,8 +174,11 @@ impl App {
                 result_file: false,
                 requested_by: None,
             },
-            Some(TaskPurpose::AssumptionReplies),
-            permit,
+            TaskOrigin {
+                purpose: Some(TaskPurpose::AssumptionReplies),
+                off_host_permit: permit,
+                asked_agent,
+            },
         );
         match sent {
             Ok(reply) => {
@@ -213,11 +218,9 @@ impl App {
     fn agent_there(&self, terminal: &TerminalId) -> Option<AskedAgent> {
         let terminal = self.state.terminals.get(terminal)?;
         let label = terminal.effective_agent_label()?.to_string();
-        let session = terminal
-            .persisted_agent_session
-            .as_ref()
+        let session = crate::app::creation::terminal_agent_session_info(terminal)
             .filter(|session| session.agent == label)
-            .map(|session| session.session_ref.value.clone());
+            .map(|session| session.value);
         Some(AskedAgent {
             label,
             session,
@@ -227,7 +230,7 @@ impl App {
 
     /// Whether the agent that was asked is still the one in the pane. Why yes
     /// while none is seen: a restarted server sees it a moment later.
-    fn asked_agent_is_there(&self, task: &Task) -> bool {
+    pub(super) fn asked_agent_is_there(&self, task: &Task) -> bool {
         match (&task.asked_agent, self.agent_there(&task.terminal)) {
             (Some(asked), Some(there)) => asked.is(&there.label, there.session.as_deref()),
             _ => true,

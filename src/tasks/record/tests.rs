@@ -29,6 +29,7 @@ fn task(terminal_name: &str, text: &str) -> NewTask {
         result_place: ResultPlace::Host,
         purpose: None,
         off_host_permit: None,
+        asked_agent: None,
     }
 }
 

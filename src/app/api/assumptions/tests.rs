@@ -134,6 +134,27 @@ impl Fixture {
         });
     }
 
+    fn session(&mut self, value: &str) {
+        let terminal = self
+            .app
+            .state
+            .terminal_id_for_pane(0, self.pane_id)
+            .unwrap();
+        self.app
+            .state
+            .terminals
+            .get_mut(&terminal)
+            .unwrap()
+            .hook_authority = Some(crate::terminal::state::HookAuthority {
+            source: "herdr:claude".into(),
+            agent_label: "claude".into(),
+            state: AgentState::Idle,
+            message: None,
+            session_ref: crate::agent_resume::AgentSessionRef::id(value),
+            reported_at: Instant::now(),
+        });
+    }
+
     fn result_path(&mut self, task_id: &str) -> String {
         match self.call(Method::TaskGet(TaskTarget {
             task_id: task_id.into(),
@@ -490,4 +511,35 @@ async fn the_question_is_marked_in_the_task_list_and_survives_a_restart() {
     );
 
     assert_eq!(fixture.get(&asked.task_id).items.len(), 2);
+}
+
+#[tokio::test]
+async fn a_new_session_reported_by_a_hook_ends_the_question() {
+    let mut fixture = fixture(AgentState::Idle, false);
+    fixture.session("first");
+    let asked = fixture.ask();
+    assert_eq!(fixture.list().len(), 1);
+
+    fixture.session("second");
+
+    assert_eq!(fixture.list(), []);
+    assert_ne!(fixture.ask().task_id, asked.task_id);
+}
+
+#[tokio::test]
+async fn a_waiting_question_is_not_sent_to_a_session_that_came_later() {
+    let mut fixture = fixture(AgentState::Working, false);
+    fixture.session("first");
+    let asked = fixture.ask();
+    fixture.session("second");
+
+    fixture.agent_becomes(AgentState::Idle);
+
+    assert!(fixture.pty.try_recv().is_err());
+    let Ok(ResponseResult::TaskInfo { task }) = fixture.call(Method::TaskGet(TaskTarget {
+        task_id: asked.task_id,
+    })) else {
+        panic!("no task");
+    };
+    assert_eq!(task.state, crate::api::schema::TaskState::Lost);
 }

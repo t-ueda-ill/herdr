@@ -3,11 +3,11 @@
 
 use crate::api::schema::{
     AgentPromptParams, EventData, EventEnvelope, EventKind, Location, ResponseResult, TaskInfo,
-    TaskListParams, TaskPurpose, TaskSubmitParams, TaskTarget,
+    TaskListParams, TaskSubmitParams, TaskTarget,
 };
 use crate::app::App;
 use crate::tasks::{
-    AgentSnapshot, CancelError, Effect, KeyConflict, NewTask, Now, ResultPlace, TaskId,
+    AgentSnapshot, CancelError, Effect, KeyConflict, NewTask, Now, ResultPlace, TaskId, TaskOrigin,
 };
 use crate::terminal::TerminalId;
 
@@ -16,7 +16,7 @@ use super::responses::{encode_error, encode_success};
 
 impl App {
     pub(super) fn handle_task_submit(&mut self, id: String, params: TaskSubmitParams) -> String {
-        match self.submit_task(&id, params, None, None) {
+        match self.submit_task(&id, params, TaskOrigin::default()) {
             Ok(task) => self.task_response(id, task),
             Err(response) => response,
         }
@@ -27,8 +27,7 @@ impl App {
         &mut self,
         id: &str,
         params: TaskSubmitParams,
-        purpose: Option<TaskPurpose>,
-        off_host_permit: Option<crate::tasks::OffHostPermit>,
+        origin: TaskOrigin,
     ) -> Result<TaskId, String> {
         let id = id.to_string();
         if let Some(key) = &params.key {
@@ -67,7 +66,7 @@ impl App {
         };
         // Why not a separate check: a task must refuse exactly what `agent.prompt` refuses.
         let validated =
-            self.validate_permitted_agent_prompt(id.clone(), &prompt, off_host_permit)?;
+            self.validate_permitted_agent_prompt(id.clone(), &prompt, origin.off_host_permit)?;
         let Some(terminal) = self
             .state
             .workspaces
@@ -133,8 +132,9 @@ impl App {
                 text: params.text,
                 key: params.key,
                 requester,
-                purpose,
-                off_host_permit,
+                purpose: origin.purpose,
+                off_host_permit: origin.off_host_permit,
+                asked_agent: origin.asked_agent,
             },
             agent,
             task_now(),
@@ -444,6 +444,16 @@ impl App {
 
     /// Writes the prompt with the same checks and encoding as `agent.prompt`.
     fn write_task_prompt(&mut self, task: TaskId) -> Result<(), String> {
+        // Why here and not only at submit: the task may have waited behind
+        // work while another agent or session took the pane.
+        if self
+            .state
+            .tasks
+            .get(task)
+            .is_some_and(|task| !self.asked_agent_is_there(task))
+        {
+            return Err("the agent it was meant for is gone".into());
+        }
         let (terminal, text, permit) = self
             .state
             .tasks

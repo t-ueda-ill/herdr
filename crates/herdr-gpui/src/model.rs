@@ -2274,6 +2274,7 @@ pub fn command_for_action(action: herdr::KeybindAction) -> Option<PaletteCommand
         | A::ToggleSidebar
         | A::OpenNotificationTarget
         | A::RecordPane
+        | A::CheckAssumptions
         | A::Detach => return None,
     })
 }
@@ -2893,6 +2894,7 @@ mod tests {
             Some(PaletteCommand::SwitchSpace(0))
         );
         assert_eq!(command_for_action(A::CopyMode), None);
+        assert_eq!(command_for_action(A::CheckAssumptions), None);
         assert_eq!(command_for_action(A::Memo), Some(PaletteCommand::OpenMemo));
     }
 
