@@ -14,12 +14,13 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::api::schema::{Location, VerifyCheck, VerifyInfo, VerifyState};
+use crate::api::schema::{ChangedFile, Location, VerifyCheck, VerifyInfo, VerifyState};
 use crate::terminal::TerminalId;
 
 pub(crate) const DEFINITION_PATH: &str = ".herdr/verify.toml";
 pub(crate) const MAX_DEFINITION_BYTES: u64 = 64 * 1024;
 const MAX_CHECKS: usize = 20;
+const MAX_GUARDS: usize = 50;
 const DEFAULT_TIMEOUT_MINUTES: u64 = 10;
 const MAX_TIMEOUT_MINUTES: u64 = 240;
 /// Why a limit: a check can use every core, and the agents need some.
@@ -45,11 +46,21 @@ impl Check {
 pub(crate) struct Definition {
     pub(crate) sha256: String,
     pub(crate) checks: Vec<Check>,
+    /// Files and folders that decide what passing means, from the top.
+    #[serde(default)]
+    pub(crate) guards: Vec<String>,
+    /// Start when an agent stops.
+    #[serde(default)]
+    pub(crate) auto: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct DefinitionFile {
+    #[serde(default)]
+    guards: Vec<String>,
+    #[serde(default)]
+    auto: bool,
     #[serde(default)]
     check: Vec<CheckEntry>,
 }
@@ -72,7 +83,43 @@ fn is_deceptive(c: char) -> bool {
             | '\u{ffa0}' | '\u{fe00}'..='\u{fe0f}' | '\u{e0000}'..='\u{e0fff}')
 }
 
+/// Why no patterns: a pattern that matches nothing would guard nothing
+/// without a word.
+fn parse_guard(entry: &str) -> Result<String, String> {
+    let guard = entry.trim().trim_end_matches('/');
+    let plain = !guard.is_empty()
+        && !guard.chars().any(|c| c == '\n' || is_deceptive(c))
+        && !guard.contains(['*', '?', '\\'])
+        && guard
+            .split('/')
+            .all(|part| !matches!(part, "" | "." | ".."));
+    if plain {
+        Ok(guard.to_owned())
+    } else {
+        Err(format!(
+            "guard {entry:?} must be a file or folder below the top, without patterns"
+        ))
+    }
+}
+
 impl Definition {
+    /// The files among `files` that decide what passing means. The definition
+    /// itself is always one of them.
+    pub(crate) fn guarded(&self, files: &[ChangedFile]) -> Vec<String> {
+        let is_guarded = |path: &String| {
+            path == DEFINITION_PATH
+                || self.guards.iter().any(|guard| {
+                    path.strip_prefix(guard.as_str())
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                })
+        };
+        files
+            .iter()
+            .filter(|file| is_guarded(&file.path) || file.old_path.as_ref().is_some_and(is_guarded))
+            .map(|file| file.path.clone())
+            .collect()
+    }
+
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() as u64 > MAX_DEFINITION_BYTES {
             return Err(format!("larger than {} KiB", MAX_DEFINITION_BYTES / 1024));
@@ -86,6 +133,14 @@ impl Definition {
         if file.check.len() > MAX_CHECKS {
             return Err(format!("more than {MAX_CHECKS} checks"));
         }
+        if file.guards.len() > MAX_GUARDS {
+            return Err(format!("more than {MAX_GUARDS} guards"));
+        }
+        let guards = file
+            .guards
+            .iter()
+            .map(|entry| parse_guard(entry))
+            .collect::<Result<_, _>>()?;
         let mut names = HashSet::new();
         let mut checks = Vec::new();
         for entry in file.check {
@@ -116,6 +171,8 @@ impl Definition {
         Ok(Self {
             sha256: format!("{:x}", Sha256::digest(bytes)),
             checks,
+            guards,
+            auto: file.auto,
         })
     }
 }
@@ -236,6 +293,16 @@ impl Ending {
     }
 }
 
+/// What a finished run saw, for a comparison with the files as they are now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Evidence {
+    pub(crate) id: VerifyId,
+    pub(crate) top: String,
+    pub(crate) tree: String,
+    /// `sha256` of the definition.
+    pub(crate) definition: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Begun {
     /// This work tree already has a run that waits or runs.
@@ -305,7 +372,31 @@ impl VerifyTable {
             .count()
     }
 
-    fn is_allowed(&self, place: &Place, definition: &Definition) -> bool {
+    /// The runs on `location` that saw their files, the newest first.
+    pub(crate) fn evidence(&self, location: &str) -> Vec<Evidence> {
+        self.runs
+            .iter()
+            .rev()
+            .filter(|run| run.state.is_finished() && run.place.location.id == location)
+            .filter_map(|run| {
+                Some(Evidence {
+                    id: run.id,
+                    top: run.place.top.clone(),
+                    tree: run.tree.clone()?,
+                    definition: run.definition.sha256.clone(),
+                })
+            })
+            .collect()
+    }
+
+    /// Whether any repository on `location` may start its checks by itself.
+    pub(crate) fn has_auto(&self, location: &str) -> bool {
+        self.approvals
+            .iter()
+            .any(|approval| approval.definition.auto && approval.location == location)
+    }
+
+    pub(crate) fn is_allowed(&self, place: &Place, definition: &Definition) -> bool {
         self.approvals.iter().any(|approval| {
             approval.is_for(place) && approval.definition.sha256 == definition.sha256
         })
@@ -454,6 +545,10 @@ impl VerifyTable {
                     .any(|allowed| allowed.name == check.name && allowed.run == check.run)
             })
         };
+        let differs = |part: fn(&Definition, &Definition) -> bool| {
+            run.state == VerifyState::Waiting
+                && known.is_some_and(|known| part(&known.definition, &run.definition))
+        };
         VerifyInfo {
             verify_id: run.id.public(),
             state: run.state,
@@ -484,6 +579,10 @@ impl VerifyTable {
                     }
                 })
                 .collect(),
+            guards: run.definition.guards.clone(),
+            guards_changed: differs(|known, now| known.guards != now.guards),
+            auto: run.definition.auto,
+            auto_changed: differs(|known, now| known.auto != now.auto),
             reason: run.reason.clone(),
             created_at_ms: run.created_at_ms,
             finished_at_ms: run.finished_at_ms,

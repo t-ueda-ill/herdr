@@ -6543,6 +6543,26 @@
           },
           "type": "object"
         },
+        "VerifyStatusParams": {
+          "description": "Name either a task or a pane.",
+          "properties": {
+            "pane_id": {
+              "description": "Look at the work tree this pane is in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "task_id": {
+              "description": "Look where this task ran.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
         "VerifyTarget": {
           "properties": {
             "verify_id": {
@@ -9613,6 +9633,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/VerifyRunParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "verify.status",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/VerifyStatusParams"
             }
           },
           "required": [
@@ -15272,6 +15308,22 @@
             },
             {
               "properties": {
+                "status": {
+                  "$ref": "#/schemas/success_response/$defs/VerifyStatus"
+                },
+                "type": {
+                  "const": "verify_status",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "status"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
                 "type": {
                   "const": "verify_list",
                   "type": "string"
@@ -17320,6 +17372,14 @@
         },
         "VerifyInfo": {
           "properties": {
+            "auto": {
+              "description": "The checks start by themselves when an agent stops.",
+              "type": "boolean"
+            },
+            "auto_changed": {
+              "description": "`auto` is not what the user allowed last in this repository.",
+              "type": "boolean"
+            },
             "checks": {
               "description": "In order; the checks after a failed one do not run.",
               "items": {
@@ -17344,6 +17404,17 @@
                 "null"
               ]
             },
+            "guards": {
+              "description": "Files and folders that decide what passing means.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "guards_changed": {
+              "description": "`guards` is not what the user allowed last in this repository.",
+              "type": "boolean"
+            },
             "location": {
               "$ref": "#/schemas/success_response/$defs/Location"
             },
@@ -17355,7 +17426,7 @@
               ]
             },
             "reason": {
-              "description": "Why it stopped, or which files changed.",
+              "description": "Why it stopped, which files changed, or what to know of a passed run.",
               "type": [
                 "string",
                 "null"
@@ -17404,6 +17475,31 @@
           ],
           "type": "object"
         },
+        "VerifyStanding": {
+          "description": "Whether the last result still holds for the files as they are now.",
+          "oneOf": [
+            {
+              "const": "none",
+              "description": "No run finished in this work tree.",
+              "type": "string"
+            },
+            {
+              "const": "current",
+              "description": "The files are as the last run saw them.",
+              "type": "string"
+            },
+            {
+              "const": "outdated",
+              "description": "Files changed since the last run.",
+              "type": "string"
+            },
+            {
+              "const": "unknown",
+              "description": "A standing a newer server adds.",
+              "type": "string"
+            }
+          ]
+        },
         "VerifyState": {
           "oneOf": [
             {
@@ -17443,6 +17539,50 @@
               "type": "string"
             }
           ]
+        },
+        "VerifyStatus": {
+          "properties": {
+            "changed_since": {
+              "description": "Files that changed since that run. Empty when it is current, and when\nHerdr no longer keeps what the run saw.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "guards_changed": {
+              "description": "Files that decide what passing means and changed since `guards_since`.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "guards_since": {
+              "$ref": "#/schemas/success_response/$defs/ChangesSince"
+            },
+            "guards_truncated": {
+              "description": "Too many files changed to tell whether `guards_changed` is all of them.",
+              "type": "boolean"
+            },
+            "standing": {
+              "$ref": "#/schemas/success_response/$defs/VerifyStanding"
+            },
+            "verify": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/VerifyInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The last run in this work tree that saw its files."
+            }
+          },
+          "required": [
+            "standing",
+            "guards_since"
+          ],
+          "type": "object"
         },
         "WorkspaceInfo": {
           "properties": {

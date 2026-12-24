@@ -3,7 +3,8 @@ use std::time::Duration;
 use clap::{Arg, ArgAction, ArgGroup, Command};
 
 use crate::api::schema::{
-    EmptyParams, Method, Request, VerifyInfo, VerifyRunParams, VerifyState, VerifyTarget,
+    EmptyParams, Method, Request, VerifyInfo, VerifyRunParams, VerifyStanding, VerifyState,
+    VerifyStatus, VerifyStatusParams, VerifyTarget,
 };
 
 const POLL: Duration = Duration::from_secs(1);
@@ -55,6 +56,28 @@ pub(crate) fn command() -> Command {
                 ),
         )
         .subcommand(
+            Command::new("status")
+                .about("Print whether the last result still holds as JSON")
+                .after_help("Exits with 0 only when the last run passed and no file changed since.")
+                .arg(
+                    Arg::new("task")
+                        .long("task")
+                        .value_name("TASK_ID")
+                        .help("Look where this task ran"),
+                )
+                .arg(
+                    Arg::new("pane")
+                        .long("pane")
+                        .value_name("PANE_ID")
+                        .help("Look at the work tree this pane is in"),
+                )
+                .group(
+                    ArgGroup::new("subject")
+                        .args(["task", "pane"])
+                        .required(true),
+                ),
+        )
+        .subcommand(
             Command::new("get")
                 .about("Print one run with what its checks wrote")
                 .arg(run_id()),
@@ -85,6 +108,13 @@ fn parse(args: &[String]) -> Result<Operation, clap::Error> {
             }),
             wait: matches.get_flag("wait"),
         },
+        "status" => Operation {
+            method: Method::VerifyStatus(VerifyStatusParams {
+                task_id: value("task"),
+                pane_id: value("pane"),
+            }),
+            wait: false,
+        },
         "get" => Operation {
             method: Method::VerifyGet(target()),
             wait: false,
@@ -109,6 +139,18 @@ fn send(method: Method) -> std::io::Result<serde_json::Value> {
 
 fn run_of(response: &serde_json::Value) -> Option<VerifyInfo> {
     serde_json::from_value(response["result"]["verify"].clone()).ok()
+}
+
+/// The last run passed, and the files are as it saw them.
+fn holds(response: &serde_json::Value) -> bool {
+    serde_json::from_value::<VerifyStatus>(response["result"]["status"].clone()).is_ok_and(
+        |status| {
+            status.standing == VerifyStanding::Current
+                && status
+                    .verify
+                    .is_some_and(|run| run.state == VerifyState::Passed)
+        },
+    )
 }
 
 /// Asks until the run ends. Why not one long request: a run can wait for the
@@ -136,8 +178,16 @@ fn wait(mut response: serde_json::Value) -> std::io::Result<i32> {
 pub(super) fn run_verify_command(args: &[String]) -> std::io::Result<i32> {
     match parse(args) {
         Ok(operation) => {
+            let asks_status = matches!(operation.method, Method::VerifyStatus(_));
             let response = send(operation.method)?;
-            if operation.wait {
+            if asks_status {
+                let printed = super::print_response(&response)?;
+                Ok(if printed == 0 && !holds(&response) {
+                    1
+                } else {
+                    printed
+                })
+            } else if operation.wait {
                 wait(response)
             } else {
                 super::print_response(&response)
@@ -169,6 +219,28 @@ mod tests {
         );
         assert!(parse_args(&["run"]).is_err());
         assert!(parse_args(&["run", "--task", "t_1", "--pane", "w1:p1"]).is_err());
+    }
+
+    #[test]
+    fn only_a_passed_run_of_the_same_files_holds() {
+        let holds = |standing: &str, state: &str| {
+            super::holds(&serde_json::json!({"result": {"status": {
+                "standing": standing,
+                "guards_since": "head",
+                "guards_changed": ["justfile"],
+                "verify": {
+                    "verify_id": "v_1", "state": state, "top": "/a", "definition": "aa",
+                    "location": {"id": "local", "kind": "host"}, "checks": [], "created_at_ms": 1,
+                },
+            }}}))
+        };
+
+        assert!(holds("current", "passed"));
+        assert!(!holds("current", "failed"));
+        assert!(!holds("outdated", "passed"));
+        assert!(!super::holds(&serde_json::json!({"result": {"status": {
+            "standing": "none", "guards_since": "head",
+        }}})));
     }
 
     #[test]

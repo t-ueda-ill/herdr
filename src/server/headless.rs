@@ -3539,7 +3539,10 @@ impl HeadlessServer {
             return changed;
         }
         // A worker reads the checks first; the app answers when it reports back.
-        if matches!(&msg.request.method, api::schema::Method::VerifyRun(_)) {
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::VerifyRun(_) | api::schema::Method::VerifyStatus(_)
+        ) {
             self.app
                 .handle_deferred_verify_api_request(msg.request, msg.respond_to, client_local);
             return changed;
@@ -3848,6 +3851,7 @@ impl HeadlessServer {
         }
 
         self.app.expire_due_tasks(now);
+        self.app.start_due_checks(now);
 
         if self.git_refresh_scheduled() {
             self.app.start_git_status_refresh_if_due(now);

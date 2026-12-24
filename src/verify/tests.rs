@@ -273,6 +273,132 @@ fn a_list_leaves_out_what_the_checks_wrote() {
     assert_eq!(output(false), None);
 }
 
+fn with_rules(rules: &str) -> Result<Definition, String> {
+    Definition::parse(format!("{rules}\n[[check]]\nname = \"test\"\nrun = \"true\"\n").as_bytes())
+}
+
+fn changed(path: &str, old_path: Option<&str>) -> ChangedFile {
+    ChangedFile {
+        path: path.into(),
+        old_path: old_path.map(str::to_owned),
+        status: crate::api::schema::ChangedFileStatus::Modified,
+        added: None,
+        deleted: None,
+        binary: false,
+    }
+}
+
+#[test]
+fn guards_name_files_and_whole_folders() {
+    let definition = with_rules("guards = [\"justfile\", \"tests/\"]").unwrap();
+
+    let guarded = definition.guarded(&[
+        changed("justfile", None),
+        changed("justfile.bak", None),
+        changed("tests/api/a.rs", None),
+        changed("tests2/a.rs", None),
+        changed("moved.rs", Some("tests/moved.rs")),
+        changed("src/main.rs", None),
+    ]);
+
+    assert_eq!(guarded, ["justfile", "tests/api/a.rs", "moved.rs"]);
+}
+
+#[test]
+fn the_definition_guards_itself() {
+    let definition = with_rules("").unwrap();
+
+    assert_eq!(
+        definition.guarded(&[changed(DEFINITION_PATH, None), changed("a.rs", None)]),
+        [DEFINITION_PATH]
+    );
+}
+
+#[test]
+fn a_guard_that_could_never_match_is_refused() {
+    for guard in [
+        "",
+        "/",
+        "/etc",
+        "../a",
+        "a//b",
+        "./a",
+        "tests/*.rs",
+        "a\u{200b}",
+    ] {
+        let rules = format!("guards = [{guard:?}]").replace("\\u{200b}", "\\u200b");
+        assert!(with_rules(&rules).is_err(), "{guard:?}");
+    }
+}
+
+#[test]
+fn checks_start_by_themselves_only_when_the_file_says_so() {
+    assert!(!with_rules("").unwrap().auto);
+    assert!(with_rules("auto = true").unwrap().auto);
+}
+
+#[test]
+fn changed_rules_wait_again_and_are_marked() {
+    let mut table = VerifyTable::default();
+    let mut begin = |rules: &str| {
+        let definition = with_rules(rules).unwrap();
+        let sha256 = definition.sha256.clone();
+        let Begun::Waiting(id) = table.begin(Asked::default(), place("/work/api"), definition, 1)
+        else {
+            panic!("expected a waiting run");
+        };
+        let info = table.info(table.get(id).unwrap(), None, true);
+        table.allow(id, &sha256).unwrap();
+        table.finish(id, passed(), 2);
+        info
+    };
+
+    let first = begin("guards = [\"justfile\"]");
+    let second = begin("auto = true");
+
+    assert_eq!((first.guards_changed, first.auto_changed), (false, false));
+    assert_eq!((second.guards_changed, second.auto_changed), (true, true));
+    assert!(second.auto);
+}
+
+#[test]
+fn evidence_is_what_finished_runs_of_one_place_saw() {
+    let mut table = VerifyTable::default();
+    let first = allowed(&mut table, "/work/api", "true");
+    table.finish(first, passed(), 2);
+    let Begun::Run(second) = begin(&mut table, "/work/api", "true") else {
+        panic!("expected a run");
+    };
+    table.finish(second, passed(), 3);
+    let Begun::Run(stopped) = begin(&mut table, "/work/api", "true") else {
+        panic!("expected a run");
+    };
+    table.finish(stopped, Ending::stopped("cancelled"), 4);
+    begin(&mut table, "/work/api", "true");
+
+    let ids: Vec<_> = table.evidence("local").iter().map(|seen| seen.id).collect();
+
+    assert_eq!(ids, [second, first]);
+    assert!(table.evidence("ssh:devbox").is_empty());
+}
+
+#[test]
+fn only_allowed_checks_start_by_themselves() {
+    let mut table = VerifyTable::default();
+    let definition = with_rules("auto = true").unwrap();
+    let sha256 = definition.sha256.clone();
+    let Begun::Waiting(id) = table.begin(Asked::default(), place("/work/api"), definition, 1)
+    else {
+        panic!("expected a waiting run");
+    };
+
+    assert!(!table.has_auto("local"));
+    table.allow(id, &sha256).unwrap();
+
+    assert!(table.has_auto("local"));
+    assert!(!table.has_auto("ssh:devbox"));
+}
+
 #[cfg(unix)]
 mod running {
     use std::sync::atomic::{AtomicBool, Ordering};

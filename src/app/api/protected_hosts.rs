@@ -377,6 +377,9 @@ pub(crate) fn api_refs(method: &Method) -> Vec<ApiRef<'_>> {
         Method::VerifyRun(params) => {
             changes_refs(params.task_id.as_deref(), params.pane_id.as_deref())
         }
+        Method::VerifyStatus(params) => {
+            changes_refs(params.task_id.as_deref(), params.pane_id.as_deref())
+        }
         Method::ChangesDiff(params) => {
             changes_refs(params.task_id.as_deref(), params.pane_id.as_deref())
         }

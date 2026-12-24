@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use super::*;
 use crate::api::schema::{
-    EmptyParams, ErrorResponse, SuccessResponse, VerifyInfo, VerifyRunParams,
+    EmptyParams, ErrorResponse, SuccessResponse, VerifyInfo, VerifyRunParams, VerifyStanding,
+    VerifyStatus, VerifyStatusParams,
 };
 use crate::app::AppPolicy;
 use crate::config::Config;
@@ -359,4 +360,315 @@ async fn a_run_cancelled_at_the_last_moment_does_not_pass() {
     });
 
     assert_eq!(fixture.get(&run.verify_id).state, VerifyState::Stopped);
+}
+
+impl Fixture {
+    fn status(&mut self) -> Result<VerifyStatus, String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let request = Request {
+            id: "req".into(),
+            method: Method::VerifyStatus(VerifyStatusParams {
+                pane_id: Some(self.pane.clone()),
+                task_id: None,
+            }),
+        };
+        assert!(self
+            .app
+            .handle_deferred_verify_api_request(request, tx, false));
+        let response = self.drain_until(|_| rx.try_recv().ok());
+        match serde_json::from_str::<SuccessResponse>(&response) {
+            Ok(success) => match success.result {
+                ResponseResult::VerifyStatus { status } => Ok(status),
+                other => panic!("expected a status: {other:?}"),
+            },
+            Err(_) => {
+                let error: ErrorResponse = serde_json::from_str(&response).unwrap();
+                Err(error.error.code)
+            }
+        }
+    }
+
+    fn set_agent(&mut self, pane: crate::layout::PaneId, state: crate::detect::AgentState) {
+        let terminal = self.app.state.workspaces[0].tabs[0].panes[&pane]
+            .attached_terminal_id
+            .clone();
+        self.app.state.terminals.get_mut(&terminal).unwrap().state = state;
+        self.app.note_agent_for_checks(0, pane);
+    }
+
+    fn agent_pane(&self) -> crate::layout::PaneId {
+        self.app.state.workspaces[0].tabs[0].root_pane
+    }
+
+    /// The agent works, stops, and stays quiet.
+    fn agent_stops(&mut self) {
+        let pane = self.agent_pane();
+        self.set_agent(pane, crate::detect::AgentState::Working);
+        self.set_agent(pane, crate::detect::AgentState::Idle);
+        self.look_after_quiet();
+    }
+
+    /// Lets the quiet time pass and the look at the files finish.
+    fn look_after_quiet(&mut self) {
+        self.app
+            .start_due_checks(Instant::now() + auto::QUIET + Duration::from_secs(1));
+        // Why `status`: it starts later and does the same work, so the look is
+        // most likely done; then every open run is awaited.
+        self.status().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        self.drain_until(|fixture| {
+            fixture
+                .app
+                .verify
+                .table
+                .iter()
+                .all(|run| run.state != VerifyState::Running)
+                .then_some(())
+        });
+    }
+
+    /// Waits until the look at the files started run number `count` and it ended.
+    fn await_runs(&mut self, count: usize) {
+        self.drain_until(|fixture| {
+            let table = &fixture.app.verify.table;
+            (table.iter().count() == count
+                && table.iter().all(|run| run.state != VerifyState::Running))
+            .then_some(())
+        });
+    }
+
+    fn runs(&self) -> usize {
+        self.app.verify.table.iter().count()
+    }
+}
+
+#[tokio::test]
+async fn a_result_holds_until_a_file_changes_and_again_when_it_is_changed_back() {
+    let mut fixture = fixture(&check("test", "true"));
+    assert_eq!(fixture.status().unwrap().standing, VerifyStanding::None);
+    fixture.run_allowed();
+    assert_eq!(fixture.status().unwrap().standing, VerifyStanding::Current);
+
+    fixture.write("file.txt", "two\n");
+    let outdated = fixture.status().unwrap();
+    fixture.write("file.txt", "one\n");
+    let back = fixture.status().unwrap();
+
+    assert_eq!(outdated.standing, VerifyStanding::Outdated);
+    assert_eq!(outdated.changed_since, ["file.txt"]);
+    assert_eq!(outdated.verify.unwrap().state, VerifyState::Passed);
+    assert_eq!(back.standing, VerifyStanding::Current);
+    assert!(back.changed_since.is_empty());
+}
+
+#[tokio::test]
+async fn a_commit_does_not_outdate_a_result() {
+    let mut fixture = fixture(&check("test", "true"));
+    fixture.write("file.txt", "two\n");
+    fixture.run_allowed();
+
+    fixture.git(&["add", "--all"]);
+    fixture.git(&["commit", "--quiet", "--message", "two"]);
+
+    assert_eq!(fixture.status().unwrap().standing, VerifyStanding::Current);
+}
+
+#[tokio::test]
+async fn an_ignored_definition_that_changed_outdates_a_result() {
+    let mut fixture = fixture(&check("test", "true"));
+    fixture.git(&["rm", "--quiet", "--cached", ".herdr/verify.toml"]);
+    fixture.write(".gitignore", ".herdr/\n");
+    fixture.git(&["add", "--all"]);
+    fixture.git(&["commit", "--quiet", "--message", "ignore"]);
+    fixture.run_allowed();
+    assert_eq!(fixture.status().unwrap().standing, VerifyStanding::Current);
+
+    fixture.define(&check("test", "exit 0"));
+
+    let status = fixture.status().unwrap();
+    assert_eq!(status.standing, VerifyStanding::Outdated);
+    assert_eq!(status.changed_since, [".herdr/verify.toml"]);
+}
+
+#[tokio::test]
+async fn a_cancelled_run_does_not_replace_the_last_result() {
+    let mut fixture = fixture(&check("test", "true"));
+    let passed = fixture.run_allowed();
+    fixture.define(&check("test", "sleep 300"));
+    let waiting = fixture.run().unwrap();
+    fixture
+        .call(Method::VerifyCancel(VerifyTarget {
+            verify_id: waiting.verify_id,
+        }))
+        .unwrap();
+    fixture.define(&check("test", "true"));
+
+    let status = fixture.status().unwrap();
+
+    assert_eq!(status.standing, VerifyStanding::Current);
+    assert_eq!(status.verify.unwrap().verify_id, passed.verify_id);
+}
+
+#[tokio::test]
+async fn a_status_needs_checks_to_talk_about() {
+    let mut fixture = fixture(&check("test", "true"));
+    std::fs::remove_file(fixture.repo.join(".herdr/verify.toml")).unwrap();
+
+    assert_eq!(fixture.status(), Err("verify_not_defined".into()));
+}
+
+#[tokio::test]
+async fn a_passed_run_tells_which_guards_changed() {
+    let mut fixture = fixture(&format!("guards = [\"rules\"]\n{}", check("test", "true")));
+    assert_eq!(fixture.run_allowed().reason, None);
+    std::fs::create_dir(fixture.repo.join("rules")).unwrap();
+    fixture.write("rules/a", "weaker\n");
+    fixture.write("file.txt", "two\n");
+
+    let run = fixture.run().unwrap();
+    let run = fixture.settled(&run.verify_id);
+    let status = fixture.status().unwrap();
+
+    assert_eq!(run.state, VerifyState::Passed);
+    assert_eq!(run.reason.as_deref(), Some("also changed: rules/a"));
+    assert_eq!(status.standing, VerifyStanding::Current);
+    assert_eq!(status.guards_changed, ["rules/a"]);
+}
+
+fn auto_checks(run: &str) -> String {
+    format!("auto = true\n{}", check("test", run))
+}
+
+#[tokio::test]
+async fn checks_start_when_an_agent_stops_after_it_changed_files() {
+    let mut fixture = fixture(&auto_checks("true"));
+    fixture.run_allowed();
+
+    fixture.agent_stops();
+    assert_eq!(fixture.runs(), 1, "nothing changed");
+
+    fixture.write("file.txt", "two\n");
+    fixture.agent_stops();
+    fixture.await_runs(2);
+    assert_eq!(fixture.status().unwrap().standing, VerifyStanding::Current);
+
+    fixture.agent_stops();
+    assert_eq!(fixture.runs(), 2, "nothing changed since");
+}
+
+#[tokio::test]
+async fn a_failed_result_is_not_repeated_for_the_same_files() {
+    let mut fixture = fixture(&auto_checks("exit 1"));
+    fixture.run_allowed();
+
+    fixture.agent_stops();
+
+    assert_eq!(fixture.runs(), 1);
+}
+
+#[tokio::test]
+async fn checks_that_are_not_allowed_or_not_automatic_do_not_start_by_themselves() {
+    let mut fixture = fixture(&auto_checks("true"));
+    fixture.write("file.txt", "two\n");
+    fixture.agent_stops();
+    assert_eq!(fixture.runs(), 0, "never allowed");
+
+    fixture.run_allowed();
+    fixture.define(&auto_checks("exit 0"));
+    fixture.agent_stops();
+    assert_eq!(fixture.runs(), 1, "changed since");
+
+    fixture.define(&check("test", "true"));
+    fixture.run_allowed();
+    fixture.write("file.txt", "three\n");
+    fixture.agent_stops();
+    assert_eq!(fixture.runs(), 2, "not automatic");
+}
+
+#[tokio::test]
+async fn checks_wait_until_no_agent_works_in_the_work_tree() {
+    let mut fixture = fixture(&auto_checks("true"));
+    let other = fixture.app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
+    fixture.app.state.ensure_test_terminals();
+    let terminal = fixture.app.state.workspaces[0].tabs[0].panes[&other]
+        .attached_terminal_id
+        .clone();
+    fixture.app.state.terminals.get_mut(&terminal).unwrap().cwd = fixture.repo.join(".herdr");
+    fixture.run_allowed();
+    fixture.write("file.txt", "two\n");
+
+    fixture.set_agent(other, crate::detect::AgentState::Working);
+    fixture.agent_stops();
+    assert_eq!(fixture.runs(), 1);
+
+    fixture.set_agent(other, crate::detect::AgentState::Idle);
+    fixture.look_after_quiet();
+
+    fixture.await_runs(2);
+}
+
+#[tokio::test]
+async fn checks_that_waited_for_an_agent_go_on_when_its_tab_is_gone() {
+    let mut fixture = fixture(&auto_checks("true"));
+    let tab = fixture.app.state.workspaces[0].test_add_tab(Some("other"));
+    fixture.app.state.ensure_test_terminals();
+    let other = fixture.app.state.workspaces[0].tabs[tab].root_pane;
+    let terminal = fixture.app.state.workspaces[0].tabs[tab].panes[&other]
+        .attached_terminal_id
+        .clone();
+    fixture.app.state.terminals.get_mut(&terminal).unwrap().cwd = fixture.repo.clone();
+    fixture.run_allowed();
+    fixture.write("file.txt", "two\n");
+    let working = fixture.app.state.terminals.get_mut(&terminal).unwrap();
+    working.state = crate::detect::AgentState::Working;
+    fixture.app.note_agent_for_checks(0, other);
+    fixture.agent_stops();
+    assert_eq!(fixture.runs(), 1);
+
+    fixture.app.state.workspaces[0].tabs.remove(tab);
+    fixture.app.state.terminals.remove(&terminal);
+    fixture.app.start_due_checks(Instant::now());
+    fixture.look_after_quiet();
+
+    fixture.await_runs(2);
+}
+
+#[tokio::test]
+async fn a_run_that_ended_during_the_look_is_not_repeated() {
+    let mut fixture = fixture(&auto_checks("true"));
+    fixture.run_allowed();
+    fixture.write("file.txt", "two\n");
+    let pane = fixture.agent_pane();
+    fixture.set_agent(pane, crate::detect::AgentState::Working);
+    fixture.set_agent(pane, crate::detect::AgentState::Idle);
+    fixture
+        .app
+        .start_due_checks(Instant::now() + auto::QUIET * 2);
+    // The look has its answer, but the app has not read it yet.
+    let look = tokio::time::timeout(Duration::from_secs(30), fixture.app.event_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let run = fixture.run().unwrap();
+    fixture.settled(&run.verify_id);
+
+    let crate::events::AppEvent::Verify(look) = look else {
+        panic!("expected the look: {look:?}");
+    };
+    fixture.app.handle_verify_event(*look);
+    assert_eq!(fixture.runs(), 2);
+
+    fixture.look_after_quiet();
+    assert_eq!(fixture.runs(), 2);
+}
+
+#[tokio::test]
+async fn a_status_tells_when_too_many_files_changed_to_name_every_guard() {
+    let mut fixture = fixture(&check("test", "true"));
+    std::fs::create_dir(fixture.repo.join("many")).unwrap();
+    for index in 0..=crate::changes::MAX_FILES {
+        fixture.write(&format!("many/{index}"), "");
+    }
+
+    assert!(fixture.status().unwrap().guards_truncated);
 }

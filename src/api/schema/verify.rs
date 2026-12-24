@@ -1,7 +1,7 @@
 //! Additive methods that run a repository's own checks where its agent works.
 use serde::{Deserialize, Serialize};
 
-use super::Location;
+use super::{ChangesSince, Location};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -76,7 +76,19 @@ pub struct VerifyInfo {
     pub shared_with: Vec<String>,
     /// In order; the checks after a failed one do not run.
     pub checks: Vec<VerifyCheck>,
-    /// Why it stopped, or which files changed.
+    /// Files and folders that decide what passing means.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guards: Vec<String>,
+    /// `guards` is not what the user allowed last in this repository.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub guards_changed: bool,
+    /// The checks start by themselves when an agent stops.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub auto: bool,
+    /// `auto` is not what the user allowed last in this repository.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub auto_changed: bool,
+    /// Why it stopped, which files changed, or what to know of a passed run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     pub created_at_ms: u64,
@@ -93,6 +105,51 @@ pub struct VerifyRunParams {
     /// Run in the work tree this pane is in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane_id: Option<String>,
+}
+
+/// Name either a task or a pane.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct VerifyStatusParams {
+    /// Look where this task ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    /// Look at the work tree this pane is in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
+}
+
+/// Whether the last result still holds for the files as they are now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VerifyStanding {
+    /// No run finished in this work tree.
+    None,
+    /// The files are as the last run saw them.
+    Current,
+    /// Files changed since the last run.
+    Outdated,
+    /// A standing a newer server adds.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct VerifyStatus {
+    pub standing: VerifyStanding,
+    /// The last run in this work tree that saw its files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify: Option<VerifyInfo>,
+    /// Files that changed since that run. Empty when it is current, and when
+    /// Herdr no longer keeps what the run saw.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_since: Vec<String>,
+    /// Files that decide what passing means and changed since `guards_since`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guards_changed: Vec<String>,
+    /// Too many files changed to tell whether `guards_changed` is all of them.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub guards_truncated: bool,
+    pub guards_since: ChangesSince,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

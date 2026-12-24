@@ -29,6 +29,39 @@ fn body(overlay: &ClientVerifyOverlay, width: usize, p: &Palette) -> Vec<(String
                 .map(|row| (row, base.fg(p.text).add_modifier(Modifier::BOLD))),
         );
     }
+    let run = &overlay.run;
+    let guards = match run.guards.as_slice() {
+        [] => "none".to_owned(),
+        guards => guards.join(", "),
+    };
+    let auto = if run.auto {
+        "whenever an agent stops"
+    } else {
+        "only when asked"
+    };
+    // Why also what is gone: a guard an agent took out is what matters most.
+    for (title, text, shown, changed) in [
+        (
+            "decides what passes",
+            guards.as_str(),
+            !run.guards.is_empty(),
+            run.guards_changed,
+        ),
+        ("runs", auto, run.auto, run.auto_changed),
+    ] {
+        if !shown && !changed {
+            continue;
+        }
+        let (title, color) = if changed {
+            (format!("{title} · changed"), p.yellow)
+        } else {
+            (title.to_owned(), p.overlay0)
+        };
+        rows.push((String::new(), base));
+        for (text, style) in [(title.as_str(), base.fg(color)), (text, base.fg(p.text))] {
+            rows.extend(wrap(text, width).into_iter().map(|row| (row, style)));
+        }
+    }
     rows
 }
 

@@ -249,6 +249,7 @@ operations::define_operations! {
     AssumptionsGet(AssumptionsTarget) => "agent.assumptions.get", false, true;
     AssumptionsReply(AssumptionsReplyParams) => "agent.assumptions.reply", true, true;
     VerifyRun(VerifyRunParams) => "verify.run", false, true;
+    VerifyStatus(VerifyStatusParams) => "verify.status", false, true;
     VerifyGet(VerifyTarget) => "verify.get", false, true;
     VerifyList(EmptyParams) => "verify.list", false, true;
     VerifyCancel(VerifyTarget) => "verify.cancel", false, true;
@@ -306,6 +307,7 @@ impl Method {
                 | Self::AssumptionsList(_)
                 | Self::AssumptionsGet(_)
                 | Self::VerifyRun(_)
+                | Self::VerifyStatus(_)
                 | Self::VerifyGet(_)
                 | Self::VerifyList(_)
                 | Self::VerifyCancel(_)

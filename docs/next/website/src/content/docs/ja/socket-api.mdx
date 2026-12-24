@@ -109,7 +109,7 @@ herdr pane read w1:p2 --source recent --lines 50
 | アシスト | `assist.products`、`assist.list`、`assist.start`、`assist.refresh` |
 | タスク | `task.submit`、`task.get`、`task.list`、`task.wait`、`task.cancel`、`task.result` |
 | 変更 | `changes.list`、`changes.diff` |
-| 検証 | `verify.run`、`verify.get`、`verify.list`、`verify.cancel`、`verify.allow` |
+| 検証 | `verify.run`、`verify.status`、`verify.get`、`verify.list`、`verify.cancel`、`verify.allow` |
 | 前提の確認 | `agent.assumptions.ask`、`agent.assumptions.list`、`agent.assumptions.get`、`agent.assumptions.reply` |
 | イベント | `events.subscribe`、`events.wait` |
 | 記録 | `recording.start`、`recording.stop` |
@@ -786,14 +786,29 @@ Git は別のユーザーが所有するリポジトリを拒否します。`tru
 | --- | --- |
 | `waiting` | ユーザーがまだコマンドを許可していない |
 | `running` | 実行中 |
-| `passed` | すべて 0 で終わり、その間にファイルが変わらなかった。8 MiB を超える未追跡ファイルなど、比べられなかったものは `reason` に入る |
+| `passed` | すべて 0 で終わり、その間にファイルが変わらなかった。8 MiB を超える未追跡ファイルなど比べられなかったものと、合格の基準で変わったファイルは `reason` に入る |
 | `failed` | 0 以外で終わったか、時間切れになった（`timed_out`） |
 | `changed` | すべて 0 で終わったが、実行中にファイルが変わった。`reason` にファイル名が入る |
 | `stopped` | 取り消し、切断、または開始できなかった。`reason` に理由が入る |
 
 `tree` は検証したときの作業ツリーで、`changes.list` の `now` と同じ形式です。`shared_with` は、
 同じ作業ツリーで同時に動いていた他のタスクです。`output` は出力の末尾 64 KiB で、
-`verify.list` には入りません。
+`verify.list` には入りません。`guards` と `auto` はファイルに書かれた内容で、`guards_changed` と
+`auto_changed` は、ユーザーがまだ許可していない変更を示します。
+
+`verify.status` は、最後の結果が今のファイルでも有効かを返します。`task_id` か `pane_id` を指定します:
+
+```json
+{"id":"req_3","method":"verify.status","params":{"pane_id":"w1:p1"}}
+{"id":"req_3","result":{"type":"verify_status","status":{"standing":"outdated","verify":{"verify_id":"v_3","state":"passed","location":{"id":"local","kind":"host"},"top":"/repo","definition":"5d41…","tree":"44ab…","checks":[{"name":"test","run":"just test","exit_code":0}],"created_at_ms":1766540000000,"finished_at_ms":1766540042000},"changed_since":["src/auth.rs"],"guards_changed":["justfile"],"guards_since":"branch_start"}}}
+```
+
+`standing` は、そこで終わった検証がなければ `none`、最後の検証のときとファイルが同じなら `current`、
+違えば `outdated` です。合否は表しません。`standing` が `current` で `verify.state` が `passed` のとき、
+合格は有効です。検証したときの内容は 14 日で削除されるので、古い検証では `changed_since` が空のことが
+あります。`guards_changed` は合格の基準のうち `guards_since` から変わったファイルで、`guards_since` の値は
+`changes.list` の `since` と同じです。`guards_truncated` は、変更が多すぎて挙げきれていない可能性を
+示します。取り消された検証と途中で切れた検証は対象にしません。
 
 1 つの作業ツリーで同時に動く検証は 1 つです。重ねて `verify.run` を呼ぶと、終わっていないものを返します。
 全体では 4 つまで同時に動き、超えると `verify_busy` を返します。ファイルがなければ `verify_not_defined`、

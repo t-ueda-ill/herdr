@@ -113,7 +113,7 @@ Raw socket method names use dot notation:
 | Assist | `assist.products`, `assist.list`, `assist.start`, `assist.refresh` |
 | Task | `task.submit`, `task.get`, `task.list`, `task.wait`, `task.cancel`, `task.result` |
 | Changes | `changes.list`, `changes.diff` |
-| Checks | `verify.run`, `verify.get`, `verify.list`, `verify.cancel`, `verify.allow` |
+| Checks | `verify.run`, `verify.status`, `verify.get`, `verify.list`, `verify.cancel`, `verify.allow` |
 | Assumptions | `agent.assumptions.ask`, `agent.assumptions.list`, `agent.assumptions.get`, `agent.assumptions.reply` |
 | Events | `events.subscribe`, `events.wait` |
 | Recording | `recording.start`, `recording.stop` |
@@ -868,7 +868,7 @@ once; ask `verify.get` until the run ends.
 | --- | --- |
 | `waiting` | The user has not allowed these commands yet |
 | `running` | The commands run |
-| `passed` | Every command exited with 0, and no file changed meanwhile; `reason` names files Herdr could not compare, such as untracked files over 8 MiB |
+| `passed` | Every command exited with 0, and no file changed meanwhile; `reason` names files Herdr could not compare, such as untracked files over 8 MiB, and changed files that decide what passes |
 | `failed` | A command exited with another status, or ran out of time (`timed_out`) |
 | `changed` | Every command exited with 0, but files changed while they ran; `reason` names them |
 | `stopped` | Cancelled, cut off, or not started; `reason` tells why |
@@ -876,7 +876,25 @@ once; ask `verify.get` until the run ends.
 `tree` is the work tree the commands saw, in the form of `now` in
 `changes.list`. `shared_with` names other tasks that ran in the same work tree
 at the same time. `output` is the last 64 KiB of what a command wrote.
-`verify.list` leaves it out.
+`verify.list` leaves it out. `guards` and `auto` are what the file says, and
+`guards_changed` and `auto_changed` mark what the user has not allowed yet.
+
+`verify.status` tells whether the last result still holds for the files as they
+are now. It takes `task_id` or `pane_id` as well:
+
+```json
+{"id":"req_3","method":"verify.status","params":{"pane_id":"w1:p1"}}
+{"id":"req_3","result":{"type":"verify_status","status":{"standing":"outdated","verify":{"verify_id":"v_3","state":"passed","location":{"id":"local","kind":"host"},"top":"/repo","definition":"5d41…","tree":"44ab…","checks":[{"name":"test","run":"just test","exit_code":0}],"created_at_ms":1766540000000,"finished_at_ms":1766540042000},"changed_since":["src/auth.rs"],"guards_changed":["justfile"],"guards_since":"branch_start"}}}
+```
+
+`standing` is `none` when no run finished there, `current` when the files are as
+the last run saw them, and `outdated` when they are not. It says nothing about
+the outcome: a result holds when `standing` is `current` and `verify.state` is
+`passed`. `changed_since` can be empty for an old run, because Herdr deletes
+what it saw after 14 days. `guards_changed` names files that decide what passes
+and changed since `guards_since`, which has the values of `since` in
+`changes.list`. `guards_truncated` means that too many files changed to be sure
+that all are named. Runs that were cancelled or cut off are passed over.
 
 A work tree has one run at a time: a second `verify.run` returns the open one.
 Four runs can be under way; the next returns `verify_busy`. Without a file, the
