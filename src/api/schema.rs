@@ -28,6 +28,7 @@ pub mod session;
 pub mod ssh_hosts;
 pub mod tabs;
 pub mod tasks;
+pub mod verify;
 pub mod workspaces;
 pub mod worktrees;
 
@@ -58,6 +59,7 @@ pub use session::*;
 pub use ssh_hosts::*;
 pub use tabs::*;
 pub use tasks::*;
+pub use verify::*;
 pub use workspaces::*;
 pub use worktrees::*;
 
@@ -246,6 +248,11 @@ operations::define_operations! {
     AssumptionsList(EmptyParams) => "agent.assumptions.list", false, true;
     AssumptionsGet(AssumptionsTarget) => "agent.assumptions.get", false, true;
     AssumptionsReply(AssumptionsReplyParams) => "agent.assumptions.reply", true, true;
+    VerifyRun(VerifyRunParams) => "verify.run", false, true;
+    VerifyGet(VerifyTarget) => "verify.get", false, true;
+    VerifyList(EmptyParams) => "verify.list", false, true;
+    VerifyCancel(VerifyTarget) => "verify.cancel", false, true;
+    VerifyAllow(VerifyAllowParams) => "verify.allow", false, true;
 }
 
 #[cfg(test)]
@@ -298,6 +305,11 @@ impl Method {
                 | Self::PaneRead(_)
                 | Self::AssumptionsList(_)
                 | Self::AssumptionsGet(_)
+                | Self::VerifyRun(_)
+                | Self::VerifyGet(_)
+                | Self::VerifyList(_)
+                | Self::VerifyCancel(_)
+                | Self::VerifyAllow(_)
         )
     }
 }

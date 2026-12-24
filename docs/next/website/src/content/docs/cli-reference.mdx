@@ -554,6 +554,17 @@ herdr changes diff (--task ID | --pane ID) --base ID --now ID [--old-path PATH] 
 
 `changes list` prints, as JSON, every file that changed since the task was sent, committed or not. With `--pane`, it compares with the point where the branch left the default branch. `changes diff` prints the unified diff of one file; take `--base`, `--now`, and `--old-path` from the list. Both work for local, ssh, and container panes. See [Socket API](/docs/socket-api/#changes) for the fields.
 
+## Checks
+
+```bash
+herdr verify run (--task ID | --pane ID) [--wait]
+herdr verify get <verify_id>
+herdr verify list
+herdr verify cancel <verify_id>
+```
+
+`verify run` runs the commands of `.herdr/verify.toml` where the task or the pane works, and prints the run as JSON. With `--wait` it returns when the run ends, and exits with 0 only when the run passed. New or changed commands wait until you allow them in Herdr; there is no command to allow them. See [Run the checks of a repository](/docs/agents/#run-the-checks-of-a-repository) for the file and [Socket API](/docs/socket-api/#checks) for the fields.
+
 ## Direct terminal attach
 
 ```bash

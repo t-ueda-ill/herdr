@@ -9,7 +9,7 @@ use unicode_segmentation::UnicodeSegmentation;
 const FIXED_ROWS: u16 = 6;
 
 /// `text` in rows of `width` cells, broken at spaces where it has them.
-fn wrap(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap(text: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     for line in text.lines() {
         let mut row = String::new();

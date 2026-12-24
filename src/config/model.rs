@@ -364,6 +364,8 @@ pub struct KeysConfig {
     pub ask_ai: BindingConfig,
     /// Ask the focused agent what it decided without you, or show its answer. Unset by default.
     pub check_assumptions: BindingConfig,
+    /// Run the checks of `.herdr/verify.toml` where the focused pane works. Unset by default.
+    pub run_checks: BindingConfig,
     /// Open the clipboard memo: paste, edit and copy back a temporary text. Unset by default.
     pub memo: BindingConfig,
     /// Start recording the focused pane into the last recording folder, or
@@ -515,6 +517,8 @@ pub(crate) struct KeysConfigOverlay {
     ask_ai: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     check_assumptions: Option<BindingConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run_checks: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     memo: Option<BindingConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -691,6 +695,7 @@ impl<'de> Deserialize<'de> for KeysConfig {
         apply_field!(open_ssh_workspace);
         apply_field!(ask_ai);
         apply_field!(check_assumptions);
+        apply_field!(run_checks);
         apply_field!(memo);
         apply_field!(record_pane);
         apply_field!(open_container_workspace);
@@ -804,6 +809,7 @@ impl KeysConfig {
         copy_effective_action_field!(open_ssh_workspace, keybinds.open_ssh_workspace);
         copy_effective_action_field!(ask_ai, keybinds.ask_ai);
         copy_effective_action_field!(check_assumptions, keybinds.check_assumptions);
+        copy_effective_action_field!(run_checks, keybinds.run_checks);
         copy_effective_action_field!(memo, keybinds.memo);
         copy_effective_action_field!(record_pane, keybinds.record_pane);
         copy_effective_action_field!(open_container_workspace, keybinds.open_container_workspace);
@@ -1318,6 +1324,7 @@ impl Default for KeysConfig {
             open_ssh_workspace: BindingConfig::empty(),
             ask_ai: BindingConfig::empty(),
             check_assumptions: BindingConfig::empty(),
+            run_checks: BindingConfig::empty(),
             memo: BindingConfig::empty(),
             record_pane: BindingConfig::empty(),
             open_container_workspace: BindingConfig::empty(),

@@ -66,6 +66,10 @@ impl ClientShellState {
                     outcome.repaint = true;
                     return;
                 }
+                if action == crate::input::KeybindAction::RunChecks {
+                    self.run_focused_checks(outcome);
+                    return;
+                }
                 if action == crate::input::KeybindAction::RecordPane {
                     self.record_focused_pane(outcome);
                     return;
@@ -1022,6 +1026,10 @@ impl ClientShellState {
             | PendingEndpointKind::AssumptionsGet
             | PendingEndpointKind::AssumptionsReply { .. }) => {
                 self.handle_assumptions_endpoint_result(kind, result);
+                return (true, Vec::new());
+            }
+            kind @ (PendingEndpointKind::VerifyRun | PendingEndpointKind::VerifyAllow { .. }) => {
+                self.handle_verify_endpoint_result(kind, result);
                 return (true, Vec::new());
             }
             PendingEndpointKind::RecordingStart { remember, quick } => {

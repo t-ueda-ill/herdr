@@ -13,6 +13,8 @@ mod preview_overlays;
 #[path = "recording_overlay.rs"]
 mod recording_overlay;
 mod settings_overlay;
+#[path = "verify_overlay.rs"]
+mod verify_overlay;
 mod worktree_overlays;
 
 #[derive(Default)]
@@ -48,6 +50,8 @@ pub(crate) struct OverlayRender {
     pub(crate) assumptions_buttons:
         Vec<(Rect, crate::client::shell::assumptions::AssumptionsButton)>,
     pub(crate) assumptions_max_scroll: usize,
+    pub(crate) verify_buttons: Vec<(Rect, crate::client::shell::verify::VerifyButton)>,
+    pub(crate) verify_scroll: Option<crate::client::shell::verify::VerifyScroll>,
     pub(crate) favorite: Rect,
     pub(crate) secondary: Rect,
     pub(crate) favorite_marks: Vec<(Rect, usize)>,
@@ -131,6 +135,7 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::Assumptions(v) => {
             assumptions_overlay::render_assumptions_overlay(b, v, p)
         }
+        ClientShellOverlay::Verify(v) => verify_overlay::render_verify_overlay(b, v, p),
         ClientShellOverlay::OpenPicker(v) => {
             open_picker_overlays::render_open_picker_overlay(b, v, p)
         }

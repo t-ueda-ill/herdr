@@ -243,6 +243,11 @@ fn run<'a>(
             ],
         )
         .map_err(|error| error.failure())?;
+    answer(output, dir)
+}
+
+/// The word a script answers after the prelude's tokens, and what follows it.
+pub(crate) fn answer<'a>(output: &'a [u8], dir: &str) -> Result<(&'a [u8], &'a [u8]), Failure> {
     let answer = after_marker(output).map_err(|error| script_failure(error, dir))?;
     let (state, rest) = token(answer)?;
     if let Some(status) = crate::offhost::parse::status_of(state) {
@@ -270,7 +275,7 @@ fn unexpected() -> Failure {
     )
 }
 
-fn token(bytes: &[u8]) -> Result<(&[u8], &[u8]), Failure> {
+pub(crate) fn token(bytes: &[u8]) -> Result<(&[u8], &[u8]), Failure> {
     let end = bytes
         .iter()
         .position(|byte| *byte == 0)

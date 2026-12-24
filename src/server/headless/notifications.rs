@@ -314,6 +314,33 @@ impl HeadlessServer {
         )
     }
 
+    fn tell_verify_notices(&mut self) {
+        for notice in std::mem::take(&mut self.app.verify.notices) {
+            let Some(title) = sanitize_notification_text(notice.title, 80) else {
+                continue;
+            };
+            self.send_to_client_shells(ServerMessage::SemanticNotification(
+                protocol::SemanticNotification {
+                    kind: protocol::SemanticNotificationKind::Custom,
+                    title,
+                    body: sanitize_notification_text(&notice.body, 240),
+                    sound: Some(if notice.asks {
+                        protocol::SemanticNotificationSound::Request
+                    } else {
+                        protocol::SemanticNotificationSound::Done
+                    }),
+                    agent: None,
+                    // Why no space or tab: a client that shows them would
+                    // drop the news, although nothing on that tab tells it.
+                    workspace_id: None,
+                    tab_id: None,
+                    pane_id: notice.pane_id,
+                    position: None,
+                },
+            ));
+        }
+    }
+
     /// Handles a single internal event with forwarding logic for clipboard,
     /// sound, and toast notifications to connected clients.
     ///
@@ -462,6 +489,11 @@ impl HeadlessServer {
                 }
 
                 true
+            }
+            AppEvent::Verify(_) => {
+                self.app.handle_internal_event(ev);
+                self.tell_verify_notices();
+                false
             }
             AppEvent::ProgramStatusChanged { .. } => {
                 self.sync_foreground_client_state();

@@ -2275,6 +2275,7 @@ pub fn command_for_action(action: herdr::KeybindAction) -> Option<PaletteCommand
         | A::OpenNotificationTarget
         | A::RecordPane
         | A::CheckAssumptions
+        | A::RunChecks
         | A::Detach => return None,
     })
 }
@@ -2895,6 +2896,7 @@ mod tests {
         );
         assert_eq!(command_for_action(A::CopyMode), None);
         assert_eq!(command_for_action(A::CheckAssumptions), None);
+        assert_eq!(command_for_action(A::RunChecks), None);
         assert_eq!(command_for_action(A::Memo), Some(PaletteCommand::OpenMemo));
     }
 

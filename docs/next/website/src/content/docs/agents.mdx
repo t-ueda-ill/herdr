@@ -177,6 +177,27 @@ Reply to each item with `y` (right), `n` (wrong), or `e` (your own words). Once 
 
 The agent lists only what it noticed itself, so an empty list does not prove there was nothing. For an agent over ssh or in a container, Herdr asks for your permission once per connection. It covers only this question and your replies. It does not ask agents on [protected hosts](/docs/configuration/#protected-ssh-hosts).
 
+## Run the checks of a repository
+
+Herdr can run a repository's own checks where the agent works, so you do not have to take the agent's word for it. Name them in `.herdr/verify.toml` at the top of the work tree:
+
+```toml
+[[check]]
+name = "test"
+run = "just test"
+timeout_minutes = 15 # optional, 10 by default
+
+[[check]]
+name = "lint"
+run = "just lint"
+```
+
+Choose `Run checks` in a pane's right-click menu, pick `Run the checks` in the command palette, or set `keys.run_checks`. An agent can ask with `herdr verify run --pane "$HERDR_PANE_ID" --wait`. The commands run in order in your login shell, on the host, over ssh, or in the container of the pane, and stop at the first failure.
+
+The first time, and whenever the file changes, Herdr shows the commands and waits for you to allow them. They run with your rights, outside the agent's sandbox. What you allow counts for every worktree of that repository on that host. Only the file is compared: when `just test` itself does something else, Herdr does not ask again.
+
+A notification tells you when an agent's request waits for you and how a run ended. A run in which files changed does not count as passed. Herdr runs no checks on [protected hosts](/docs/configuration/#protected-ssh-hosts), or on a Windows host itself.
+
 ## Custom agent labels
 
 You can rename an agent target for display:

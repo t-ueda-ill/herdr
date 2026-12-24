@@ -81,6 +81,8 @@ impl HeadlessServer {
             return Err(err);
         }
 
+        self.app.verify.close();
+
         let offhost_history = handoff_offhost_history(
             &snapshot,
             &self.app.state,
@@ -296,6 +298,7 @@ impl HeadlessServer {
         }
         self.handoff_in_progress = false;
         self.app.resume_task_saving();
+        self.app.verify.reopen();
         let _ = std::fs::remove_file(socket_path);
     }
 

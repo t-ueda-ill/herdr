@@ -109,6 +109,7 @@ herdr pane read w1:p2 --source recent --lines 50
 | アシスト | `assist.products`、`assist.list`、`assist.start`、`assist.refresh` |
 | タスク | `task.submit`、`task.get`、`task.list`、`task.wait`、`task.cancel`、`task.result` |
 | 変更 | `changes.list`、`changes.diff` |
+| 検証 | `verify.run`、`verify.get`、`verify.list`、`verify.cancel`、`verify.allow` |
 | 前提の確認 | `agent.assumptions.ask`、`agent.assumptions.list`、`agent.assumptions.get`、`agent.assumptions.reply` |
 | イベント | `events.subscribe`、`events.wait` |
 | 記録 | `recording.start`、`recording.stop` |
@@ -766,6 +767,41 @@ Git は別のユーザーが所有するリポジトリを拒否します。`tru
 そのとき Herdr は、そのリポジトリの設定にあるフィルタとフックを実行せず、スナップショットをそのホストの
 自分の状態フォルダの `herdr/changes` に置きます。それ以外では、Herdr はスナップショットをリポジトリの Git フォルダの `herdr/changes` に置き、14 日間使われなければ
 削除します。インデックス、コミット、ファイルは変更しません。
+
+## 検証
+
+`verify.run` は、タスクかペインの作業ツリーで
+[`.herdr/verify.toml`](/ja/docs/agents/#リポジトリの検証を実行する) のコマンドを実行します。
+実行場所は、エージェントが動いている場所（ホスト、ssh 先、コンテナ）です。`task_id` か
+`pane_id` のどちらかを指定します。応答はすぐに返るので、終わるまで `verify.get` で確認します。
+
+```json
+{"id":"req_1","method":"verify.run","params":{"task_id":"t_12"}}
+{"id":"req_1","result":{"type":"verify","verify":{"verify_id":"v_3","state":"running","task_id":"t_12","pane_id":"w1:p1","location":{"id":"local","kind":"host"},"top":"/repo","definition":"5d41…","checks":[{"name":"test","run":"just test"}],"created_at_ms":1766540000000}}}
+{"id":"req_2","method":"verify.get","params":{"verify_id":"v_3"}}
+{"id":"req_2","result":{"type":"verify","verify":{"verify_id":"v_3","state":"failed","task_id":"t_12","pane_id":"w1:p1","location":{"id":"local","kind":"host"},"top":"/repo","definition":"5d41…","tree":"44ab…","checks":[{"name":"test","run":"just test","exit_code":1,"output":"2 failed\n"}],"created_at_ms":1766540000000,"finished_at_ms":1766540042000}}}
+```
+
+| `state` | 意味 |
+| --- | --- |
+| `waiting` | ユーザーがまだコマンドを許可していない |
+| `running` | 実行中 |
+| `passed` | すべて 0 で終わり、その間にファイルが変わらなかった |
+| `failed` | 0 以外で終わったか、時間切れになった（`timed_out`） |
+| `changed` | すべて 0 で終わったが、実行中にファイルが変わった。`reason` にファイル名が入る |
+| `stopped` | 取り消し、切断、または開始できなかった。`reason` に理由が入る |
+
+`tree` は検証したときの作業ツリーで、`changes.list` の `now` と同じ形式です。`shared_with` は、
+同じ作業ツリーで同時に動いていた他のタスクです。`output` は出力の末尾 64 KiB で、
+`verify.list` には入りません。
+
+1 つの作業ツリーで同時に動く検証は 1 つです。重ねて `verify.run` を呼ぶと、終わっていないものを返します。
+全体では 4 つまで同時に動き、超えると `verify_busy` を返します。ファイルがなければ `verify_not_defined`、
+使えない内容なら `verify_invalid` です。Herdr は終わった検証の最新 200 件と、許可したコマンドを
+`verify.json` に残します。実行中の検証は、サーバーが止まると終わります。
+
+`verify.allow` は Herdr のクライアント専用です。このソケットからは `verify_allow_in_tui` を返すので、
+エージェントは自分のコマンドを許可できません。保護ホストのペインでは `protected_host` を返します。
 
 ## エージェントビューのクエリ
 

@@ -533,6 +533,17 @@ herdr changes diff (--task ID | --pane ID) --base ID --now ID [--old-path PATH] 
 
 `changes list` は、タスクを送ってから変わったファイルを、コミットの有無にかかわらずすべて JSON で出力します。`--pane` では、ブランチが既定のブランチから分かれた地点と比べます。`changes diff` は 1 ファイルの unified diff を出力します。`--base`、`--now`、`--old-path` には一覧の値を渡します。どちらもローカル、ssh、コンテナのペインで使えます。項目は [ソケット API](/ja/docs/socket-api/#変更) を参照してください。
 
+## 検証
+
+```bash
+herdr verify run (--task ID | --pane ID) [--wait]
+herdr verify get <verify_id>
+herdr verify list
+herdr verify cancel <verify_id>
+```
+
+`verify run` は、タスクかペインの場所で `.herdr/verify.toml` のコマンドを実行し、結果を JSON で表示します。`--wait` を付けると終わるまで待ち、合格したときだけ 0 で終了します。新しいコマンドや変わったコマンドは、Herdr の画面で許可されるまで待ちます。許可するコマンドは CLI にありません。ファイルの書き方は[リポジトリの検証を実行する](/ja/docs/agents/#リポジトリの検証を実行する)、項目は[ソケット API](/ja/docs/socket-api/#検証)を参照してください。
+
 ## ダイレクトターミナルアタッチ
 
 ```bash

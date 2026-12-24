@@ -528,6 +528,26 @@ mod tests {
         }
         assert_eq!(assumptions_actual, assumptions, "assumptions method shapes");
 
+        let verify: BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-method-shapes-verify.json"
+        )))
+        .expect("verify endpoint method shape fixture");
+        let mut verify_actual = BTreeMap::new();
+        for method in [
+            "verify.allow",
+            "verify.cancel",
+            "verify.get",
+            "verify.list",
+            "verify.run",
+        ] {
+            verify_actual.insert(
+                method.to_owned(),
+                actual.remove(method).expect("verify method"),
+            );
+        }
+        assert_eq!(verify_actual, verify, "verify method shapes");
+
         let command_marks: BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/endpoint-method-shapes-command-marks.json"

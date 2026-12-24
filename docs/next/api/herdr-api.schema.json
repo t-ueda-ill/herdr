@@ -6507,6 +6507,53 @@
           ],
           "type": "string"
         },
+        "VerifyAllowParams": {
+          "properties": {
+            "definition": {
+              "description": "`definition` of the commands the user was shown.",
+              "type": "string"
+            },
+            "verify_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "verify_id",
+            "definition"
+          ],
+          "type": "object"
+        },
+        "VerifyRunParams": {
+          "description": "Name either a task or a pane.",
+          "properties": {
+            "pane_id": {
+              "description": "Run in the work tree this pane is in.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "task_id": {
+              "description": "Run where this task ran.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "type": "object"
+        },
+        "VerifyTarget": {
+          "properties": {
+            "verify_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "verify_id"
+          ],
+          "type": "object"
+        },
         "WorkspaceCloseParams": {
           "properties": {
             "close_group": {
@@ -9550,6 +9597,86 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/AssumptionsReplyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "verify.run",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/VerifyRunParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "verify.get",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/VerifyTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "verify.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "verify.cancel",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/VerifyTarget"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "verify.allow",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/VerifyAllowParams"
             }
           },
           "required": [
@@ -15129,6 +15256,42 @@
             },
             {
               "properties": {
+                "type": {
+                  "const": "verify",
+                  "type": "string"
+                },
+                "verify": {
+                  "$ref": "#/schemas/success_response/$defs/VerifyInfo"
+                }
+              },
+              "required": [
+                "type",
+                "verify"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "type": {
+                  "const": "verify_list",
+                  "type": "string"
+                },
+                "verify": {
+                  "description": "Oldest first, without what the checks wrote.",
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/VerifyInfo"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "type",
+                "verify"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
                 "answer": {
                   "$ref": "#/schemas/success_response/$defs/AssumptionsAnswer"
                 },
@@ -17104,6 +17267,174 @@
             {
               "const": "cancelled",
               "description": "Removed from the queue before it was sent.",
+              "type": "string"
+            },
+            {
+              "const": "unknown",
+              "description": "A state a newer server adds.",
+              "type": "string"
+            }
+          ]
+        },
+        "VerifyCheck": {
+          "description": "One command of `.herdr/verify.toml` and what came of it.",
+          "properties": {
+            "changed": {
+              "description": "The command is not among those the user allowed last in this repository.",
+              "type": "boolean"
+            },
+            "exit_code": {
+              "description": "Absent until the command ends, and when it never ran.",
+              "format": "int32",
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "name": {
+              "type": "string"
+            },
+            "output": {
+              "description": "The end of what the command wrote; `verify.list` leaves it out.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "output_truncated": {
+              "description": "`output` is not all of it.",
+              "type": "boolean"
+            },
+            "run": {
+              "type": "string"
+            },
+            "timed_out": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "name",
+            "run"
+          ],
+          "type": "object"
+        },
+        "VerifyInfo": {
+          "properties": {
+            "checks": {
+              "description": "In order; the checks after a failed one do not run.",
+              "items": {
+                "$ref": "#/schemas/success_response/$defs/VerifyCheck"
+              },
+              "type": "array"
+            },
+            "created_at_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "definition": {
+              "description": "Names the exact commands; `verify.allow` takes it back.",
+              "type": "string"
+            },
+            "finished_at_ms": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ]
+            },
+            "location": {
+              "$ref": "#/schemas/success_response/$defs/Location"
+            },
+            "pane_id": {
+              "description": "The pane it was asked for, while that pane is open.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "reason": {
+              "description": "Why it stopped, or which files changed.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "shared_with": {
+              "description": "Other tasks that ran in the same work tree at the same time.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "state": {
+              "$ref": "#/schemas/success_response/$defs/VerifyState"
+            },
+            "task_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "top": {
+              "description": "The work tree's top directory on `location`.",
+              "type": "string"
+            },
+            "tree": {
+              "description": "The work tree the checks saw, as `now` of `changes.list` names it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "verify_id": {
+              "description": "`v_<n>`; numbers continue across server restarts.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "verify_id",
+            "state",
+            "location",
+            "top",
+            "definition",
+            "checks",
+            "created_at_ms"
+          ],
+          "type": "object"
+        },
+        "VerifyState": {
+          "oneOf": [
+            {
+              "enum": [
+                "running"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "waiting",
+              "description": "The user has not allowed these commands yet.",
+              "type": "string"
+            },
+            {
+              "const": "passed",
+              "description": "Every check exited with 0 and no file changed meanwhile.",
+              "type": "string"
+            },
+            {
+              "const": "failed",
+              "description": "A check exited with another status or ran out of time.",
+              "type": "string"
+            },
+            {
+              "const": "changed",
+              "description": "Every check exited with 0, but files changed while they ran.",
+              "type": "string"
+            },
+            {
+              "const": "stopped",
+              "description": "Cancelled, cut off, or not started.",
               "type": "string"
             },
             {

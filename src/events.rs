@@ -194,6 +194,8 @@ pub enum AppEvent {
         /// Why there is none, on failure.
         result: Result<crate::changes::Snapshot, String>,
     },
+    /// A worker of `verify.*` got further.
+    Verify(Box<crate::app::api::verify::VerifyEvent>),
     /// Process detection identified an agent before its screen state was confirmed.
     AgentProcessDetected {
         pane_id: PaneId,
