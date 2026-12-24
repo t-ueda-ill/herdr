@@ -144,12 +144,10 @@ impl ClientShellState {
         match button {
             VerifyButton::Cancel => {
                 // Why cancelled on the server: who asked waits for an answer.
-                if !overlay.sending {
-                    self.push_endpoint_method(
-                        Method::VerifyCancel(VerifyTarget { verify_id }),
-                        outcome,
-                    );
-                }
+                self.push_endpoint_method(
+                    Method::VerifyCancel(VerifyTarget { verify_id }),
+                    outcome,
+                );
                 self.overlay = None;
             }
             VerifyButton::More => self.scroll_verify(|page| page),

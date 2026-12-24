@@ -868,7 +868,7 @@ once; ask `verify.get` until the run ends.
 | --- | --- |
 | `waiting` | The user has not allowed these commands yet |
 | `running` | The commands run |
-| `passed` | Every command exited with 0, and no file changed meanwhile |
+| `passed` | Every command exited with 0, and no file changed meanwhile; `reason` names files Herdr could not compare, such as untracked files over 8 MiB |
 | `failed` | A command exited with another status, or ran out of time (`timed_out`) |
 | `changed` | Every command exited with 0, but files changed while they ran; `reason` names them |
 | `stopped` | Cancelled, cut off, or not started; `reason` tells why |

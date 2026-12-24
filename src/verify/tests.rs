@@ -436,6 +436,30 @@ mod running {
     }
 
     #[test]
+    fn a_check_runs_in_its_directory_although_a_start_file_leaves_it() {
+        let shell = FakeProgram::new("shell", "verify-cd", "cd /; exec sh -c \"$2\"");
+        let program = shell.program();
+        let dir = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+
+        let outcome = run_check(
+            &Programs::system(),
+            &Site {
+                environment: None,
+                dir: dir.to_str().unwrap(),
+                shell: program.to_str().unwrap(),
+            },
+            "pwd",
+            LONG,
+            &AtomicBool::new(false),
+        );
+
+        assert_eq!(
+            ended(outcome.unwrap()).output.trim_end(),
+            dir.to_str().unwrap()
+        );
+    }
+
+    #[test]
     fn a_check_does_not_start_after_it_was_cancelled() {
         let file = pid_file();
 

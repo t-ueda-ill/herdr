@@ -285,7 +285,20 @@ impl App {
             }
             VerifyEvent::FoundAgain { id, found } => self.resume_verify(id, found),
             VerifyEvent::CheckEnded { id, result } => self.verify.table.add_result(id, result),
-            VerifyEvent::Ended { id, ending } => self.end_verify(id, ending),
+            VerifyEvent::Ended { id, ending } => {
+                let cancelled = self
+                    .verify
+                    .active
+                    .get(&id)
+                    .is_some_and(|active| active.stop.load(Ordering::Relaxed));
+                // Why not the worker's: it may have looked before the user cancelled.
+                let ending = if cancelled {
+                    Ending::stopped(CANCELLED)
+                } else {
+                    ending
+                };
+                self.end_verify(id, ending);
+            }
         }
     }
 
@@ -541,9 +554,15 @@ fn run_checks(
     mut ended: impl FnMut(CheckResult),
 ) -> Ending {
     let store = Store::view(crate::tasks::unix_ms());
+    let unknown = |(_, message): Failure| Ending::stopped(message);
     let before = match snapshot(site, &store) {
         Ok(tree) => tree,
-        Err((_, message)) => return Ending::stopped(message),
+        Err(failure) => return unknown(failure),
+    };
+    // Files the snapshot leaves out, such as large untracked ones.
+    let left_out = match compare(site, &store, &before) {
+        Ok(listing) => listing.not_compared,
+        Err(failure) => return unknown(failure),
     };
     for check in checks {
         let outcome = run_check(
@@ -573,21 +592,52 @@ fn run_checks(
             }
         }
     }
-    match changed_since(site, &store, &before) {
-        Err((_, message)) => Ending::stopped(format!(
-            "every check passed, but herdr could not tell whether files changed: {message}"
-        )),
-        Ok(None) => Ending {
-            state: VerifyState::Passed,
-            tree: Some(before),
-            reason: None,
-        },
-        Ok(Some(files)) => Ending {
-            state: VerifyState::Changed,
-            tree: Some(before),
-            reason: Some(format!("files changed while the checks ran: {files}")),
-        },
+    let after = match compare(site, &store, &before) {
+        Ok(listing) => listing,
+        Err((_, message)) => {
+            return Ending::stopped(format!(
+                "every check passed, but herdr could not tell whether files changed: {message}"
+            ))
+        }
+    };
+    let (state, reason) = if after.now != before || after.not_compared != left_out {
+        let files = after.files.iter().map(|file| &file.path);
+        let appeared = after
+            .not_compared
+            .iter()
+            .filter(|path| !left_out.contains(path));
+        let gone = left_out
+            .iter()
+            .filter(|path| !after.not_compared.contains(path));
+        let files = named(files.chain(appeared).chain(gone));
+        (
+            VerifyState::Changed,
+            Some(format!("files changed while the checks ran: {files}")),
+        )
+    } else if left_out.is_empty() {
+        (VerifyState::Passed, None)
+    } else {
+        // Why still passed: such a file can lie there for good, and no run
+        // would ever pass.
+        let files = named(left_out.iter());
+        (
+            VerifyState::Passed,
+            Some(format!("not checked for changes: {files}")),
+        )
+    };
+    Ending {
+        state,
+        tree: Some(before),
+        reason,
     }
+}
+
+fn named<'a>(files: impl Iterator<Item = &'a String>) -> String {
+    let mut names: Vec<&str> = files.take(CHANGED_NAMED + 1).map(String::as_str).collect();
+    if names.len() > CHANGED_NAMED {
+        names[CHANGED_NAMED] = "…";
+    }
+    names.join(", ")
 }
 
 fn snapshot(site: &VerifySite, store: &Store) -> Result<String, Failure> {
@@ -602,13 +652,8 @@ fn snapshot(site: &VerifySite, store: &Store) -> Result<String, Failure> {
         .map(|snapshot| snapshot.tree)
 }
 
-/// Names the files that differ from the snapshot `before`; none when it is
-/// still the work tree.
-fn changed_since(
-    site: &VerifySite,
-    store: &Store,
-    before: &str,
-) -> Result<Option<String>, Failure> {
+/// The work tree now against the snapshot `before`.
+fn compare(site: &VerifySite, store: &Store, before: &str) -> Result<changes::Listing, Failure> {
     let deadline = Instant::now() + site.work_tree.budget();
     let query = ListQuery {
         dir: &site.work_tree.dir,
@@ -616,25 +661,38 @@ fn changed_since(
         base: Some(before),
         trust_repository: false,
     };
-    let listing = site.work_tree.on_host_or(
+    site.work_tree.on_host_or(
         deadline,
         || changes::host::list(&query, deadline),
         |runner| changes::off_host::list(runner, &query),
-    )?;
-    if listing.now == before {
-        return Ok(None);
-    }
-    let mut names: Vec<&str> = listing
-        .files
-        .iter()
-        .take(CHANGED_NAMED)
-        .map(|file| file.path.as_str())
-        .collect();
-    if listing.files.len() > CHANGED_NAMED {
-        names.push("…");
-    }
-    Ok(Some(names.join(", ")))
+    )
 }
 
-#[cfg(test)]
+// Why not on Windows: its host runs no checks.
+#[cfg(all(test, unix))]
 mod tests;
+
+#[cfg(test)]
+mod public_socket_tests {
+    use super::*;
+    use crate::api::schema::EmptyParams;
+
+    #[test]
+    fn an_agent_cannot_allow_checks_over_the_public_socket() {
+        let request = |method| Request {
+            id: "req".into(),
+            method,
+        };
+
+        let denied = public_denial(&request(Method::VerifyAllow(VerifyAllowParams {
+            verify_id: "v_1".into(),
+            definition: "aa".into(),
+        })));
+
+        assert!(denied.unwrap().contains("verify_allow_in_tui"));
+        assert_eq!(
+            public_denial(&request(Method::VerifyList(EmptyParams {}))),
+            None
+        );
+    }
+}

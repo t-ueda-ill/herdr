@@ -304,3 +304,19 @@ fn another_width_shows_the_commands_from_the_start() {
 
     assert!(shown.contains("run-0-end"), "{shown}");
 }
+
+#[test]
+fn esc_cancels_a_run_that_was_just_allowed() {
+    let mut state = shell();
+    let waiting = run(
+        VerifyState::Waiting,
+        vec![check("test", "just check", false)],
+    );
+    ask(&mut state, waiting);
+    screen(&mut state);
+    press(&mut state, KeyCode::Enter);
+
+    let requests = press(&mut state, KeyCode::Esc);
+
+    assert!(matches!(&requests[0].1, Method::VerifyCancel(_)));
+}

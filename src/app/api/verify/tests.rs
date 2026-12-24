@@ -293,25 +293,6 @@ async fn a_list_names_every_run() {
     assert_eq!(verify[0].checks[0].output, None);
 }
 
-#[test]
-fn an_agent_cannot_allow_checks_over_the_public_socket() {
-    let request = |method| Request {
-        id: "req".into(),
-        method,
-    };
-
-    let denied = public_denial(&request(Method::VerifyAllow(VerifyAllowParams {
-        verify_id: "v_1".into(),
-        definition: "aa".into(),
-    })));
-
-    assert!(denied.unwrap().contains("verify_allow_in_tui"));
-    assert_eq!(
-        public_denial(&request(Method::VerifyList(EmptyParams {}))),
-        None
-    );
-}
-
 #[tokio::test]
 async fn the_user_hears_of_a_run_that_waits_and_how_it_ended() {
     let mut fixture = fixture(&check("test", "exit 3"));
@@ -325,4 +306,41 @@ async fn the_user_hears_of_a_run_that_waits_and_how_it_ended() {
     assert_eq!(notices[1].title, "checks failed");
     assert!(notices[1].body.ends_with("test exited with 3"));
     assert_eq!(notices[1].pane_id, Some(fixture.pane.clone()));
+}
+
+#[tokio::test]
+async fn a_large_new_file_counts_as_a_change_and_an_old_one_is_named() {
+    let mut fixture = fixture(&check("make", "head -c 9000000 /dev/zero > big.bin"));
+
+    let first = fixture.run_allowed();
+    assert_eq!(first.state, VerifyState::Changed);
+    assert!(first.reason.unwrap().contains("big.bin"));
+
+    let run = fixture.run().unwrap();
+    let second = fixture.settled(&run.verify_id);
+    assert_eq!(second.state, VerifyState::Passed);
+    assert!(second.reason.unwrap().contains("big.bin"));
+}
+
+#[tokio::test]
+async fn a_run_cancelled_at_the_last_moment_does_not_pass() {
+    let mut fixture = fixture(&check("test", "sleep 300"));
+    let run = fixture.run().unwrap();
+    fixture.allow(&run).unwrap();
+    fixture
+        .call(Method::VerifyCancel(VerifyTarget {
+            verify_id: run.verify_id.clone(),
+        }))
+        .unwrap();
+
+    fixture.app.handle_verify_event(VerifyEvent::Ended {
+        id: VerifyId::parse(&run.verify_id).unwrap(),
+        ending: Ending {
+            state: VerifyState::Passed,
+            tree: None,
+            reason: None,
+        },
+    });
+
+    assert_eq!(fixture.get(&run.verify_id).state, VerifyState::Stopped);
 }

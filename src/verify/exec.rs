@@ -23,6 +23,8 @@ const STOP_POLL: Duration = Duration::from_millis(200);
 const STOP_GRACE: Duration = Duration::from_secs(5);
 /// What the script answers when it cannot enter the directory.
 const NO_DIRECTORY: i32 = 125;
+/// What the script answers when it could not stop what a check starts.
+const NO_GROUP: i32 = 124;
 const EXIT_GRACE: Duration = Duration::from_secs(2);
 
 /// `$1` directory, `$2` the command after a line that prints the start mark,
@@ -46,7 +48,11 @@ shell=$4
 command -v "$shell" >/dev/null 2>&1 || shell=$(command -v bash || command -v sh)
 if command -v setsid >/dev/null 2>&1; then group=setsid
 elif command -v perl >/dev/null 2>&1; then group='perl -MPOSIX -e setsid;exec(@ARGV) --'
-else group=; set -m; fi
+else
+  group=; set -m 2>/dev/null
+  case $- in *m*) ;; *) finish 124 ;; esac
+fi
+export HERDR_CHECK_DIR="$1"
 exec 3<&0
 $group "$shell" -ilc "$2" </dev/null 2>&1 3<&- &
 pid=$!
@@ -166,7 +172,9 @@ pub(crate) fn run_check(
     }
     let mark = format!("herdr-{}", crate::tasks::unguessable_name());
     // Why `echo` and a new line: every shell has both, also fish.
-    let command = format!("echo {mark}-start\n{command}");
+    // Why `cd` again: a start file can leave the shell elsewhere.
+    let command =
+        format!("cd \"$HERDR_CHECK_DIR\" || exit {NO_DIRECTORY}\necho {mark}-start\n{command}");
     let end = format!("{mark}-end");
     let args = [site.dir, &command, &end, site.shell];
     let deadline = Instant::now() + timeout;
@@ -208,7 +216,11 @@ pub(crate) fn run_check(
         // 0 without running the command.
         Ended::Code(code) if !capture.started && code != NO_DIRECTORY => {
             end_child(&mut child);
-            return Err("the shell's start files ended it before the check ran".into());
+            return Err(if code == NO_GROUP {
+                "checks need setsid or perl there, so that herdr can stop them".into()
+            } else {
+                "the shell's start files ended it before the check ran".into()
+            });
         }
         Ended::Code(code) => Ok(Outcome::Ended(capture.into_result(Some(code), false))),
         Ended::Late => {
