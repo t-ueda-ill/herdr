@@ -9,6 +9,7 @@ pub mod plugin_registry;
 mod restore;
 mod snapshot;
 pub(crate) mod tasks;
+pub(crate) mod verify;
 mod writer;
 
 pub use self::io::{clear_history, load, load_history};

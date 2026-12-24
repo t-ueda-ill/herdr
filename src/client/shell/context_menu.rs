@@ -98,6 +98,7 @@ impl ClientContextMenuOverlay {
                 right_click_passthrough,
                 offers_ask_ai,
                 offers_assumptions,
+                offers_checks,
                 offers_send_latest,
                 ..
             } => {
@@ -117,6 +118,9 @@ impl ClientContextMenuOverlay {
                         super::assumptions::CHECK_LABEL,
                         Action::CheckAssumptions,
                     ));
+                }
+                if *offers_checks {
+                    items.push(item(super::verify::RUN_LABEL, Action::RunChecks));
                 }
                 if *offers_ask_ai {
                     items.push(item(super::assists::ASK_AI_LABEL, Action::AskAi));
@@ -231,6 +235,7 @@ impl ClientShellState {
         let right_click_passthrough = pane.right_click_passthrough;
         let (offers_ask_ai, offers_send_latest) = self.assist_menu_offers(&pane_id);
         let offers_assumptions = self.offers_assumptions(&pane_id);
+        let offers_checks = self.offers_checks();
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Pane {
                 pane_id,
@@ -239,6 +244,7 @@ impl ClientShellState {
                 has_manual_label,
                 right_click_passthrough,
                 offers_assumptions,
+                offers_checks,
                 offers_ask_ai,
                 offers_send_latest,
             },
@@ -535,6 +541,7 @@ impl ClientShellState {
                 outcome,
             ),
             ClientContextMenuAction::CheckAssumptions => self.check_assumptions(pane_id, outcome),
+            ClientContextMenuAction::RunChecks => self.run_checks(pane_id, outcome),
             ClientContextMenuAction::AskAi => self.begin_assist(pane_id, outcome),
             ClientContextMenuAction::SendLatestToAssist => {
                 self.send_latest_to_assist(pane_id, outcome);

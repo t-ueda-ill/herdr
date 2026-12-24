@@ -30,6 +30,7 @@ mod session;
 mod tabs;
 mod task_result;
 mod tasks;
+pub(crate) mod verify;
 mod workspaces;
 mod worktrees;
 
@@ -172,6 +173,10 @@ impl App {
             }
             AppEvent::TaskBaseCaptured { task, result } => {
                 self.keep_task_base(task, result);
+                return Vec::new();
+            }
+            AppEvent::Verify(event) => {
+                self.handle_verify_event(*event);
                 return Vec::new();
             }
             AppEvent::WorktreeRuntimeRestoreFailed {
@@ -1409,6 +1414,19 @@ impl App {
             Method::AssumptionsAsk(params) => {
                 return self.handle_assumptions_ask(request.id, params);
             }
+            Method::VerifyRun(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "checks are started asynchronously by the app runtime",
+                );
+            }
+            Method::VerifyGet(target) => return self.handle_verify_get(request.id, target),
+            Method::VerifyList(_) => return self.handle_verify_list(request.id),
+            Method::VerifyCancel(target) => {
+                return self.handle_verify_cancel(request.id, target);
+            }
+            Method::VerifyAllow(params) => return self.handle_verify_allow(request.id, params),
             Method::AssumptionsList(_) => return self.handle_assumptions_list(request.id),
             Method::AssumptionsGet(target) => {
                 return self.handle_assumptions_get(request.id, target);

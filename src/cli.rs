@@ -46,6 +46,7 @@ pub(crate) mod tab;
 mod target;
 mod task;
 mod title;
+mod verify;
 mod workspace;
 pub(crate) mod workspace_bindings;
 pub(crate) mod worktree;
@@ -145,6 +146,7 @@ pub fn maybe_run(args: &[String]) -> std::io::Result<CommandOutcome> {
         "notification" => notification::run_notification_command(&args[2..])?,
         "agent" => agent::run_agent_command(&args[2..])?,
         "changes" => changes::run_changes_command(&args[2..])?,
+        "verify" => verify::run_verify_command(&args[2..])?,
         "task" => task::run_task_command(&args[2..])?,
         "terminal" => run_terminal_command(&args[2..])?,
         "pane" => pane::run_pane_command(&args[2..])?,
@@ -174,6 +176,7 @@ fn api_group(name: &str) -> Option<clap::Command> {
         "notification" => notification::command(),
         "agent" => agent::command(),
         "changes" => changes::command(),
+        "verify" => verify::command(),
         "task" => task::command(),
         "pane" => pane::command(),
         "plugin" => plugin::command(),

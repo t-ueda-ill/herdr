@@ -12,7 +12,7 @@ mod agent_suspend_tests;
 pub(crate) mod agent_view;
 mod agents;
 pub(crate) use agents::{AGENT_START_SETTLE_DELAY, MAX_AGENT_START_TIMEOUT};
-mod api;
+pub(crate) mod api;
 pub(crate) use api::pane_download::DownloadOrigin;
 pub(crate) use api::pane_upload::{UploadOrigin, UploadResponder};
 #[cfg(test)]
@@ -184,6 +184,7 @@ pub struct App {
     pub(crate) session_save_thread: Option<std::thread::JoinHandle<()>>,
     pub(crate) task_save: task_save::TaskSave,
     pub(crate) task_captures: task_capture::TaskCaptures,
+    pub(crate) verify: api::verify::VerifyRuns,
     session_writer: Arc<std::sync::Mutex<crate::persist::SessionWriter>>,
     pane_exit_checkpoint_pending: bool,
     server_hangup_probe: fn() -> bool,
@@ -743,6 +744,7 @@ impl App {
             session_save_thread: None,
             task_save,
             task_captures: task_capture::TaskCaptures::default(),
+            verify: api::verify::VerifyRuns::load(policy.persist_session),
             session_writer,
             pane_exit_checkpoint_pending: false,
             #[cfg(not(test))]

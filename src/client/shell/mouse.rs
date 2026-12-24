@@ -1673,6 +1673,7 @@ impl ClientShellState {
         }
         if self.route_assist_mouse(mouse.kind, point, outcome)
             || self.route_assumptions_mouse(mouse.kind, point, outcome)
+            || self.route_verify_mouse(mouse.kind, point, outcome)
             || self.route_recording_mouse(mouse.kind, point, outcome)
         {
             return;

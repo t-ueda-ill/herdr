@@ -482,6 +482,15 @@ fn path_of(name: &[u8]) -> PathBuf {
     }
 }
 
+/// The top directory of the work tree at `dir`, and the Git folder that all
+/// work trees of its repository share.
+pub(crate) fn work_tree(dir: &str, deadline: Instant) -> Result<(String, String), Failure> {
+    let repository = Repository::open(dir, false, deadline)?;
+    let common = repository.objects.parent().unwrap_or(&repository.git_dir);
+    let common = std::fs::canonicalize(common).unwrap_or_else(|_| common.to_path_buf());
+    Ok((repository.top.clone(), common.display().to_string()))
+}
+
 pub(crate) fn snapshot(
     dir: &str,
     store: &Store,

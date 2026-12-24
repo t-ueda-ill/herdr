@@ -113,6 +113,7 @@ Raw socket method names use dot notation:
 | Assist | `assist.products`, `assist.list`, `assist.start`, `assist.refresh` |
 | Task | `task.submit`, `task.get`, `task.list`, `task.wait`, `task.cancel`, `task.result` |
 | Changes | `changes.list`, `changes.diff` |
+| Checks | `verify.run`, `verify.get`, `verify.list`, `verify.cancel`, `verify.allow` |
 | Assumptions | `agent.assumptions.ask`, `agent.assumptions.list`, `agent.assumptions.get`, `agent.assumptions.reply` |
 | Events | `events.subscribe`, `events.wait` |
 | Recording | `recording.start`, `recording.stop` |
@@ -848,6 +849,44 @@ repository's config, and keeps the snapshots in `herdr/changes` in your state
 folder on that host instead. Otherwise Herdr keeps the snapshots in `herdr/changes` in the repository's
 Git folder and deletes them after 14 days without use. It does not change your
 index, commits, or files.
+
+## Checks
+
+`verify.run` runs the commands of [`.herdr/verify.toml`](/docs/agents/#run-the-checks-of-a-repository)
+in the work tree of a task or a pane, on the host, over ssh, or in the
+container where it works. Name one of `task_id` or `pane_id`. It answers at
+once; ask `verify.get` until the run ends.
+
+```json
+{"id":"req_1","method":"verify.run","params":{"task_id":"t_12"}}
+{"id":"req_1","result":{"type":"verify","verify":{"verify_id":"v_3","state":"running","task_id":"t_12","pane_id":"w1:p1","location":{"id":"local","kind":"host"},"top":"/repo","definition":"5d41…","checks":[{"name":"test","run":"just test"}],"created_at_ms":1766540000000}}}
+{"id":"req_2","method":"verify.get","params":{"verify_id":"v_3"}}
+{"id":"req_2","result":{"type":"verify","verify":{"verify_id":"v_3","state":"failed","task_id":"t_12","pane_id":"w1:p1","location":{"id":"local","kind":"host"},"top":"/repo","definition":"5d41…","tree":"44ab…","checks":[{"name":"test","run":"just test","exit_code":1,"output":"2 failed\n"}],"created_at_ms":1766540000000,"finished_at_ms":1766540042000}}}
+```
+
+| `state` | Meaning |
+| --- | --- |
+| `waiting` | The user has not allowed these commands yet |
+| `running` | The commands run |
+| `passed` | Every command exited with 0, and no file changed meanwhile; `reason` names files Herdr could not compare, such as untracked files over 8 MiB |
+| `failed` | A command exited with another status, or ran out of time (`timed_out`) |
+| `changed` | Every command exited with 0, but files changed while they ran; `reason` names them |
+| `stopped` | Cancelled, cut off, or not started; `reason` tells why |
+
+`tree` is the work tree the commands saw, in the form of `now` in
+`changes.list`. `shared_with` names other tasks that ran in the same work tree
+at the same time. `output` is the last 64 KiB of what a command wrote.
+`verify.list` leaves it out.
+
+A work tree has one run at a time: a second `verify.run` returns the open one.
+Four runs can be under way; the next returns `verify_busy`. Without a file, the
+error is `verify_not_defined`, and a file Herdr cannot use gives
+`verify_invalid`. Herdr keeps the last 200 finished runs and what the user
+allowed in `verify.json`. A run ends with its server.
+
+`verify.allow` is only for Herdr clients. Over this socket it returns
+`verify_allow_in_tui`, so an agent cannot allow its own commands. A pane on a
+protected host returns `protected_host`.
 
 ## Agent view queries
 

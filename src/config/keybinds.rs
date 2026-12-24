@@ -362,6 +362,7 @@ pub struct Keybinds {
     pub open_files: ActionKeybinds,
     pub ask_ai: ActionKeybinds,
     pub check_assumptions: ActionKeybinds,
+    pub run_checks: ActionKeybinds,
     pub memo: ActionKeybinds,
     pub record_pane: ActionKeybinds,
     pub rename_workspace: ActionKeybinds,
@@ -553,6 +554,7 @@ impl Config {
             open_files: empty_action!(),
             ask_ai: empty_action!(),
             check_assumptions: empty_action!(),
+            run_checks: empty_action!(),
             memo: empty_action!(),
             record_pane: empty_action!(),
             rename_workspace: empty_action!(),
@@ -688,6 +690,7 @@ impl Config {
             apply_action!(keybinds.open_ssh_workspace, open_ssh_workspace, source);
             apply_action!(keybinds.ask_ai, ask_ai, source);
             apply_action!(keybinds.check_assumptions, check_assumptions, source);
+            apply_action!(keybinds.run_checks, run_checks, source);
             apply_action!(keybinds.memo, memo, source);
             apply_action!(keybinds.record_pane, record_pane, source);
             apply_action!(

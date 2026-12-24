@@ -296,3 +296,4 @@ mod screen_layouts;
 mod ssh_hosts;
 mod startup_overlays;
 mod uploads;
+mod verify;

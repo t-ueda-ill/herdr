@@ -17,19 +17,20 @@ use super::responses::{encode_error, encode_success};
 const HOST_DEADLINE: Duration = Duration::from_secs(15);
 
 /// A directory in a work tree, and how to reach it.
-struct WorkTree {
-    environment: Option<Box<PaneEnvironment>>,
-    dir: String,
+#[derive(Debug, Clone)]
+pub(crate) struct WorkTree {
+    pub(super) environment: Option<Box<PaneEnvironment>>,
+    pub(super) dir: String,
 }
 
 impl WorkTree {
-    fn budget(&self) -> Duration {
+    pub(super) fn budget(&self) -> Duration {
         self.environment.as_ref().map_or(HOST_DEADLINE, |env| {
             env.deadline_budget(false).max(HOST_DEADLINE)
         })
     }
 
-    fn on_host_or<T>(
+    pub(super) fn on_host_or<T>(
         &self,
         deadline: Instant,
         host: impl FnOnce() -> Result<T, Failure>,
@@ -71,12 +72,12 @@ impl WorkTree {
 }
 
 /// What a request compares.
-struct Subject {
-    work_tree: WorkTree,
-    location: Location,
+pub(super) struct Subject {
+    pub(super) work_tree: WorkTree,
+    pub(super) location: Location,
     store: Store,
     base: Option<TaskBase>,
-    shared_with: Vec<String>,
+    pub(super) shared_with: Vec<String>,
 }
 
 impl App {
@@ -132,7 +133,7 @@ impl App {
         true
     }
 
-    fn task_changes(&mut self, task_id: &str) -> Result<Subject, Failure> {
+    pub(super) fn task_changes(&mut self, task_id: &str) -> Result<Subject, Failure> {
         let not_found = || ("task_not_found", format!("no task {task_id}"));
         let id = TaskId::parse(task_id).ok_or_else(not_found)?;
         self.find_carried_result_place(id);
@@ -191,7 +192,7 @@ impl App {
         })
     }
 
-    fn pane_changes(&self, pane_id: &str) -> Result<Subject, Failure> {
+    pub(super) fn pane_changes(&self, pane_id: &str) -> Result<Subject, Failure> {
         let (ws_idx, pane) = self
             .parse_pane_id(pane_id)
             .ok_or_else(|| ("pane_not_found", format!("pane not found: {pane_id}")))?;

@@ -168,6 +168,13 @@ pub enum ResponseResult {
     AssumptionsList {
         assumptions: Vec<super::assumptions::AssumptionsInfo>,
     },
+    Verify {
+        verify: super::verify::VerifyInfo,
+    },
+    VerifyList {
+        /// Oldest first, without what the checks wrote.
+        verify: Vec<super::verify::VerifyInfo>,
+    },
     AssumptionsAnswer {
         answer: super::assumptions::AssumptionsAnswer,
     },

@@ -182,6 +182,9 @@ pub(super) struct ShellHitMap {
     pub(super) memo_buttons: Vec<(Rect, MemoButton)>,
     pub(super) assumptions_buttons: Vec<(Rect, super::assumptions::AssumptionsButton)>,
     pub(super) assumptions_max_scroll: usize,
+    pub(super) verify_buttons: Vec<(Rect, super::verify::VerifyButton)>,
+    /// None until the screen was drawn.
+    pub(super) verify_scroll: Option<super::verify::VerifyScroll>,
     pub(super) memo_scroll: usize,
     pub(super) overlay_favorite: Rect,
     /// A list picker's extra action button, such as stopping a preview.
@@ -394,6 +397,7 @@ pub(super) enum ClientShellOverlayKind {
     CommandPalette,
     Assist,
     Assumptions,
+    Verify,
     OpenPicker,
     FileViewer,
     ContextMenu,
@@ -1017,6 +1021,7 @@ pub(super) enum ClientContextMenuAction {
     AskAi,
     SendLatestToAssist,
     CheckAssumptions,
+    RunChecks,
     ClosePane,
 }
 
@@ -1048,6 +1053,7 @@ pub(super) enum ClientContextMenuTarget {
         /// The server opens assists and this pane is not one.
         offers_ask_ai: bool,
         offers_assumptions: bool,
+        offers_checks: bool,
         /// The pane is an assist or has one.
         offers_send_latest: bool,
     },
@@ -1110,6 +1116,7 @@ pub(super) enum ClientShellOverlay {
     CommandPalette(super::command_palette::ClientCommandPaletteOverlay),
     Assist(ClientAssistOverlay),
     Assumptions(super::assumptions::ClientAssumptionsOverlay),
+    Verify(super::verify::ClientVerifyOverlay),
     OpenPicker(ClientOpenPickerOverlay),
     FileViewer(Box<ClientFileViewerOverlay>),
     ContextMenu(ClientContextMenuOverlay),
@@ -1140,6 +1147,7 @@ impl ClientShellOverlay {
             Self::CommandPalette(_) => ClientShellOverlayKind::CommandPalette,
             Self::Assist(_) => ClientShellOverlayKind::Assist,
             Self::Assumptions(_) => ClientShellOverlayKind::Assumptions,
+            Self::Verify(_) => ClientShellOverlayKind::Verify,
             Self::OpenPicker(_) => ClientShellOverlayKind::OpenPicker,
             Self::FileViewer(_) => ClientShellOverlayKind::FileViewer,
             Self::ContextMenu(_) => ClientShellOverlayKind::ContextMenu,
@@ -1207,6 +1215,10 @@ pub(super) enum PendingEndpointKind {
         pane_id: String,
         task_id: String,
         replies: Vec<crate::api::schema::AssumptionReply>,
+    },
+    VerifyRun,
+    VerifyAllow {
+        verify_id: String,
     },
     PrepareOpenPicker(OpenPickerSource),
     /// Lists one docker host's containers for the second picker stage.

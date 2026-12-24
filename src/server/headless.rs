@@ -710,6 +710,7 @@ impl HeadlessServer {
             self.app.save_session_on_shutdown();
         }
         self.app.save_tasks_on_shutdown();
+        self.app.verify.close();
 
         info!("headless server exiting");
         Ok(())
@@ -3363,7 +3364,9 @@ impl HeadlessServer {
         // it will act on. Why not for `client_local`: the user's own clients
         // come through the client endpoint and keep full control.
         if !client_local {
-            if let Some(denial) = self.app.protected_host_denial(&msg.request) {
+            if let Some(denial) = crate::app::api::verify::public_denial(&msg.request)
+                .or_else(|| self.app.protected_host_denial(&msg.request))
+            {
                 let _ = msg.respond_to.send(denial);
                 return changed;
             }
@@ -3533,6 +3536,12 @@ impl HeadlessServer {
         ) {
             self.app
                 .handle_deferred_changes_api_request(msg.request, msg.respond_to);
+            return changed;
+        }
+        // A worker reads the checks first; the app answers when it reports back.
+        if matches!(&msg.request.method, api::schema::Method::VerifyRun(_)) {
+            self.app
+                .handle_deferred_verify_api_request(msg.request, msg.respond_to, client_local);
             return changed;
         }
         if matches!(
