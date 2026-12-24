@@ -376,7 +376,13 @@ impl App {
                 "checks wait for you",
                 format!("{}: right-click the pane, Run checks", names()),
             ),
-            VerifyState::Passed => ("checks passed", names()),
+            VerifyState::Passed => (
+                "checks passed",
+                match &run.reason {
+                    Some(reason) => format!("{} · {reason}", names()),
+                    None => names(),
+                },
+            ),
             VerifyState::Failed => {
                 let news = run
                     .results
@@ -561,7 +567,7 @@ fn run_checks(
     };
     // Files the snapshot leaves out, such as large untracked ones.
     let left_out = match compare(site, &store, &before) {
-        Ok(listing) => listing.not_compared,
+        Ok(listing) => listing,
         Err(failure) => return unknown(failure),
     };
     for check in checks {
@@ -600,6 +606,8 @@ fn run_checks(
             ))
         }
     };
+    let cut = left_out.truncated || after.truncated;
+    let left_out = left_out.not_compared;
     let (state, reason) = if after.now != before || after.not_compared != left_out {
         let files = after.files.iter().map(|file| &file.path);
         let appeared = after
@@ -613,6 +621,15 @@ fn run_checks(
         (
             VerifyState::Changed,
             Some(format!("files changed while the checks ran: {files}")),
+        )
+    } else if cut {
+        // Why not passed: a new file past the end of the list would go unseen.
+        (
+            VerifyState::Stopped,
+            Some(
+                "every check passed, but too many files cannot be compared to tell whether they changed"
+                    .into(),
+            ),
         )
     } else if left_out.is_empty() {
         (VerifyState::Passed, None)

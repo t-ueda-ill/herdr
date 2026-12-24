@@ -320,6 +320,22 @@ async fn a_large_new_file_counts_as_a_change_and_an_old_one_is_named() {
     let second = fixture.settled(&run.verify_id);
     assert_eq!(second.state, VerifyState::Passed);
     assert!(second.reason.unwrap().contains("big.bin"));
+    let notices = std::mem::take(&mut fixture.app.verify.notices);
+    assert!(notices.last().unwrap().body.contains("big.bin"));
+}
+
+#[tokio::test]
+async fn a_run_does_not_pass_when_the_files_left_out_do_not_fit_the_list() {
+    let mut fixture = fixture(&check("test", "true"));
+    for index in 0..=crate::changes::MAX_NOT_COMPARED {
+        let file = std::fs::File::create(fixture.repo.join(format!("big{index}"))).unwrap();
+        file.set_len(9_000_000).unwrap();
+    }
+
+    let run = fixture.run_allowed();
+
+    assert_eq!(run.state, VerifyState::Stopped, "{:?}", run.reason);
+    assert!(run.reason.unwrap().contains("too many files"));
 }
 
 #[tokio::test]
