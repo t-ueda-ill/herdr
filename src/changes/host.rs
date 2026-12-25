@@ -189,6 +189,20 @@ impl Repository {
         }
     }
 
+    /// The session to list in: Git compares two trees only from one folder, so
+    /// it is the one that holds `base`.
+    fn session_with(&self, store: &Store, base: Option<&str>) -> Result<Session<'_>, Failure> {
+        if let Some(base) = base {
+            for name in store.read() {
+                let session = self.session(name);
+                if session.folder.is_dir() && session.has_tree(base)? {
+                    return Ok(session);
+                }
+            }
+        }
+        Ok(self.session(store.write()))
+    }
+
     fn drop_unused_stores(&self) {
         let Ok(entries) = std::fs::read_dir(&self.stores) else {
             return;
@@ -509,7 +523,7 @@ pub(crate) fn snapshot(
 
 pub(crate) fn list(query: &ListQuery<'_>, deadline: Instant) -> Result<Listing, Failure> {
     let repository = Repository::open(query.dir, query.trust_repository, deadline)?;
-    let session = repository.session(query.store.write());
+    let session = repository.session_with(query.store, query.base)?;
     session.prepare()?;
     let (now, mut left_out) = session.write_tree()?;
     let kept = match query.base {

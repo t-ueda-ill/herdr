@@ -132,6 +132,16 @@ if [ "$trust" = 1 ]; then
     [ -d "$own" ] && [ ! -L "$own" ] && [ -O "$own" ] || fail "$own is not a folder of this user"
   done
 fi
+# Git compares two trees only from one folder: take the one that holds the base.
+if [ -n "$6" ]; then
+  first=$folder
+  for store in $4; do
+    folder=$stores/$prefix$store
+    [ -d "$folder" ] && s cat-file -e "$6^{{tree}}" 2>/dev/null && break
+    folder=$first
+  done
+  index=$folder/index.$$
+fi
 mkdir -p "$folder/info" 2>/dev/null && : > "$folder/used" &&
   link_objects && {{ [ "$trust" != 1 ] || prepare_own_git_dir; }} ||
   fail "cannot write to $stores"

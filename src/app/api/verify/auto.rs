@@ -113,6 +113,12 @@ impl AutoChecks {
     }
 }
 
+/// Why an unknown folder counts: a remote shell need not report where it is, and
+/// checks that run while an agent edits the same files prove nothing.
+fn may_be_inside(dir: &str, top: &str) -> bool {
+    dir.is_empty() || is_inside(dir, top)
+}
+
 fn is_inside(dir: &str, top: &str) -> bool {
     dir.strip_prefix(top)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || top.ends_with('/'))
@@ -272,7 +278,7 @@ impl App {
             .any(|(ws_idx, pane, _)| {
                 self.pane_changes_dir(ws_idx, pane)
                     .is_some_and(|(location, dir)| {
-                        location.id == place.location.id && is_inside(&dir, &place.top)
+                        location.id == place.location.id && may_be_inside(&dir, &place.top)
                     })
             })
     }

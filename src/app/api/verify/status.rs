@@ -16,6 +16,7 @@ pub(crate) struct Judged {
     pub(super) latest: Option<VerifyId>,
     pub(super) current: bool,
     changed_since: Vec<String>,
+    changed_since_truncated: bool,
     guards_changed: Vec<String>,
     guards_truncated: bool,
     since: ChangesSince,
@@ -34,12 +35,14 @@ pub(super) fn judge(site: &VerifySite, evidence: &[Evidence]) -> Result<Judged, 
     let latest = evidence.iter().find(|seen| seen.top == place.top);
     let mut current = false;
     let mut changed_since = Vec::new();
+    let mut changed_since_truncated = false;
     if let Some(seen) = latest {
         if seen.tree != start.now {
             let since = compare(&site, &store, Some(&seen.tree))?;
             current = since.now == seen.tree;
             // Why not after `base_lost`: the list is against another point.
             if !current && !since.base_lost {
+                changed_since_truncated = since.truncated;
                 changed_since = since.files.into_iter().map(|file| file.path).collect();
             }
         } else {
@@ -62,6 +65,7 @@ pub(super) fn judge(site: &VerifySite, evidence: &[Evidence]) -> Result<Judged, 
         latest: latest.map(|seen| seen.id),
         current,
         changed_since,
+        changed_since_truncated,
         place,
         definition,
     })
@@ -137,6 +141,7 @@ impl App {
                     standing,
                     verify,
                     changed_since: judged.changed_since,
+                    changed_since_truncated: judged.changed_since_truncated,
                     guards_changed: judged.guards_changed,
                     guards_truncated: judged.guards_truncated,
                     guards_since: judged.since,

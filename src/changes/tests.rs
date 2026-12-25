@@ -84,10 +84,19 @@ impl Backend {
     }
 
     fn list_as(&self, dir: &str, base: Option<&str>, trust: bool) -> Result<Listing, Failure> {
-        let store = store();
+        self.list_in(&store(), dir, base, trust)
+    }
+
+    fn list_in(
+        &self,
+        store: &Store,
+        dir: &str,
+        base: Option<&str>,
+        trust: bool,
+    ) -> Result<Listing, Failure> {
         let query = ListQuery {
             dir,
-            store: &store,
+            store,
             base,
             trust_repository: trust,
         };
@@ -500,6 +509,25 @@ fn a_base_that_is_gone_falls_back_and_says_so() {
 
         assert!(list.base_lost);
         assert_eq!(list.since, ChangesSince::Head);
+        assert_eq!(list.files.len(), 1);
+    }
+}
+
+#[test]
+fn a_base_taken_on_an_earlier_day_is_still_compared() {
+    for backend in Backend::all() {
+        let repo = Repo::with_commit();
+        repo.write("open.txt", "x\n");
+        let base = backend.snapshot(repo.dir()).unwrap().tree;
+        repo.write("open.txt", "y\n");
+        let next_day = Store(vec!["t_2".into(), "t_1".into()]);
+
+        let list = backend
+            .list_in(&next_day, repo.dir(), Some(&base), false)
+            .unwrap();
+
+        assert!(!list.base_lost);
+        assert_eq!(list.since, ChangesSince::TaskStart);
         assert_eq!(list.files.len(), 1);
     }
 }

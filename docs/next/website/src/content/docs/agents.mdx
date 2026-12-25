@@ -213,7 +213,7 @@ name = "test"
 run = "just test"
 ```
 
-A run that passes then says, for example, `also changed: justfile`. It still counts as passed. `.herdr/verify.toml` is always one of these files. Herdr compares with the start of the task, or for a pane with the point where the branch left the default branch.
+A run that passes then says, for example, `also changed: justfile`. It still counts as passed. `.herdr/verify.toml` is always one of these files. Herdr compares with the start of the task, or for a pane with the point where the branch left the default branch. Files Git ignores are not among them, so commit `.herdr/verify.toml`; if Git ignores it, a change to it still needs your permission before the checks run.
 
 ### Run the checks when an agent stops
 

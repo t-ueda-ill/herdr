@@ -17549,6 +17549,10 @@
               },
               "type": "array"
             },
+            "changed_since_truncated": {
+              "description": "Too many files changed to tell whether `changed_since` is all of them.",
+              "type": "boolean"
+            },
             "guards_changed": {
               "description": "Files that decide what passing means and changed since `guards_since`.",
               "items": {

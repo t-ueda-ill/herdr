@@ -891,10 +891,10 @@ are now. It takes `task_id` or `pane_id` as well:
 the last run saw them, and `outdated` when they are not. It says nothing about
 the outcome: a result holds when `standing` is `current` and `verify.state` is
 `passed`. `changed_since` can be empty for an old run, because Herdr deletes
-what it saw after 14 days. `guards_changed` names files that decide what passes
+what it saw after 14 days, and `changed_since_truncated` means that too many
+files changed to be sure that all are named. `guards_changed` names files that decide what passes
 and changed since `guards_since`, which has the values of `since` in
-`changes.list`. `guards_truncated` means that too many files changed to be sure
-that all are named. Runs that were cancelled or cut off are passed over.
+`changes.list`, and `guards_truncated` says the same about them. Runs that were cancelled or cut off are passed over.
 
 A work tree has one run at a time: a second `verify.run` returns the open one.
 Four runs can be under way; the next returns `verify_busy`. Without a file, the
