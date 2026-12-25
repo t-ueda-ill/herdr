@@ -215,14 +215,22 @@ impl App {
         })
     }
 
-    /// Where a pane works: its location and its directory there.
+    /// Where a pane works: its location and its directory there, empty when
+    /// that is not known. Why not the directory a list starts in: for a
+    /// container that is a guess.
     pub(super) fn pane_changes_dir(
         &self,
         ws_idx: usize,
         pane: PaneId,
     ) -> Option<(Location, String)> {
-        let dir = self.pane_work_tree(ws_idx, pane).ok()?.dir;
-        Some((self.pane_location(ws_idx, pane), dir))
+        let dir = match self.running_result_place(ws_idx, pane) {
+            ResultPlace::OffHost(_) => {
+                let pane_id = self.public_pane_id(ws_idx, pane)?;
+                self.pane_target(&pane_id).ok()?.cwd
+            }
+            _ => self.pane_work_tree(ws_idx, pane).ok().map(|tree| tree.dir),
+        };
+        Some((self.pane_location(ws_idx, pane), dir.unwrap_or_default()))
     }
 
     fn pane_location(&self, ws_idx: usize, pane: PaneId) -> Location {
