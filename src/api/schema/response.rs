@@ -171,6 +171,9 @@ pub enum ResponseResult {
     Verify {
         verify: super::verify::VerifyInfo,
     },
+    VerifyStatus {
+        status: super::verify::VerifyStatus,
+    },
     VerifyList {
         /// Oldest first, without what the checks wrote.
         verify: Vec<super::verify::VerifyInfo>,

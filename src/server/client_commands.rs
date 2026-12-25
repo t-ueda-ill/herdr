@@ -540,6 +540,7 @@ mod tests {
             "verify.get",
             "verify.list",
             "verify.run",
+            "verify.status",
         ] {
             verify_actual.insert(
                 method.to_owned(),

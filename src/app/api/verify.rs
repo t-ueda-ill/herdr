@@ -2,6 +2,9 @@
 //! where its agent works. The app thread keeps the runs; workers read the
 //! file, take the snapshots and run the commands.
 
+mod auto;
+mod status;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -17,9 +20,10 @@ use crate::container::ContainerShell;
 use crate::offhost::exec::Programs;
 use crate::offhost::PaneEnvironment;
 use crate::tasks::TaskId;
+use crate::terminal::TerminalId;
 use crate::verify::exec::{run_check, Outcome, Site};
 use crate::verify::{
-    busy, Asked, Begun, Check, CheckResult, Definition, Ending, Place, VerifyId, VerifyTable,
+    busy, Asked, Begun, CheckResult, Definition, Ending, Place, VerifyId, VerifyTable,
 };
 
 use super::changes::WorkTree;
@@ -37,6 +41,8 @@ pub(crate) struct VerifySite {
     work_tree: WorkTree,
     location: Location,
     shell: String,
+    /// The work tree as the task found it, for what changed since.
+    start: Option<(Store, String)>,
 }
 
 /// What a worker tells the app.
@@ -51,6 +57,20 @@ pub(crate) enum VerifyEvent {
         asked: Asked,
         site: Box<VerifySite>,
         found: Found,
+    },
+    /// The files of a `verify.status` request were compared.
+    Judged {
+        request: String,
+        respond_to: Sender<String>,
+        judged: Result<Box<status::Judged>, Failure>,
+    },
+    /// The files were compared after an agent stopped.
+    AutoJudged {
+        terminal: TerminalId,
+        look: u64,
+        asked: Asked,
+        site: Box<VerifySite>,
+        judged: Result<Box<status::Judged>, Failure>,
     },
     /// The file was read again after the user allowed it.
     FoundAgain {
@@ -88,6 +108,7 @@ struct Active {
 pub(crate) struct VerifyRuns {
     pub(crate) table: VerifyTable,
     active: HashMap<VerifyId, Active>,
+    pub(crate) auto: auto::AutoChecks,
     /// What the server has not told the user yet.
     pub(crate) notices: Vec<VerifyNotice>,
     store: crate::persist::verify::VerifyStore,
@@ -99,6 +120,7 @@ impl VerifyRuns {
         Self {
             table: table.restarted(crate::tasks::unix_ms()),
             active: HashMap::new(),
+            auto: auto::AutoChecks::default(),
             notices: Vec::new(),
             store,
         }
@@ -142,7 +164,7 @@ fn find(site: &VerifySite) -> Found {
 }
 
 impl App {
-    /// Starts `verify.run`. Returns false for any other method. Why the answer
+    /// Starts `verify.run` and `verify.status`. Returns false for any other method. Why the answer
     /// waits for the file: a place without checks is an error, not a run.
     pub(crate) fn handle_deferred_verify_api_request(
         &mut self,
@@ -151,8 +173,13 @@ impl App {
         by_user: bool,
     ) -> bool {
         let Request { id, method } = request;
-        let Method::VerifyRun(params) = method else {
-            return false;
+        let params = match method {
+            Method::VerifyRun(params) => params,
+            Method::VerifyStatus(params) => {
+                self.start_verify_status(id, params, respond_to);
+                return true;
+            }
+            _ => return false,
         };
         let (asked, site) = match self.verify_site(params.task_id, params.pane_id) {
             Ok(found) => found,
@@ -253,6 +280,7 @@ impl App {
             },
             Some(PaneEnvironment::Ssh(_)) => String::new(),
         };
+        let start = subject.recorded_start();
         Ok((
             Asked {
                 task: task_id
@@ -266,6 +294,7 @@ impl App {
                 work_tree: subject.work_tree,
                 location: subject.location,
                 shell,
+                start,
             },
         ))
     }
@@ -283,6 +312,20 @@ impl App {
                 let response = self.begin_verify(request, by_user, asked, *site, found);
                 let _ = respond_to.send(response);
             }
+            VerifyEvent::Judged {
+                request,
+                respond_to,
+                judged,
+            } => {
+                let _ = respond_to.send(self.verify_status_response(request, judged));
+            }
+            VerifyEvent::AutoJudged {
+                terminal,
+                look,
+                asked,
+                site,
+                judged,
+            } => self.begin_auto_verify((terminal, look), asked, *site, judged),
             VerifyEvent::FoundAgain { id, found } => self.resume_verify(id, found),
             VerifyEvent::CheckEnded { id, result } => self.verify.table.add_result(id, result),
             VerifyEvent::Ended { id, ending } => {
@@ -350,6 +393,7 @@ impl App {
 
     fn end_verify(&mut self, id: VerifyId, ending: Ending) {
         self.verify.active.remove(&id);
+        self.verify.auto.release(Instant::now());
         self.verify
             .table
             .finish(id, ending, crate::tasks::unix_ms());
@@ -424,7 +468,7 @@ impl App {
         else {
             return;
         };
-        let checks = run.definition.checks.clone();
+        let definition = run.definition.clone();
         let mut site = active.site.clone();
         // Why the top: the agent's own directory can be any folder below it.
         site.work_tree.dir = run.place.top.clone();
@@ -434,7 +478,7 @@ impl App {
             let tell = |event| {
                 let _ = event_tx.blocking_send(crate::events::AppEvent::Verify(Box::new(event)));
             };
-            let ending = run_checks(&site, &checks, &stop, |result| {
+            let ending = run_checks(&site, &definition, &stop, |result| {
                 tell(VerifyEvent::CheckEnded { id, result });
             });
             tell(VerifyEvent::Ended { id, ending });
@@ -555,7 +599,7 @@ fn not_found(id: String, verify_id: &str) -> String {
 /// work tree.
 fn run_checks(
     site: &VerifySite,
-    checks: &[Check],
+    definition: &Definition,
     stop: &AtomicBool,
     mut ended: impl FnMut(CheckResult),
 ) -> Ending {
@@ -566,11 +610,11 @@ fn run_checks(
         Err(failure) => return unknown(failure),
     };
     // Files the snapshot leaves out, such as large untracked ones.
-    let left_out = match compare(site, &store, &before) {
+    let left_out = match compare(site, &store, Some(&before)) {
         Ok(listing) => listing,
         Err(failure) => return unknown(failure),
     };
-    for check in checks {
+    for check in &definition.checks {
         let outcome = run_check(
             &Programs::system(),
             &Site {
@@ -598,7 +642,7 @@ fn run_checks(
             }
         }
     }
-    let after = match compare(site, &store, &before) {
+    let after = match compare(site, &store, Some(&before)) {
         Ok(listing) => listing,
         Err((_, message)) => {
             return Ending::stopped(format!(
@@ -642,6 +686,28 @@ fn run_checks(
             Some(format!("not checked for changes: {files}")),
         )
     };
+    let reason = if state == VerifyState::Passed {
+        let guards = match since_start(site, &store) {
+            Ok(listing) => match definition.guarded(&listing.files) {
+                files if files.is_empty() && listing.truncated => Some(
+                    "too many files changed to tell whether one of them decides what passes".into(),
+                ),
+                files if files.is_empty() => None,
+                files => Some(format!(
+                    "also changed: {}{}",
+                    named(files.iter()),
+                    if listing.truncated { ", …" } else { "" }
+                )),
+            },
+            Err((_, message)) => Some(format!(
+                "could not tell whether files that decide what passes changed: {message}"
+            )),
+        };
+        let parts: Vec<String> = reason.into_iter().chain(guards).collect();
+        (!parts.is_empty()).then(|| parts.join(" · "))
+    } else {
+        reason
+    };
     Ending {
         state,
         tree: Some(before),
@@ -669,13 +735,26 @@ fn snapshot(site: &VerifySite, store: &Store) -> Result<String, Failure> {
         .map(|snapshot| snapshot.tree)
 }
 
-/// The work tree now against the snapshot `before`.
-fn compare(site: &VerifySite, store: &Store, before: &str) -> Result<changes::Listing, Failure> {
+/// What changed since the task was sent, or on the branch.
+fn since_start(site: &VerifySite, store: &Store) -> Result<changes::Listing, Failure> {
+    match &site.start {
+        Some((store, tree)) => compare(site, store, Some(tree)),
+        None => compare(site, store, None),
+    }
+}
+
+/// The work tree now against the snapshot `before`, or against the point where
+/// the branch started.
+fn compare(
+    site: &VerifySite,
+    store: &Store,
+    before: Option<&str>,
+) -> Result<changes::Listing, Failure> {
     let deadline = Instant::now() + site.work_tree.budget();
     let query = ListQuery {
         dir: &site.work_tree.dir,
         store,
-        base: Some(before),
+        base: before,
         trust_repository: false,
     };
     site.work_tree.on_host_or(

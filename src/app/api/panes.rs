@@ -2075,6 +2075,9 @@ impl App {
         let terminal_id = self.state.terminal_id_for_pane(ws_idx, pane_id);
         if let Some(terminal) = terminal_id.clone() {
             self.end_tasks_for_terminal(&terminal, "pane closed");
+            self.verify
+                .auto
+                .closed(&terminal, std::time::Instant::now());
         }
         let should_close_workspace = {
             let Some(ws) = self.state.workspaces.get_mut(ws_idx) else {

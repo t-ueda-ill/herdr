@@ -196,6 +196,29 @@ Choose `Run checks` in a pane's right-click menu, pick `Run the checks` in the c
 
 The first time, and whenever the file changes, Herdr shows the commands and waits for you to allow them. They run with your rights, outside the agent's sandbox. What you allow counts for every worktree of that repository on that host. Only the file is compared: when `just test` itself does something else, Herdr does not ask again.
 
+### When a result stops counting
+
+A result counts only for the files the checks saw. `herdr verify status --pane "$HERDR_PANE_ID"` compares them with the files as they are now, and exits with 0 only when the last run passed and nothing changed since. A commit does not outdate a result. An edit does, and undoing the edit makes the result count again. Files Git ignores, untracked files over 8 MiB, and installed dependencies are not compared.
+
+### Tell when the rules themselves changed
+
+An agent can also pass by changing what passing means. Name the files that decide it, and Herdr tells you when one of them changed:
+
+```toml
+guards = ["justfile", "tests/fixtures/"] # files or folders, no patterns
+auto = true                              # false by default
+
+[[check]]
+name = "test"
+run = "just test"
+```
+
+A run that passes then says, for example, `also changed: justfile`. It still counts as passed. `.herdr/verify.toml` is always one of these files. Herdr compares with the start of the task, or for a pane with the point where the branch left the default branch.
+
+### Run the checks when an agent stops
+
+With `auto = true`, Herdr starts the checks 10 seconds after an agent stops working, if files changed since the last run. It waits while another agent works in the same work tree, and starts only commands you allowed. Both settings are part of the file, so a change to them needs your permission too.
+
 A notification tells you when an agent's request waits for you and how a run ended. A run in which files changed does not count as passed. Herdr runs no checks on [protected hosts](/docs/configuration/#protected-ssh-hosts), or on a Windows host itself.
 
 ## Custom agent labels

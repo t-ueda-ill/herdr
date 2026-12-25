@@ -25,6 +25,10 @@ fn run(state: VerifyState, checks: Vec<VerifyCheck>) -> VerifyInfo {
         tree: None,
         shared_with: Vec::new(),
         checks,
+        guards: Vec::new(),
+        guards_changed: false,
+        auto: false,
+        auto_changed: false,
         reason: None,
         created_at_ms: 1,
         finished_at_ms: None,
@@ -319,4 +323,23 @@ fn esc_cancels_a_run_that_was_just_allowed() {
     let requests = press(&mut state, KeyCode::Esc);
 
     assert!(matches!(&requests[0].1, Method::VerifyCancel(_)));
+}
+
+#[test]
+fn the_screen_tells_which_rules_changed_even_when_they_are_gone() {
+    let mut state = shell();
+    let mut waiting = run(
+        VerifyState::Waiting,
+        vec![check("test", "just check", false)],
+    );
+    waiting.guards_changed = true;
+    waiting.auto = true;
+    ask(&mut state, waiting);
+
+    let screen = screen(&mut state);
+
+    assert!(screen.contains("decides what passes · changed"), "{screen}");
+    assert!(screen.contains("none"));
+    assert!(screen.contains("whenever an agent stops"));
+    assert!(!screen.contains("runs · changed"));
 }

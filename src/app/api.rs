@@ -936,9 +936,13 @@ impl App {
             {
                 self.state.tasks.on_agent_exited(&terminal);
                 self.end_tasks_for_terminal(&terminal, "agent ended");
+                self.verify
+                    .auto
+                    .stopped(&terminal, std::time::Instant::now());
             }
         } else {
             self.advance_tasks_for_pane(update.ws_idx, update.pane_id);
+            self.note_agent_for_checks(update.ws_idx, update.pane_id);
         }
     }
 
@@ -1414,11 +1418,11 @@ impl App {
             Method::AssumptionsAsk(params) => {
                 return self.handle_assumptions_ask(request.id, params);
             }
-            Method::VerifyRun(_) => {
+            Method::VerifyRun(_) | Method::VerifyStatus(_) => {
                 return responses::encode_error(
                     request.id,
                     "invalid_request",
-                    "checks are started asynchronously by the app runtime",
+                    "checks are read asynchronously by the app runtime",
                 );
             }
             Method::VerifyGet(target) => return self.handle_verify_get(request.id, target),

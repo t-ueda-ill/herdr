@@ -558,12 +558,13 @@ herdr changes diff (--task ID | --pane ID) --base ID --now ID [--old-path PATH] 
 
 ```bash
 herdr verify run (--task ID | --pane ID) [--wait]
+herdr verify status (--task ID | --pane ID)
 herdr verify get <verify_id>
 herdr verify list
 herdr verify cancel <verify_id>
 ```
 
-`verify run` runs the commands of `.herdr/verify.toml` where the task or the pane works, and prints the run as JSON. With `--wait` it returns when the run ends, and exits with 0 only when the run passed. New or changed commands wait until you allow them in Herdr; there is no command to allow them. See [Run the checks of a repository](/docs/agents/#run-the-checks-of-a-repository) for the file and [Socket API](/docs/socket-api/#checks) for the fields.
+`verify run` runs the commands of `.herdr/verify.toml` where the task or the pane works, and prints the run as JSON. With `--wait` it returns when the run ends, and exits with 0 only when the run passed. New or changed commands wait until you allow them in Herdr; there is no command to allow them. `verify status` tells whether the last result still holds for the files as they are now, and exits with 0 only when it passed and no file changed since. See [Run the checks of a repository](/docs/agents/#run-the-checks-of-a-repository) for the file and [Socket API](/docs/socket-api/#checks) for the fields.
 
 ## Direct terminal attach
 

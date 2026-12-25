@@ -80,6 +80,16 @@ pub(super) struct Subject {
     pub(super) shared_with: Vec<String>,
 }
 
+impl Subject {
+    /// The work tree as the task found it, when that was recorded.
+    pub(super) fn recorded_start(&self) -> Option<(Store, String)> {
+        match &self.base {
+            Some(TaskBase::Recorded { tree, .. }) => Some((self.store.clone(), tree.clone())),
+            _ => None,
+        }
+    }
+}
+
 impl App {
     /// Starts `changes.*`. Returns false for any other method.
     pub(crate) fn handle_deferred_changes_api_request(
@@ -203,6 +213,16 @@ impl App {
             base: None,
             shared_with: Vec::new(),
         })
+    }
+
+    /// Where a pane works: its location and its directory there.
+    pub(super) fn pane_changes_dir(
+        &self,
+        ws_idx: usize,
+        pane: PaneId,
+    ) -> Option<(Location, String)> {
+        let dir = self.pane_work_tree(ws_idx, pane).ok()?.dir;
+        Some((self.pane_location(ws_idx, pane), dir))
     }
 
     fn pane_location(&self, ws_idx: usize, pane: PaneId) -> Location {
