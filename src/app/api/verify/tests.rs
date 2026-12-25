@@ -708,3 +708,52 @@ async fn checks_wait_for_a_working_agent_whose_folder_is_not_known() {
 
     fixture.await_runs(2);
 }
+
+#[tokio::test]
+async fn a_working_agent_in_a_container_counts_unless_it_is_known_to_be_elsewhere() {
+    let launch = |workdir: Option<&str>| crate::container::ContainerLaunch {
+        reference: crate::container::ContainerRef::Name("scratch".into()),
+        canonical: "scratch".into(),
+        id: "cid".into(),
+        workdir: workdir.map(Into::into),
+        start_dir: None,
+        user: None,
+        shell: ContainerShell::BashOrSh,
+        ssh: None,
+    };
+    for (workdir, reported, counts) in [
+        (None, None, true),
+        (Some("/repo/src"), None, true),
+        (Some("/repo"), Some("/other"), false),
+        (None, Some("/"), false),
+    ] {
+        let mut fixture = fixture(&auto_checks("true"));
+        let pane = fixture.agent_pane();
+        let mut runtime =
+            crate::terminal::TerminalRuntime::test_with_scrollback_bytes(20, 5, 1000, b"");
+        runtime.test_set_in_container(true);
+        if let Some(reported) = reported {
+            runtime.test_set_reported_cwd(reported.into());
+        }
+        let terminal = fixture.app.state.workspaces[0]
+            .terminal_id(pane)
+            .unwrap()
+            .clone();
+        let terminal = fixture.app.state.terminals.get_mut(&terminal).unwrap();
+        terminal.container = Some(launch(workdir));
+        terminal.state = crate::detect::AgentState::Working;
+        fixture.app.state.insert_test_runtime(pane, runtime);
+        let (location, _) = fixture.app.pane_changes_dir(0, pane).unwrap();
+        let place = Place {
+            location,
+            top: "/repo".into(),
+            git_dir: "/repo/.git".into(),
+        };
+
+        assert_eq!(
+            fixture.app.agent_works_in(&place),
+            counts,
+            "workdir {workdir:?}, reported {reported:?}"
+        );
+    }
+}

@@ -259,7 +259,7 @@ impl App {
         }
     }
 
-    fn agent_works_in(&self, place: &Place) -> bool {
+    pub(super) fn agent_works_in(&self, place: &Place) -> bool {
         self.state
             .workspaces
             .iter()
