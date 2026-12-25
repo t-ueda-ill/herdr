@@ -672,3 +672,39 @@ async fn a_status_tells_when_too_many_files_changed_to_name_every_guard() {
 
     assert!(fixture.status().unwrap().guards_truncated);
 }
+
+#[tokio::test]
+async fn a_status_tells_when_too_many_files_changed_since_the_run_to_name_them() {
+    let mut fixture = fixture(&check("test", "true"));
+    fixture.run_allowed();
+    assert!(!fixture.status().unwrap().changed_since_truncated);
+
+    std::fs::create_dir(fixture.repo.join("many")).unwrap();
+    for index in 0..=crate::changes::MAX_FILES {
+        fixture.write(&format!("many/{index}"), "");
+    }
+
+    assert!(fixture.status().unwrap().changed_since_truncated);
+}
+
+#[tokio::test]
+async fn checks_wait_for_a_working_agent_whose_folder_is_not_known() {
+    let mut fixture = fixture(&auto_checks("true"));
+    let other = fixture.app.state.workspaces[0].test_split(ratatui::layout::Direction::Horizontal);
+    fixture.app.state.ensure_test_terminals();
+    let terminal = fixture.app.state.workspaces[0].tabs[0].panes[&other]
+        .attached_terminal_id
+        .clone();
+    fixture.app.state.terminals.get_mut(&terminal).unwrap().cwd = Default::default();
+    fixture.run_allowed();
+    fixture.write("file.txt", "two\n");
+
+    fixture.set_agent(other, crate::detect::AgentState::Working);
+    fixture.agent_stops();
+    assert_eq!(fixture.runs(), 1);
+
+    fixture.set_agent(other, crate::detect::AgentState::Idle);
+    fixture.look_after_quiet();
+
+    fixture.await_runs(2);
+}

@@ -806,8 +806,9 @@ Git は別のユーザーが所有するリポジトリを拒否します。`tru
 `standing` は、そこで終わった検証がなければ `none`、最後の検証のときとファイルが同じなら `current`、
 違えば `outdated` です。合否は表しません。`standing` が `current` で `verify.state` が `passed` のとき、
 合格は有効です。検証したときの内容は 14 日で削除されるので、古い検証では `changed_since` が空のことが
-あります。`guards_changed` は合格の基準のうち `guards_since` から変わったファイルで、`guards_since` の値は
-`changes.list` の `since` と同じです。`guards_truncated` は、変更が多すぎて挙げきれていない可能性を
+あります。`changed_since_truncated` は、変更が多すぎて挙げきれていない可能性を示します。
+`guards_changed` は合格の基準のうち `guards_since` から変わったファイルで、`guards_since` の値は
+`changes.list` の `since` と同じです。`guards_truncated` は、こちらも挙げきれていない可能性を
 示します。取り消された検証と途中で切れた検証は対象にしません。
 
 1 つの作業ツリーで同時に動く検証は 1 つです。重ねて `verify.run` を呼ぶと、終わっていないものを返します。
