@@ -109,7 +109,7 @@ herdr pane read w1:p2 --source recent --lines 50
 | アシスト | `assist.products`、`assist.list`、`assist.start`、`assist.refresh` |
 | タスク | `task.submit`、`task.get`、`task.list`、`task.wait`、`task.cancel`、`task.result` |
 | 変更 | `changes.list`、`changes.diff` |
-| 検証 | `verify.run`、`verify.status`、`verify.get`、`verify.list`、`verify.cancel`、`verify.allow` |
+| 検証 | `verify.run`、`verify.status`、`verify.get`、`verify.list`、`verify.cancel`、`verify.standings`、`verify.allow`、`verify.send_back` |
 | 前提の確認 | `agent.assumptions.ask`、`agent.assumptions.list`、`agent.assumptions.get`、`agent.assumptions.reply` |
 | イベント | `events.subscribe`、`events.wait` |
 | 記録 | `recording.start`、`recording.stop` |
@@ -816,7 +816,21 @@ Git は別のユーザーが所有するリポジトリを拒否します。`tru
 使えない内容なら `verify_invalid` です。Herdr は終わった検証の最新 200 件と、許可したコマンドを
 `verify.json` に残します。実行中の検証は、サーバーが止まると終わります。
 
-`verify.allow` は Herdr のクライアント専用です。このソケットからは `verify_allow_in_tui` を返すので、
+`verify.standings` は、検証したことのある作業ツリーについて、ペインごとにエージェントの作業の合否を返します:
+
+```json
+{"id":"req_4","method":"verify.standings","params":{}}
+{"id":"req_4","result":{"type":"verify_standings","standings":[{"pane_id":"w1:p1","verify_id":"v_3","state":"failed","standing":"current","failed":"test exited with 1"}]}}
+```
+
+このメソッド自体はファイルを比べません。`standing` は、エージェントが最後に止まったときか、最後に `verify.status` で
+尋ねられたときの結果です。その作業ツリーでエージェントが作業している間は `outdated` になります。`sent_back` は不合格を
+差し戻したタスクで、終わるまで入ります。このタスクの `purpose` は `check_failure` です。
+
+`verify.send_back` は Herdr のクライアント専用です。このソケットからは `verify_send_back_in_tui` を返すので、エージェントが
+ユーザーになりすまして送ることはできません。
+
+`verify.allow` も Herdr のクライアント専用です。このソケットからは `verify_allow_in_tui` を返すので、
 エージェントは自分のコマンドを許可できません。保護ホストのペインでは `protected_host` を返します。
 
 ## エージェントビューのクエリ

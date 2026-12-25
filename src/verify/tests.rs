@@ -38,6 +38,7 @@ fn passed() -> Ending {
         state: VerifyState::Passed,
         tree: Some("aa".into()),
         reason: None,
+        guards_changed: false,
     }
 }
 

@@ -30,6 +30,7 @@ impl ClientShellState {
                 .bg(self.config.palette.panel_bg),
         );
         self.assumptions.hits.clear();
+        self.check_marks.hits.clear();
         self.hits = ShellHitMap::default();
         let sidebar = if layout.sidebar.width > 0 {
             layout.sidebar
@@ -465,7 +466,7 @@ impl ClientShellState {
                 &mut self.layout_view_hits,
             );
         }
-        self.assumptions.hits = self.draw_assumption_marks(&mut buffer, false);
+        (self.assumptions.hits, self.check_marks.hits) = self.draw_agent_marks(&mut buffer, false);
         self.layout_hits = cut.clone();
         self.hits.panes = surface
             .panes
@@ -1021,7 +1022,8 @@ impl ClientShellState {
                 &mut self.layout_view_uis,
                 &mut self.layout_view_hits,
             );
-            self.assumptions.hits = self.draw_assumption_marks(&mut composed, true);
+            (self.assumptions.hits, self.check_marks.hits) =
+                self.draw_agent_marks(&mut composed, true);
             layout_parts::render_strips(&mut composed, &cut, &self.config.palette);
             layout_parts::render_dividers(&mut composed, &cut, &self.config.palette);
         }
@@ -1138,6 +1140,8 @@ impl ClientShellState {
                 self.hits.assumptions_max_scroll = rendered.assumptions_max_scroll;
                 self.hits.verify_buttons = rendered.verify_buttons;
                 self.hits.verify_scroll = rendered.verify_scroll;
+                self.hits.check_results_buttons = rendered.check_results_buttons;
+                self.hits.check_results_max_scroll = rendered.check_results_max_scroll;
                 self.hits.overlay_favorite = rendered.favorite;
                 self.hits.overlay_secondary = rendered.secondary;
                 self.hits.open_picker_favorites = rendered.favorite_marks;
@@ -1204,7 +1208,8 @@ impl ClientShellState {
         let mut buffer = frame.to_ratatui_buffer()?;
         // Why only with a sidebar: without one the files cover the rows.
         if layout.sidebar.width > 0 {
-            self.assumptions.hits = self.draw_assumption_marks(&mut buffer, false);
+            (self.assumptions.hits, self.check_marks.hits) =
+                self.draw_agent_marks(&mut buffer, false);
         }
         if layout.files_region.is_some() {
             // Why not after the files: a files menu is clamped to the

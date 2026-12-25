@@ -1,3 +1,5 @@
+mod standing;
+
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
@@ -356,6 +358,7 @@ async fn a_run_cancelled_at_the_last_moment_does_not_pass() {
             state: VerifyState::Passed,
             tree: None,
             reason: None,
+            guards_changed: false,
         },
     });
 

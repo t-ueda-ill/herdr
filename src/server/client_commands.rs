@@ -540,6 +540,8 @@ mod tests {
             "verify.get",
             "verify.list",
             "verify.run",
+            "verify.send_back",
+            "verify.standings",
             "verify.status",
         ] {
             verify_actual.insert(

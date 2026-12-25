@@ -921,7 +921,8 @@ impl ClientShellState {
         if self.overlay.is_none()
             && self.layout_menu.is_none()
             && self.layout_edit.is_none()
-            && self.route_assumptions_mouse(mouse.kind, (mouse.column, mouse.row), outcome)
+            && (self.route_assumptions_mouse(mouse.kind, (mouse.column, mouse.row), outcome)
+                || self.route_check_results_mouse(mouse.kind, (mouse.column, mouse.row), outcome))
         {
             return;
         }
@@ -1674,6 +1675,7 @@ impl ClientShellState {
         if self.route_assist_mouse(mouse.kind, point, outcome)
             || self.route_assumptions_mouse(mouse.kind, point, outcome)
             || self.route_verify_mouse(mouse.kind, point, outcome)
+            || self.route_check_results_mouse(mouse.kind, point, outcome)
             || self.route_recording_mouse(mouse.kind, point, outcome)
         {
             return;

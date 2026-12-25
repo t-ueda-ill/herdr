@@ -1431,6 +1431,10 @@ impl App {
                 return self.handle_verify_cancel(request.id, target);
             }
             Method::VerifyAllow(params) => return self.handle_verify_allow(request.id, params),
+            Method::VerifyStandings(_) => return self.handle_verify_standings(request.id),
+            Method::VerifySendBack(params) => {
+                return self.handle_verify_send_back(request.id, params);
+            }
             Method::AssumptionsList(_) => return self.handle_assumptions_list(request.id),
             Method::AssumptionsGet(target) => {
                 return self.handle_assumptions_get(request.id, target);

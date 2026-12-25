@@ -1,5 +1,7 @@
-//! Starts the checks of a repository that asks for it (`auto = true`) when an
-//! agent stops and files changed since the last run.
+//! Looks at the files when an agent stops: whether the last result still holds,
+//! and whether to run the checks again. They run by themselves in a repository
+//! that asks for it (`auto = true`), and once after a failure the user sent
+//! back.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -84,6 +86,13 @@ impl AutoChecks {
         counts
     }
 
+    /// It may have changed files nobody compared yet.
+    pub(super) fn is_unsettled(&self, terminal: &TerminalId) -> bool {
+        self.worked.contains(terminal)
+            || self.due.contains_key(terminal)
+            || self.looking.contains_key(terminal)
+    }
+
     fn hold(&mut self, terminal: TerminalId) {
         self.held.insert(terminal);
     }
@@ -119,7 +128,7 @@ fn may_be_inside(dir: &str, top: &str) -> bool {
     dir.is_empty() || is_inside(dir, top)
 }
 
-fn is_inside(dir: &str, top: &str) -> bool {
+pub(super) fn is_inside(dir: &str, top: &str) -> bool {
     dir.strip_prefix(top)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || top.ends_with('/'))
 }
@@ -152,23 +161,29 @@ impl App {
         self.verify
             .auto
             .drop_missing(|terminal| terminals.contains_key(terminal), now);
-        for terminal in self.verify.auto.take_due(now) {
+        let due = self.verify.auto.take_due(now);
+        if !due.is_empty() {
+            self.look_again_for_nested();
+        }
+        for terminal in due {
             let Some(pane) = self.terminal_public_pane_id(&terminal) else {
                 continue;
             };
             let Ok((asked, site)) = self.verify_site(None, Some(pane)) else {
                 continue;
             };
+            let evidence = self.verify.table.evidence(&site.location.id);
             // Why first: most panes have no such repository, and a look at
             // their files would be for nothing.
-            if !self.verify.table.has_auto(&site.location.id) {
+            let dir = &site.work_tree.dir;
+            let has_result = evidence.iter().any(|seen| may_be_inside(dir, &seen.top));
+            if !has_result && !self.verify.table.has_auto(&site.location.id) {
                 continue;
             }
             let Ok(permit) = self.directory_read_slots.clone().try_acquire_owned() else {
                 self.verify.auto.due.insert(terminal, now + QUIET);
                 continue;
             };
-            let evidence = self.verify.table.evidence(&site.location.id);
             let look = self.verify.auto.look(&terminal);
             let event_tx = self.event_tx.clone();
             let spawned = crate::thread_spawn::spawn_named("herdr-verify-auto", move || {
@@ -204,12 +219,14 @@ impl App {
             Ok(judged) => *judged,
             Err((code, message)) => {
                 tracing::debug!(code, %message, "checks not started for a stopped agent");
-                return;
+                return self.keep_not_judged(&site);
             }
         };
+        self.keep_judged(&judged);
         // Why no question for commands that are not allowed: nobody asked for
         // this run, and it would come back each time an agent stops.
-        if !judged.definition.auto
+        let answers = self.follows_send_back(judged.latest);
+        if !(judged.definition.auto || answers)
             || !self
                 .verify
                 .table
@@ -237,11 +254,15 @@ impl App {
             None => judged.changed,
         };
         if !wanted {
+            if answers {
+                self.end_send_back(judged.latest);
+            }
             return;
         }
         if self.agent_works_in(&judged.place) {
             return self.verify.auto.hold(terminal);
         }
+        let latest = judged.latest;
         let now = crate::tasks::unix_ms();
         match self
             .verify
@@ -249,6 +270,11 @@ impl App {
             .begin(asked, judged.place, judged.definition, now)
         {
             Begun::Run(id) => {
+                // Why here: a run that is cancelled leaves the failure as the
+                // last result, and it must not start another one.
+                if answers {
+                    self.end_send_back(latest);
+                }
                 self.track_verify(id, site);
                 self.start_verify(id);
                 self.save_verify();

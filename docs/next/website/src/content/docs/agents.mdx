@@ -196,6 +196,25 @@ Choose `Run checks` in a pane's right-click menu, pick `Run the checks` in the c
 
 The first time, and whenever the file changes, Herdr shows the commands and waits for you to allow them. They run with your rights, outside the agent's sandbox. What you allow counts for every worktree of that repository on that host. Only the file is compared: when `just test` itself does something else, Herdr does not ask again.
 
+### See the result and send a failure back
+
+Once checks ran in a work tree, each agent that works there has a mark in the sidebar and on the board:
+
+| Mark | Meaning |
+| --- | --- |
+| `[✓]` | Passed, and nothing changed since |
+| `[*]` | Passed, but [the rules changed too](#tell-when-the-rules-themselves-changed) |
+| `[✗]` | Failed, or files changed while the checks ran |
+| `[~]` | Files changed after the last run, or an agent is working on them |
+| `[…]` | The checks run |
+| `[!]` | The commands wait for you to allow them |
+
+Click the mark to see what each check did and the end of its output. `Check results` in the pane's right-click menu, `Show the check results` in the command palette, and `keys.check_results` open the same screen. On the board, a stopped agent whose checks failed moves to `Needs you`.
+
+Enter sends a failure back to the agent: the command, how it ended, the last 60 lines of its output, and your note if you type one. If the agent is busy, the message waits its turn. When the agent then stops and files changed, Herdr runs the checks once more, also without `auto`. It does not send a second failure back by itself. For an agent over ssh or in a container, Herdr asks for your permission once per connection.
+
+Herdr compares the files when an agent stops and when you open the results, so an edit you make yourself does not change the mark at once.
+
 ### When a result stops counting
 
 A result counts only for the files the checks saw. `herdr verify status --pane "$HERDR_PANE_ID"` compares them with the files as they are now, and exits with 0 only when the last run passed and nothing changed since. A commit does not outdate a result. An edit does, and undoing the edit makes the result count again. Files Git ignores, untracked files over 8 MiB, and installed dependencies are not compared.

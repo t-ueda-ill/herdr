@@ -130,7 +130,7 @@ fn field(item: &mut Assumption, label: Label) -> &mut String {
 ///
 /// Why without control characters: an escape sequence in the agent's file, or
 /// in a reply, could end the paste early and press keys in the agent.
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let spaced = text.replace(char::is_whitespace, " ");
     spaced
         .replace(char::is_control, "")

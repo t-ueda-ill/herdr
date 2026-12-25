@@ -13,7 +13,9 @@ pub(crate) const ACCEPT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Finished tasks kept for `task.get` and `task.list`.
 pub(crate) const FINISHED_TASKS_KEPT: usize = 200;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub(crate) struct TaskId(u64);
 
 impl TaskId {

@@ -153,7 +153,7 @@ impl App {
         Ok(task)
     }
 
-    fn task_response(&self, id: String, task: TaskId) -> String {
+    pub(super) fn task_response(&self, id: String, task: TaskId) -> String {
         match self.task_info(task) {
             Some(task) => encode_success(id, ResponseResult::TaskInfo { task }),
             None => encode_error(id, "task_not_found", "task was dropped"),

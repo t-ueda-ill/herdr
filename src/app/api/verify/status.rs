@@ -99,6 +99,7 @@ impl App {
                     VerifyEvent::Judged {
                         request,
                         respond_to,
+                        site: Box::new(site),
                         judged,
                     },
                 )));

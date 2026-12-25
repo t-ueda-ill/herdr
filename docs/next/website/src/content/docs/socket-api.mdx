@@ -113,7 +113,7 @@ Raw socket method names use dot notation:
 | Assist | `assist.products`, `assist.list`, `assist.start`, `assist.refresh` |
 | Task | `task.submit`, `task.get`, `task.list`, `task.wait`, `task.cancel`, `task.result` |
 | Changes | `changes.list`, `changes.diff` |
-| Checks | `verify.run`, `verify.status`, `verify.get`, `verify.list`, `verify.cancel`, `verify.allow` |
+| Checks | `verify.run`, `verify.status`, `verify.get`, `verify.list`, `verify.cancel`, `verify.standings`, `verify.allow`, `verify.send_back` |
 | Assumptions | `agent.assumptions.ask`, `agent.assumptions.list`, `agent.assumptions.get`, `agent.assumptions.reply` |
 | Events | `events.subscribe`, `events.wait` |
 | Recording | `recording.start`, `recording.stop` |
@@ -902,7 +902,23 @@ error is `verify_not_defined`, and a file Herdr cannot use gives
 `verify_invalid`. Herdr keeps the last 200 finished runs and what the user
 allowed in `verify.json`. A run ends with its server.
 
-`verify.allow` is only for Herdr clients. Over this socket it returns
+`verify.standings` returns how the agent in each pane stands, for every work tree
+that has a run:
+
+```json
+{"id":"req_4","method":"verify.standings","params":{}}
+{"id":"req_4","result":{"type":"verify_standings","standings":[{"pane_id":"w1:p1","verify_id":"v_3","state":"failed","standing":"current","failed":"test exited with 1"}]}}
+```
+
+It compares nothing itself. `standing` is what Herdr saw when an agent last
+stopped or `verify.status` last asked, and `outdated` while an agent works in the
+work tree. `sent_back` names the task that hands the failure back, until it ends.
+The `purpose` of that task is `check_failure`.
+
+`verify.send_back` is only for Herdr clients. Over this socket it returns
+`verify_send_back_in_tui`, so an agent cannot speak in the user's name.
+
+`verify.allow` is only for Herdr clients too. Over this socket it returns
 `verify_allow_in_tui`, so an agent cannot allow its own commands. A pane on a
 protected host returns `protected_host`.
 

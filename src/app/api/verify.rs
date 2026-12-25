@@ -3,6 +3,7 @@
 //! file, take the snapshots and run the commands.
 
 mod auto;
+mod standing;
 mod status;
 
 use std::collections::HashMap;
@@ -62,6 +63,7 @@ pub(crate) enum VerifyEvent {
     Judged {
         request: String,
         respond_to: Sender<String>,
+        site: Box<VerifySite>,
         judged: Result<Box<status::Judged>, Failure>,
     },
     /// The files were compared after an agent stopped.
@@ -72,6 +74,8 @@ pub(crate) enum VerifyEvent {
         site: Box<VerifySite>,
         judged: Result<Box<status::Judged>, Failure>,
     },
+    /// Whether folders are in a repository of their own inside a work tree.
+    Nested(Vec<((String, String), bool)>),
     /// The file was read again after the user allowed it.
     FoundAgain {
         id: VerifyId,
@@ -112,6 +116,8 @@ pub(crate) struct VerifyRuns {
     /// What the server has not told the user yet.
     pub(crate) notices: Vec<VerifyNotice>,
     store: crate::persist::verify::VerifyStore,
+    /// Why a cell: reading the standings asks for what is not known yet.
+    nested: std::cell::RefCell<standing::NestedTrees>,
 }
 
 impl VerifyRuns {
@@ -123,6 +129,7 @@ impl VerifyRuns {
             auto: auto::AutoChecks::default(),
             notices: Vec::new(),
             store,
+            nested: Default::default(),
         }
     }
 
@@ -141,17 +148,23 @@ impl VerifyRuns {
     }
 }
 
-/// Refuses `verify.allow` from the public socket. Why: an agent reaches that
-/// socket through the CLI and would allow its own commands. The user's clients
-/// come through the client endpoint.
+/// Refuses what only the user may do from the public socket. Why: an agent
+/// reaches that socket through the CLI, and would allow its own commands or
+/// speak in the user's name. The user's clients come through the client
+/// endpoint.
 pub(crate) fn public_denial(request: &Request) -> Option<String> {
-    matches!(request.method, Method::VerifyAllow(_)).then(|| {
-        encode_error(
-            request.id.clone(),
+    let (code, message) = match request.method {
+        Method::VerifyAllow(_) => (
             "verify_allow_in_tui",
             "only the user can allow checks, in Herdr itself: choose Run checks in the pane's right-click menu",
-        )
-    })
+        ),
+        Method::VerifySendBack(_) => (
+            "verify_send_back_in_tui",
+            "only the user can send a failure back, in Herdr itself: choose Check results in the pane's right-click menu",
+        ),
+        _ => return None,
+    };
+    Some(encode_error(request.id.clone(), code, message))
 }
 
 fn find(site: &VerifySite) -> Found {
@@ -315,8 +328,13 @@ impl App {
             VerifyEvent::Judged {
                 request,
                 respond_to,
+                site,
                 judged,
             } => {
+                match &judged {
+                    Ok(judged) => self.keep_judged(judged),
+                    Err(_) => self.keep_not_judged(&site),
+                }
                 let _ = respond_to.send(self.verify_status_response(request, judged));
             }
             VerifyEvent::AutoJudged {
@@ -326,6 +344,7 @@ impl App {
                 site,
                 judged,
             } => self.begin_auto_verify((terminal, look), asked, *site, judged),
+            VerifyEvent::Nested(found) => self.keep_nested(found),
             VerifyEvent::FoundAgain { id, found } => self.resume_verify(id, found),
             VerifyEvent::CheckEnded { id, result } => self.verify.table.add_result(id, result),
             VerifyEvent::Ended { id, ending } => {
@@ -427,21 +446,7 @@ impl App {
                     None => names(),
                 },
             ),
-            VerifyState::Failed => {
-                let news = run
-                    .results
-                    .last()
-                    .zip(
-                        run.definition
-                            .checks
-                            .get(run.results.len().saturating_sub(1)),
-                    )
-                    .map(|(result, check)| match result.exit_code {
-                        Some(code) => format!("{} exited with {code}", check.name),
-                        None => format!("{} took too long", check.name),
-                    });
-                ("checks failed", news.unwrap_or_default())
-            }
+            VerifyState::Failed => ("checks failed", run.failure_text().unwrap_or_default()),
             VerifyState::Changed => ("checks passed, but files changed", names()),
             VerifyState::Stopped if run.reason.as_deref() != Some(CANCELLED) => {
                 ("checks stopped", run.reason.clone().unwrap_or_default())
@@ -637,6 +642,7 @@ fn run_checks(
                         state: VerifyState::Failed,
                         tree: Some(before),
                         reason: None,
+                        guards_changed: false,
                     };
                 }
             }
@@ -686,6 +692,7 @@ fn run_checks(
             Some(format!("not checked for changes: {files}")),
         )
     };
+    let mut guards_changed = false;
     let reason = if state == VerifyState::Passed {
         let guards = match since_start(site, &store) {
             Ok(listing) => match definition.guarded(&listing.files) {
@@ -703,6 +710,8 @@ fn run_checks(
                 "could not tell whether files that decide what passes changed: {message}"
             )),
         };
+        // Why also when that is not known: the pass needs a look all the same.
+        guards_changed = guards.is_some();
         let parts: Vec<String> = reason.into_iter().chain(guards).collect();
         (!parts.is_empty()).then(|| parts.join(" · "))
     } else {
@@ -712,6 +721,7 @@ fn run_checks(
         state,
         tree: Some(before),
         reason,
+        guards_changed,
     }
 }
 

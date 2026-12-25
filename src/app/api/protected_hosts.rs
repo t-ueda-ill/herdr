@@ -228,6 +228,7 @@ pub(crate) fn api_refs(method: &Method) -> Vec<ApiRef<'_>> {
         | Method::VerifyList(_)
         | Method::VerifyCancel(_)
         | Method::VerifyAllow(_)
+        | Method::VerifyStandings(_)
         | Method::PaneList(_)
         | Method::PaneCurrent(_)
         | Method::PaneGet(_)
@@ -370,6 +371,7 @@ pub(crate) fn api_refs(method: &Method) -> Vec<ApiRef<'_>> {
         Method::AssumptionsAsk(params) => vec![Pane(&params.pane_id)],
         Method::AssumptionsGet(target) => vec![Task(&target.task_id)],
         Method::AssumptionsReply(params) => vec![Task(&params.task_id)],
+        Method::VerifySendBack(params) => vec![Pane(&params.pane_id)],
         Method::TaskWait(params) => vec![Task(&params.task_id)],
         Method::ChangesList(params) => {
             changes_refs(params.task_id.as_deref(), params.pane_id.as_deref())

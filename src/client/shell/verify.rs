@@ -75,11 +75,24 @@ impl ClientShellState {
         }
     }
 
+    pub(super) fn ask_to_allow(&mut self, run: VerifyInfo) {
+        self.hits.verify_scroll = None;
+        self.overlay = Some(ClientShellOverlay::Verify(ClientVerifyOverlay {
+            run,
+            sending: false,
+            error: None,
+            scroll: 0,
+            width: 0,
+            typed_at: Instant::now(),
+        }));
+    }
+
     pub(super) fn handle_verify_endpoint_result(
         &mut self,
         kind: PendingEndpointKind,
         result: Result<ResponseResult, ClientShellEndpointError>,
     ) {
+        self.check_marks.listing.forget();
         if let PendingEndpointKind::VerifyAllow { verify_id } = &kind {
             // Why: another dialog the user opened meanwhile must stay.
             let Some(ClientShellOverlay::Verify(overlay)) = self.overlay.as_mut() else {
@@ -102,15 +115,7 @@ impl ClientShellState {
         };
         if run.state == VerifyState::Waiting {
             if self.overlay.is_none() {
-                self.hits.verify_scroll = None;
-                self.overlay = Some(ClientShellOverlay::Verify(ClientVerifyOverlay {
-                    run,
-                    sending: false,
-                    error: None,
-                    scroll: 0,
-                    width: 0,
-                    typed_at: Instant::now(),
-                }));
+                self.ask_to_allow(run);
             }
             return;
         }

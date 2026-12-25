@@ -192,7 +192,7 @@ impl App {
 
     /// What lets a message reach the agent of an ssh or container pane: the
     /// user's yes now, or one they gave for this agent on this connection.
-    fn off_host_permit(&self, pane: &str, allowed_now: bool) -> Option<OffHostPermit> {
+    pub(super) fn off_host_permit(&self, pane: &str, allowed_now: bool) -> Option<OffHostPermit> {
         let (ws_idx, pane_id) = self.parse_pane_id(pane)?;
         let terminal = self.state.terminal_id_for_pane(ws_idx, pane_id)?;
         let permit = OffHostPermit {
