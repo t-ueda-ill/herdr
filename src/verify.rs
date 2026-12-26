@@ -4,6 +4,7 @@
 
 pub(crate) mod exec;
 pub(crate) mod place;
+pub(crate) mod send_back;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::api::schema::{ChangedFile, Location, VerifyCheck, VerifyInfo, VerifyState};
+use crate::tasks::TaskId;
 use crate::terminal::TerminalId;
 
 pub(crate) const DEFINITION_PATH: &str = ".herdr/verify.toml";
@@ -106,18 +108,22 @@ impl Definition {
     /// The files among `files` that decide what passing means. The definition
     /// itself is always one of them.
     pub(crate) fn guarded(&self, files: &[ChangedFile]) -> Vec<String> {
-        let is_guarded = |path: &String| {
-            path == DEFINITION_PATH
-                || self.guards.iter().any(|guard| {
-                    path.strip_prefix(guard.as_str())
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-                })
-        };
         files
             .iter()
-            .filter(|file| is_guarded(&file.path) || file.old_path.as_ref().is_some_and(is_guarded))
+            .filter(|file| {
+                self.is_guard(&file.path)
+                    || file.old_path.as_ref().is_some_and(|old| self.is_guard(old))
+            })
             .map(|file| file.path.clone())
             .collect()
+    }
+
+    pub(crate) fn is_guard(&self, path: &str) -> bool {
+        path == DEFINITION_PATH
+            || self.guards.iter().any(|guard| {
+                path.strip_prefix(guard.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
     }
 
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {
@@ -259,6 +265,35 @@ pub(crate) struct Run {
     pub(crate) created_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) finished_at_ms: Option<u64>,
+    /// It passed, but files that decide what passes changed.
+    #[serde(default)]
+    pub(crate) guards_changed: bool,
+    /// It passed, but whether such files changed could not be told.
+    #[serde(default)]
+    pub(crate) guards_unknown: bool,
+    /// Files changed since, as far as Herdr looked.
+    #[serde(default)]
+    pub(crate) outdated: bool,
+    /// The task that handed the failure back to an agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) sent_back: Option<TaskId>,
+}
+
+impl Run {
+    /// The check that failed and what it did.
+    pub(crate) fn failure(&self) -> Option<(&Check, &CheckResult)> {
+        let result = self.results.last().filter(|result| !result.passed())?;
+        Some((self.definition.checks.get(self.results.len() - 1)?, result))
+    }
+
+    /// `test exited with 1`.
+    pub(crate) fn failure_text(&self) -> Option<String> {
+        self.failure()
+            .map(|(check, result)| match result.exit_code {
+                Some(code) => format!("{} exited with {code}", check.name),
+                None => format!("{} took too long", check.name),
+            })
+    }
 }
 
 /// Commands the user allowed, for every work tree of one repository.
@@ -281,6 +316,8 @@ pub(crate) struct Ending {
     pub(crate) state: VerifyState,
     pub(crate) tree: Option<String>,
     pub(crate) reason: Option<String>,
+    pub(crate) guards_changed: bool,
+    pub(crate) guards_unknown: bool,
 }
 
 impl Ending {
@@ -289,6 +326,8 @@ impl Ending {
             state: VerifyState::Stopped,
             tree: None,
             reason: Some(reason.into()),
+            guards_changed: false,
+            guards_unknown: false,
         }
     }
 }
@@ -389,6 +428,33 @@ impl VerifyTable {
             .collect()
     }
 
+    /// The run that speaks for a work tree: the one under way, else the last
+    /// that saw its files. `is_there` tells whether a run is of that tree.
+    pub(crate) fn standing(&self, is_there: impl Fn(&Run) -> bool) -> Option<&Run> {
+        let mut last = None;
+        for run in self.runs.iter().rev().filter(|run| is_there(run)) {
+            if !run.state.is_finished() {
+                return Some(run);
+            }
+            if last.is_none() && run.tree.is_some() {
+                last = Some(run);
+            }
+        }
+        last
+    }
+
+    /// Keeps what a look at the files told. True when that is news.
+    pub(crate) fn set_outdated(&mut self, id: VerifyId, outdated: bool) -> bool {
+        self.get_mut(id)
+            .is_some_and(|run| std::mem::replace(&mut run.outdated, outdated) != outdated)
+    }
+
+    pub(crate) fn set_sent_back(&mut self, id: VerifyId, task: Option<TaskId>) {
+        if let Some(run) = self.get_mut(id) {
+            run.sent_back = task;
+        }
+    }
+
     /// Whether any repository on `location` may start its checks by itself.
     pub(crate) fn has_auto(&self, location: &str) -> bool {
         self.approvals
@@ -437,6 +503,10 @@ impl VerifyTable {
             reason: None,
             created_at_ms: unix_ms,
             finished_at_ms: None,
+            guards_changed: false,
+            guards_unknown: false,
+            outdated: false,
+            sent_back: None,
         });
         if allowed {
             Begun::Run(id)
@@ -516,6 +586,8 @@ impl VerifyTable {
         run.state = ending.state;
         run.tree = ending.tree;
         run.reason = ending.reason;
+        run.guards_changed = ending.guards_changed;
+        run.guards_unknown = ending.guards_unknown;
         run.finished_at_ms = Some(unix_ms);
         let finished = self
             .runs

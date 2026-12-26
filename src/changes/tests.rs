@@ -740,6 +740,64 @@ fn a_name_that_is_not_utf8_is_named_as_not_compared() {
     }
 }
 
+// Why not macOS: its file systems refuse such names.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_renamed_to_a_name_that_is_not_utf8_is_named_by_both_names() {
+    use std::os::unix::ffi::OsStrExt as _;
+    for backend in Backend::all() {
+        let repo = Repo::with_commit();
+        let new = repo.0.join(std::ffi::OsStr::from_bytes(b"bad-\xff"));
+        std::fs::rename(repo.path("kept.txt"), new).unwrap();
+
+        let list = backend.list(repo.dir(), None).unwrap();
+
+        assert_eq!(list.files, []);
+        assert_eq!(list.not_compared, ["bad-\u{fffd}", "kept.txt"]);
+    }
+}
+
+#[test]
+fn an_edit_git_was_told_to_overlook_is_listed() {
+    for backend in Backend::all() {
+        for flags in [
+            &["--assume-unchanged"][..],
+            &["--skip-worktree"],
+            &["--assume-unchanged", "--skip-worktree"],
+        ] {
+            let repo = Repo::with_commit();
+            let base = backend.snapshot(repo.dir()).unwrap();
+            for flag in flags {
+                repo.git(&["update-index", flag, "kept.txt"]);
+            }
+            let marks = repo.git(&["ls-files", "-v"]);
+            repo.write("kept.txt", "one\nmore\n");
+
+            let list = backend.list(repo.dir(), Some(&base.tree)).unwrap();
+
+            assert_eq!(
+                summary(&list),
+                [("kept.txt", ChangedFileStatus::Modified, Some(1), Some(0))],
+                "{flags:?}"
+            );
+            assert_eq!(repo.git(&["ls-files", "-v"]), marks);
+        }
+    }
+}
+
+#[test]
+fn a_file_left_out_of_a_sparse_checkout_is_not_listed_as_deleted() {
+    for backend in Backend::all() {
+        let repo = Repo::with_commit();
+        repo.git(&["update-index", "--skip-worktree", "kept.txt"]);
+        std::fs::remove_file(repo.path("kept.txt")).unwrap();
+
+        let list = backend.list(repo.dir(), None).unwrap();
+
+        assert_eq!(list.files, []);
+    }
+}
+
 /// Git trusts size and times of a file unless the index is as old as the file.
 #[test]
 fn an_edit_of_the_same_size_in_the_second_of_the_last_commit_is_listed() {

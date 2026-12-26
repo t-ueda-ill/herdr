@@ -387,6 +387,7 @@ impl Session<'_> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(failure(error)),
         }
+        self.look_at_every_file()?;
         // Why not `add -u`: it runs `git status` in every submodule, with the
         // submodule's own config.
         let changed = self.git_ok(&["ls-files", "--modified", "--deleted", "-z"], None)?;
@@ -421,6 +422,41 @@ impl Session<'_> {
         }
         let tree = line(&self.git_ok(&["write-tree"], None)?);
         Ok((tree, left_out))
+    }
+
+    /// Clears the marks in our copy of the index that make Git overlook edits.
+    fn look_at_every_file(&self) -> Result<(), Failure> {
+        let tagged = self.git_ok(&["ls-files", "-v", "-z"], None)?;
+        let mut unchanged = Vec::new();
+        let mut skipped = Vec::new();
+        for entry in tagged.split(|byte| *byte == 0) {
+            let [tag, b' ', name @ ..] = entry else {
+                continue;
+            };
+            if tag.is_ascii_lowercase() {
+                unchanged.extend_from_slice(name);
+                unchanged.push(0);
+            }
+            // Why not a missing one: a sparse checkout left it out, and it
+            // would be listed as deleted.
+            if tag.eq_ignore_ascii_case(&b'S')
+                && std::fs::symlink_metadata(Path::new(&self.repository.top).join(path_of(name)))
+                    .is_ok()
+            {
+                skipped.extend_from_slice(name);
+                skipped.push(0);
+            }
+        }
+        // Why two calls: Git clears only one kind of mark at a time.
+        for (clear, names) in [
+            ("--no-assume-unchanged", unchanged),
+            ("--no-skip-worktree", skipped),
+        ] {
+            if !names.is_empty() {
+                self.git_ok(&["update-index", clear, "-z", "--stdin"], Some(names))?;
+            }
+        }
+        Ok(())
     }
 
     /// Files in `base` that Git no longer lists but that still exist, as when

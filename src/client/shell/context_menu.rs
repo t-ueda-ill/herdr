@@ -99,6 +99,7 @@ impl ClientContextMenuOverlay {
                 offers_ask_ai,
                 offers_assumptions,
                 offers_checks,
+                offers_check_results,
                 offers_send_latest,
                 ..
             } => {
@@ -121,6 +122,12 @@ impl ClientContextMenuOverlay {
                 }
                 if *offers_checks {
                     items.push(item(super::verify::RUN_LABEL, Action::RunChecks));
+                }
+                if *offers_check_results {
+                    items.push(item(
+                        super::check_results::RESULTS_LABEL,
+                        Action::CheckResults,
+                    ));
                 }
                 if *offers_ask_ai {
                     items.push(item(super::assists::ASK_AI_LABEL, Action::AskAi));
@@ -236,6 +243,7 @@ impl ClientShellState {
         let (offers_ask_ai, offers_send_latest) = self.assist_menu_offers(&pane_id);
         let offers_assumptions = self.offers_assumptions(&pane_id);
         let offers_checks = self.offers_checks();
+        let offers_check_results = self.offers_check_results(&pane_id);
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Pane {
                 pane_id,
@@ -245,6 +253,7 @@ impl ClientShellState {
                 right_click_passthrough,
                 offers_assumptions,
                 offers_checks,
+                offers_check_results,
                 offers_ask_ai,
                 offers_send_latest,
             },
@@ -542,6 +551,7 @@ impl ClientShellState {
             ),
             ClientContextMenuAction::CheckAssumptions => self.check_assumptions(pane_id, outcome),
             ClientContextMenuAction::RunChecks => self.run_checks(pane_id, outcome),
+            ClientContextMenuAction::CheckResults => self.show_check_results(pane_id, outcome),
             ClientContextMenuAction::AskAi => self.begin_assist(pane_id, outcome),
             ClientContextMenuAction::SendLatestToAssist => {
                 self.send_latest_to_assist(pane_id, outcome);

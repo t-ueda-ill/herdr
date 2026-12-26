@@ -250,11 +250,17 @@ impl App {
             .map(|(index, _)| self.workspace_info(index))
             .map(|info| (info.workspace_id, info.label))
             .collect();
+        let standings = self
+            .pane_standings()
+            .into_iter()
+            .map(|standing| (standing.pane_id.clone(), standing))
+            .collect();
         let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE"));
         let content = board::board(&board::BoardFacts {
             agents: &agents,
             tasks: &tasks,
             spaces: &spaces,
+            standings: &standings,
             home: home.as_deref().ok(),
             now_ms,
         });

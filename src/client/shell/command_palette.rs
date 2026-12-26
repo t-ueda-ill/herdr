@@ -131,6 +131,11 @@ fn actions(keybinds: &crate::config::Keybinds) -> Vec<(&'static str, A, String)>
             label(&keybinds.check_assumptions),
         ),
         ("Run the checks", A::RunChecks, label(&keybinds.run_checks)),
+        (
+            "Show the check results",
+            A::CheckResults,
+            label(&keybinds.check_results),
+        ),
         ("Clipboard memo", A::Memo, label(&keybinds.memo)),
         (
             "Record the pane",

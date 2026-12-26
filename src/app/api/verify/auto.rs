@@ -1,5 +1,7 @@
-//! Starts the checks of a repository that asks for it (`auto = true`) when an
-//! agent stops and files changed since the last run.
+//! Looks at the files when an agent stops: whether the last result still holds,
+//! and whether to run the checks again. They run by themselves in a repository
+//! that asks for it (`auto = true`), and once after a failure the user sent
+//! back.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -84,6 +86,18 @@ impl AutoChecks {
         counts
     }
 
+    /// It may have changed files nobody compared yet.
+    pub(in crate::app::api) fn is_unsettled(&self, terminal: &TerminalId) -> bool {
+        self.worked.contains(terminal)
+            || self.due.contains_key(terminal)
+            || self.looking.contains_key(terminal)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn is_looking(&self) -> bool {
+        !self.looking.is_empty()
+    }
+
     fn hold(&mut self, terminal: TerminalId) {
         self.held.insert(terminal);
     }
@@ -119,7 +133,7 @@ fn may_be_inside(dir: &str, top: &str) -> bool {
     dir.is_empty() || is_inside(dir, top)
 }
 
-fn is_inside(dir: &str, top: &str) -> bool {
+pub(super) fn is_inside(dir: &str, top: &str) -> bool {
     dir.strip_prefix(top)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || top.ends_with('/'))
 }
@@ -152,41 +166,60 @@ impl App {
         self.verify
             .auto
             .drop_missing(|terminal| terminals.contains_key(terminal), now);
-        for terminal in self.verify.auto.take_due(now) {
-            let Some(pane) = self.terminal_public_pane_id(&terminal) else {
-                continue;
-            };
-            let Ok((asked, site)) = self.verify_site(None, Some(pane)) else {
-                continue;
-            };
-            // Why first: most panes have no such repository, and a look at
-            // their files would be for nothing.
-            if !self.verify.table.has_auto(&site.location.id) {
-                continue;
-            }
-            let Ok(permit) = self.directory_read_slots.clone().try_acquire_owned() else {
-                self.verify.auto.due.insert(terminal, now + QUIET);
-                continue;
-            };
-            let evidence = self.verify.table.evidence(&site.location.id);
-            let look = self.verify.auto.look(&terminal);
-            let event_tx = self.event_tx.clone();
-            let spawned = crate::thread_spawn::spawn_named("herdr-verify-auto", move || {
-                let _permit = permit;
-                let judged = status::judge(&site, &evidence).map(Box::new);
-                let _ = event_tx.blocking_send(crate::events::AppEvent::Verify(Box::new(
-                    VerifyEvent::AutoJudged {
-                        terminal,
-                        look,
-                        asked,
-                        site: Box::new(site),
-                        judged,
-                    },
-                )));
-            });
-            if let Err(err) = spawned {
-                tracing::warn!(err = %err, "failed to spawn verify thread");
-            }
+        self.verify
+            .remote
+            .retain(|terminal, _| terminals.contains_key(terminal));
+        self.verify
+            .allowed
+            .retain(|terminal, _| terminals.contains_key(terminal));
+        let due = self.verify.auto.take_due(now);
+        if !due.is_empty() {
+            self.look_again_for_nested();
+        }
+        for terminal in due {
+            self.look_at_files(terminal, now);
+        }
+    }
+
+    /// Compares the files of an agent that stopped, on a worker.
+    fn look_at_files(&mut self, terminal: TerminalId, now: Instant) {
+        let Some(pane) = self.terminal_public_pane_id(&terminal) else {
+            return;
+        };
+        let Ok((asked, site)) = self.verify_site(None, Some(pane)) else {
+            return self.settle_send_backs(&terminal);
+        };
+        let evidence = self.verify.table.evidence(&site.location.id);
+        // Why first: most panes have no such repository, and a look at their
+        // files would be for nothing.
+        let dir = &site.work_tree.dir;
+        let has_result = evidence.iter().any(|seen| may_be_inside(dir, &seen.top));
+        if !has_result && !self.verify.table.has_auto(&site.location.id) {
+            return self.settle_send_backs(&terminal);
+        }
+        let Ok(permit) = self.directory_read_slots.clone().try_acquire_owned() else {
+            self.verify.auto.due.insert(terminal, now + QUIET);
+            return;
+        };
+        let look = self.verify.auto.look(&terminal);
+        let event_tx = self.event_tx.clone();
+        let looked_at = terminal.clone();
+        let spawned = crate::thread_spawn::spawn_named("herdr-verify-auto", move || {
+            let _permit = permit;
+            let judged = status::judge(&site, &evidence).map(Box::new);
+            let _ = event_tx.blocking_send(crate::events::AppEvent::Verify(Box::new(
+                VerifyEvent::AutoJudged {
+                    terminal,
+                    look,
+                    asked,
+                    site: Box::new(site),
+                    judged,
+                },
+            )));
+        });
+        if let Err(err) = spawned {
+            tracing::warn!(err = %err, "failed to spawn verify thread");
+            self.verify.auto.due.insert(looked_at, now + QUIET);
         }
     }
 
@@ -204,17 +237,24 @@ impl App {
             Ok(judged) => *judged,
             Err((code, message)) => {
                 tracing::debug!(code, %message, "checks not started for a stopped agent");
-                return;
+                let run = self.keep_not_judged(&site);
+                if self.follows_send_back(run) {
+                    self.end_send_back(run);
+                }
+                return self.settle_send_backs(&terminal);
             }
         };
+        self.keep_judged(&site, &judged);
+        self.settle_send_backs(&terminal);
+        let answers = self.follows_send_back(judged.latest);
+        let allowed = self
+            .verify
+            .table
+            .is_allowed(&judged.place, &judged.definition);
         // Why no question for commands that are not allowed: nobody asked for
-        // this run, and it would come back each time an agent stops.
-        if !judged.definition.auto
-            || !self
-                .verify
-                .table
-                .is_allowed(&judged.place, &judged.definition)
-        {
+        // this run, and it would come back each time an agent stops. After a
+        // failure the user sent back they wait for the result, and it comes once.
+        if !(answers || judged.definition.auto && allowed) {
             return;
         }
         let latest = self
@@ -237,11 +277,15 @@ impl App {
             None => judged.changed,
         };
         if !wanted {
+            if answers {
+                self.end_send_back(judged.latest);
+            }
             return;
         }
         if self.agent_works_in(&judged.place) {
             return self.verify.auto.hold(terminal);
         }
+        let latest = judged.latest;
         let now = crate::tasks::unix_ms();
         match self
             .verify
@@ -249,11 +293,22 @@ impl App {
             .begin(asked, judged.place, judged.definition, now)
         {
             Begun::Run(id) => {
+                // Why here: a run that is cancelled leaves the failure as the
+                // last result, and it must not start another one.
+                if answers {
+                    self.end_send_back(latest);
+                }
                 self.track_verify(id, site);
                 self.start_verify(id);
                 self.save_verify();
             }
-            Begun::Existing(_) | Begun::Busy | Begun::Waiting(_) => {
+            Begun::Waiting(id) => {
+                self.end_send_back(latest);
+                self.track_verify(id, site);
+                self.note_verify(id);
+                self.save_verify();
+            }
+            Begun::Existing(_) | Begun::Busy => {
                 self.verify.auto.hold(terminal);
             }
         }

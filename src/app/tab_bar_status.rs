@@ -292,7 +292,7 @@ enum ControlSequenceState {
     StString,
 }
 
-fn strip_terminal_control_sequences(value: &[u8]) -> Vec<u8> {
+pub(crate) fn strip_terminal_control_sequences(value: &[u8]) -> Vec<u8> {
     use ControlSequenceState::*;
 
     let mut output = Vec::with_capacity(value.len());

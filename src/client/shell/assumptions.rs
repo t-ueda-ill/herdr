@@ -18,7 +18,7 @@ use crate::api::schema::{
 pub(super) const CHECK_LABEL: &str = "Check assumptions";
 const ASK_METHOD: &str = "agent.assumptions.ask";
 const LIST_METHOD: &str = "agent.assumptions.list";
-const OFF_HOST_CODE: &str = "agent_off_host_undeclared";
+pub(super) const OFF_HOST_CODE: &str = "agent_off_host_undeclared";
 /// Every mark is this wide, so a row does not move when its mark changes.
 const MARK_WIDTH: u16 = 3;
 /// A mark and the blank cell before it.
@@ -27,7 +27,7 @@ pub(super) const MARK_ROOM: u16 = MARK_WIDTH + 1;
 /// hide which agent it belongs to.
 const MIN_ROW_WIDTH: u16 = 12;
 /// How often to look again while an agent works on its answer.
-const WAIT_INTERVAL: Duration = Duration::from_secs(1);
+pub(super) const WAIT_INTERVAL: Duration = Duration::from_secs(1);
 /// How often to look when nothing is awaited. Why at all: another client's
 /// question or reply can leave every agent's state as it was.
 const IDLE_INTERVAL: Duration = Duration::from_secs(10);
@@ -40,6 +40,65 @@ struct Draft {
     replies: Vec<Option<AssumptionReply>>,
 }
 
+/// When something about the agents was listed last, and what they did then.
+#[derive(Debug, Default)]
+pub(super) struct AgentListing {
+    at: Option<Instant>,
+    agents: Vec<(String, crate::api::schema::AgentStatus)>,
+    /// When what the agents do was last found different.
+    changed_at: Option<Instant>,
+}
+
+impl AgentListing {
+    pub(super) fn agents(
+        snapshot: &ClientShellSnapshot,
+    ) -> Vec<(String, crate::api::schema::AgentStatus)> {
+        snapshot
+            .agents
+            .iter()
+            .map(|agent| (agent.pane_id.clone(), agent.agent_status))
+            .collect()
+    }
+
+    pub(super) fn is_due(
+        &self,
+        now: Instant,
+        agents: &[(String, crate::api::schema::AgentStatus)],
+        waits: bool,
+    ) -> bool {
+        let Some(at) = self.at else {
+            return true;
+        };
+        let interval = if waits { WAIT_INTERVAL } else { IDLE_INTERVAL };
+        self.agents != agents || !agents.is_empty() && now.saturating_duration_since(at) >= interval
+    }
+
+    pub(super) fn listed(
+        &mut self,
+        now: Instant,
+        agents: Vec<(String, crate::api::schema::AgentStatus)>,
+    ) {
+        if self.agents != agents {
+            self.changed_at = Some(now);
+        }
+        self.at = Some(now);
+        self.agents = agents;
+    }
+
+    pub(super) fn changed_within(&self, now: Instant, span: Duration) -> bool {
+        self.changed_at
+            .is_some_and(|at| now.saturating_duration_since(at) < span)
+    }
+
+    /// Lists again at the next chance.
+    pub(super) fn forget(&mut self) {
+        self.at = None;
+    }
+}
+
+/// Marks and the panes of their agents.
+pub(super) type MarkHits = Vec<(Rect, String)>;
+
 /// The questions of the active server.
 #[derive(Debug, Default)]
 pub(super) struct AssumptionMarks {
@@ -47,9 +106,7 @@ pub(super) struct AssumptionMarks {
     /// Replies the user has not sent, by task, so closing the screen to look
     /// at the agent, or another server, does not lose them.
     drafts: HashMap<(ClientEndpointId, String), Draft>,
-    listed_at: Option<Instant>,
-    /// The agents' states at the last listing.
-    seen_agents: Vec<(String, crate::api::schema::AgentStatus)>,
+    listing: AgentListing,
     /// Where the marks are drawn.
     pub(super) hits: Vec<(Rect, String)>,
 }
@@ -157,9 +214,23 @@ fn card_agent(id: &str) -> Option<&str> {
     (!is_task).then_some(id)
 }
 
-/// How many cells at the end of the one-row card `id` its mark takes.
-pub(super) fn card_mark_room(room: u16, id: &str) -> u16 {
-    card_agent(id).map_or(0, |_| room)
+/// The cells one-row cards leave for the marks of their agents.
+#[derive(Debug, Clone, Default)]
+pub(super) struct MarkRoom {
+    /// For the mark every agent of a server that asks has.
+    cells: u16,
+    /// Agents that have the mark of their checks too.
+    checked: HashSet<String>,
+}
+
+impl MarkRoom {
+    pub(super) fn of_card(&self, id: &str) -> u16 {
+        match card_agent(id) {
+            Some(pane) if self.checked.contains(pane) => self.cells + MARK_ROOM,
+            Some(_) => self.cells,
+            None => 0,
+        }
+    }
 }
 
 impl ClientShellState {
@@ -187,12 +258,20 @@ impl ClientShellState {
             .collect()
     }
 
-    /// The room the board's one-row cards leave for marks.
-    pub(super) fn reserve_board_marks(&mut self) {
-        let room = if self.endpoint_advertises_method(ASK_METHOD) {
+    /// The cells the mark that asks an agent takes.
+    fn asks_room(&self) -> u16 {
+        if self.endpoint_advertises_method(ASK_METHOD) {
             MARK_ROOM
         } else {
             0
+        }
+    }
+
+    /// The room the board's one-row cards leave for marks.
+    pub(super) fn reserve_board_marks(&mut self) {
+        let room = MarkRoom {
+            cells: self.asks_room(),
+            checked: self.check_marks.by_pane.keys().cloned().collect(),
         };
         self.layout_view_uis
             .entry(crate::screen_layout::model::SERVER_BOARD_VIEW.into())
@@ -203,14 +282,16 @@ impl ClientShellState {
     /// Draws a mark on every agent row and agent card that was just drawn.
     /// Why from the places a click lands: every list and board records them,
     /// so a new one gets its marks without knowing them.
-    /// Returns where they are.
-    pub(super) fn draw_assumption_marks(
+    /// Returns where they are, and where those of the checks are.
+    pub(super) fn draw_agent_marks(
         &self,
         buffer: &mut Buffer,
         overlay_only: bool,
-    ) -> Vec<(Rect, String)> {
-        let mut placed: Vec<(Rect, String)> = Vec::new();
-        if self.endpoint_advertises_method(ASK_METHOD) {
+    ) -> (MarkHits, MarkHits) {
+        // With the width of the row or card each is on.
+        let mut placed: Vec<(Rect, String, u16)> = Vec::new();
+        let asks_room = self.asks_room();
+        if asks_room > 0 || !self.check_marks.by_pane.is_empty() {
             let agents = self.assumption_agents();
             if !overlay_only {
                 let rows = self
@@ -228,19 +309,24 @@ impl ClientShellState {
                 for (rect, pane) in rows {
                     if rect.width >= MIN_ROW_WIDTH && agents.contains(pane.as_str()) {
                         let x = rect.right() - MARK_ROOM;
-                        placed.push((Rect::new(x, rect.y, MARK_ROOM, 1), pane.clone()));
+                        let mark = Rect::new(x, rect.y, MARK_ROOM, 1);
+                        placed.push((mark, pane.clone(), rect.width));
                     }
                 }
             }
             for hit in &self.layout_view_hits {
                 if let Some((rect, pane)) = card_mark(hit) {
                     if agents.contains(pane) {
-                        placed.push((rect, pane.to_string()));
+                        placed.push((rect, pane.to_string(), hit.rect.width));
                     }
                 }
             }
         }
-        for (rect, pane) in &placed {
+        let checks = self.draw_check_marks(buffer, &placed, asks_room);
+        if asks_room == 0 {
+            return (MarkHits::new(), checks);
+        }
+        for (rect, pane, _) in &placed {
             let (text, style) = mark(self.assumptions.by_pane.get(pane), &self.config.palette);
             let blank = rect.width - MARK_WIDTH;
             super::render::put_text(
@@ -252,7 +338,11 @@ impl ClientShellState {
                 style,
             );
         }
-        placed
+        let asks = placed
+            .into_iter()
+            .map(|(rect, pane, _)| (rect, pane))
+            .collect();
+        (asks, checks)
     }
 
     pub(super) fn reset_assumptions(&mut self) {
@@ -269,29 +359,16 @@ impl ClientShellState {
         if !self.endpoint_advertises(&endpoint_id, LIST_METHOD) {
             return;
         }
-        let Some(snapshot) = self.snapshot.as_deref() else {
+        let Some(agents) = self.snapshot.as_deref().map(AgentListing::agents) else {
             return;
         };
-        let agents = snapshot
-            .agents
-            .iter()
-            .map(|agent| (agent.pane_id.clone(), agent.agent_status))
-            .collect::<Vec<_>>();
         let waits = self.assumptions.by_pane.values().any(|info| {
             matches!(
                 info.state,
                 AssumptionsState::Asking | AssumptionsState::NeedsInput
             )
         });
-        let due = match self.assumptions.listed_at {
-            None => true,
-            Some(at) => {
-                let interval = if waits { WAIT_INTERVAL } else { IDLE_INTERVAL };
-                self.assumptions.seen_agents != agents
-                    || !agents.is_empty() && now.saturating_duration_since(at) >= interval
-            }
-        };
-        if due
+        if self.assumptions.listing.is_due(now, &agents, waits)
             && self.query_endpoint(
                 &endpoint_id,
                 Method::AssumptionsList(EmptyParams::default()),
@@ -299,8 +376,7 @@ impl ClientShellState {
                 outcome,
             )
         {
-            self.assumptions.listed_at = Some(now);
-            self.assumptions.seen_agents = agents;
+            self.assumptions.listing.listed(now, agents);
         }
     }
 
@@ -365,9 +441,9 @@ impl ClientShellState {
         }
     }
 
-    fn show_assumptions(&mut self, pane_id: String, page: AssumptionsPage) {
-        let agent = self
-            .snapshot
+    /// The agent as its row names it.
+    pub(super) fn agent_title(&self, pane_id: &str) -> String {
+        self.snapshot
             .as_deref()
             .and_then(|snapshot| {
                 let agent = snapshot.agents.iter().find(|it| it.pane_id == pane_id)?;
@@ -377,7 +453,17 @@ impl ClientShellState {
                     .or_else(|| agent.name.clone())
                     .or_else(|| agent.agent.clone())
             })
-            .unwrap_or_else(|| "agent".into());
+            .unwrap_or_else(|| "agent".into())
+    }
+
+    /// Whether something is drawn over the marks at `point`.
+    pub(super) fn marks_are_covered(&self, point: (u16, u16)) -> bool {
+        super::contains(self.hits.notification_toast, point)
+            || self.investigation().is_some_and(|tab| tab.dialog.is_some())
+    }
+
+    fn show_assumptions(&mut self, pane_id: String, page: AssumptionsPage) {
+        let agent = self.agent_title(&pane_id);
         self.overlay = Some(ClientShellOverlay::Assumptions(ClientAssumptionsOverlay {
             pane_id,
             agent,
@@ -709,11 +795,8 @@ impl ClientShellState {
     ) -> bool {
         match self.overlay.as_ref() {
             Some(ClientShellOverlay::Assumptions(_)) => {}
-            // Why not under a toast or while the files show a menu: both are
-            // drawn over the marks.
             None if kind == MouseEventKind::Down(MouseButton::Left)
-                && !super::contains(self.hits.notification_toast, point)
-                && self.investigation().is_none_or(|tab| tab.dialog.is_none()) =>
+                && !self.marks_are_covered(point) =>
             {
                 let pane = self
                     .assumptions

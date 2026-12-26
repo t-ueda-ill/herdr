@@ -38,6 +38,8 @@ fn passed() -> Ending {
         state: VerifyState::Passed,
         tree: Some("aa".into()),
         reason: None,
+        guards_changed: false,
+        guards_unknown: false,
     }
 }
 
@@ -412,11 +414,15 @@ mod running {
     use crate::offhost::PaneEnvironment;
 
     fn check(command: &str, timeout: Duration) -> Outcome {
+        check_with("sh", command, timeout)
+    }
+
+    fn check_with(shell: &str, command: &str, timeout: Duration) -> Outcome {
         let dir = std::env::temp_dir();
         let site = Site {
             environment: None,
             dir: dir.to_str().unwrap(),
-            shell: "sh",
+            shell,
         };
         run_check(
             &Programs::system(),
@@ -444,6 +450,16 @@ mod running {
         assert_eq!(result.exit_code, Some(7));
         assert_eq!(&*result.output, "out\nerr\n");
         assert!(!result.passed());
+    }
+
+    #[test]
+    fn bash_adds_nothing_of_its_own_to_the_output() {
+        let command = "f() { echo \"$1\"; }\nsleep 0 & wait\nf out # done\nexit 7";
+
+        let result = ended(check_with("bash", command, LONG));
+
+        assert_eq!(result.exit_code, Some(7));
+        assert_eq!(&*result.output, "out\n");
     }
 
     #[test]
