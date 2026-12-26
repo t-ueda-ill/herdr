@@ -60,6 +60,7 @@ pub(super) fn judge(site: &VerifySite, evidence: &[Evidence]) -> Result<Judged, 
     Ok(Judged {
         guards_changed: definition.guarded(&start.files),
         guards_truncated: start.truncated
+            || start.base_lost
             || start
                 .not_compared
                 .iter()

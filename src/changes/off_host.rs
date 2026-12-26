@@ -153,12 +153,35 @@ if [ -f "$gitdir/index" ]; then
   # newer, so a new time hides an edit of the same size.
   cp -p "$gitdir/index" "$index" 2>/dev/null || fail "cannot read the index"
 fi
+cd "$top" || fail "cannot enter $top"
+# Prints the names of the files whose mark in the index is one of $1.
+# Why not a missing one with `S`: a sparse checkout left it out, and it would be
+# listed as deleted.
+marked() {{
+  s ls-files -v -z | xargs -0 sh -c '
+    want=$1; shift
+    for f; do
+      case "$want${{f%% *}}" in
+        unchanged[hsm]) ;;
+        skipped[Ss]) [ -e "./${{f#* }}" ] || [ -L "./${{f#* }}" ] || continue ;;
+        *) continue ;;
+      esac
+      printf "%s\0" "${{f#* }}"
+    done
+    :' sh "$1"
+}}
+# Clears the marks in our copy of the index that make Git overlook edits.
+# Why two calls: Git clears only one kind of mark at a time.
+if s ls-files -v | grep -q '^[hsmS] '; then
+  message=$(marked unchanged | s update-index --no-assume-unchanged -z --stdin 2>&1 &&
+    marked skipped | s update-index --no-skip-worktree -z --stdin 2>&1) ||
+    fail "$(printf '%s\n' "$message" | tail -n 1)"
+fi
 # Why not `add -u`: it runs `git status` in every submodule, with the
 # submodule's own config.
 message=$(s ls-files --modified --deleted -z 2>&1 >"$index.changed" &&
   s update-index --add --remove -z --stdin 2>&1 <"$index.changed") ||
   fail "$(printf '%s\n' "$message" | tail -n 1)"
-cd "$top" || fail "cannot enter $top"
 # $1 `keep` prints the untracked files a snapshot takes, `skip` the others.
 # Why `./`: a name can start with a dash. Nested repositories are folders here.
 untracked() {{

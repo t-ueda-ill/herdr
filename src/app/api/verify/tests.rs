@@ -605,6 +605,7 @@ async fn a_lost_start_leaves_it_unknown_whether_guards_changed() {
 
     assert_eq!(run.state, VerifyState::Passed);
     assert!(run.guards_unknown);
+    assert!(status::judge(&site, &[]).unwrap().guards_truncated);
 }
 
 fn auto_checks(run: &str) -> String {
