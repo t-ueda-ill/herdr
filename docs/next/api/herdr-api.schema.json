@@ -13193,6 +13193,10 @@
               "description": "It passed, but files that decide what passing means changed.",
               "type": "boolean"
             },
+            "guards_unknown": {
+              "description": "It passed, but whether such files changed could not be told.",
+              "type": "boolean"
+            },
             "pane_id": {
               "type": "string"
             },

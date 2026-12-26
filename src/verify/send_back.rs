@@ -127,6 +127,7 @@ mod tests {
                 tree: Some("aa".into()),
                 reason: None,
                 guards_changed: false,
+                guards_unknown: false,
             },
             2,
         );

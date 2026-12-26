@@ -598,7 +598,7 @@ async fn an_answer_that_cannot_be_compared_does_not_leave_a_run_for_later() {
 }
 
 #[tokio::test]
-async fn a_pass_with_too_many_changes_does_not_claim_that_guards_changed() {
+async fn a_pass_with_too_many_changes_tells_that_guards_are_unknown() {
     let mut fixture = fixture(&check("test", "true"));
     let pane = fixture.agent_pane();
     let _pty = fixture.with_agent(pane, false);
@@ -610,7 +610,8 @@ async fn a_pass_with_too_many_changes_does_not_claim_that_guards_changed() {
     let run = fixture.run_allowed();
 
     assert!(run.reason.unwrap().contains("too many files"));
-    assert!(!fixture.standing().guards_changed);
+    let standing = fixture.standing();
+    assert!(standing.guards_unknown && !standing.guards_changed);
 }
 
 #[tokio::test]

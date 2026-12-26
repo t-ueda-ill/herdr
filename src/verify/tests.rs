@@ -39,6 +39,7 @@ fn passed() -> Ending {
         tree: Some("aa".into()),
         reason: None,
         guards_changed: false,
+        guards_unknown: false,
     }
 }
 

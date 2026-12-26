@@ -359,6 +359,7 @@ async fn a_run_cancelled_at_the_last_moment_does_not_pass() {
             tree: None,
             reason: None,
             guards_changed: false,
+            guards_unknown: false,
         },
     });
 

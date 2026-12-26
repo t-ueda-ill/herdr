@@ -49,6 +49,7 @@ fn standing(state: VerifyState) -> PaneStanding {
         state,
         standing: VerifyStanding::Current,
         guards_changed: false,
+        guards_unknown: false,
         failed: None,
         sent_back: None,
     }
@@ -224,8 +225,13 @@ fn a_row_shows_how_its_agent_stands_and_nothing_before_the_first_run() {
         guards_changed: true,
         ..standing(VerifyState::Passed)
     };
+    let unsure = PaneStanding {
+        guards_unknown: true,
+        ..standing(VerifyState::Passed)
+    };
     for (standing, mark) in [
         (standing(VerifyState::Passed), "[✓] [?]"),
+        (unsure, "[~] [?]"),
         (guarded, "[*] [?]"),
         (failed(), "[✗] [?]"),
         (standing(VerifyState::Changed), "[✗] [?]"),

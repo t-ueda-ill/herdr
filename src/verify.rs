@@ -264,6 +264,9 @@ pub(crate) struct Run {
     /// It passed, but files that decide what passes changed.
     #[serde(default)]
     pub(crate) guards_changed: bool,
+    /// It passed, but whether such files changed could not be told.
+    #[serde(default)]
+    pub(crate) guards_unknown: bool,
     /// Files changed since, as far as Herdr looked.
     #[serde(default)]
     pub(crate) outdated: bool,
@@ -310,6 +313,7 @@ pub(crate) struct Ending {
     pub(crate) tree: Option<String>,
     pub(crate) reason: Option<String>,
     pub(crate) guards_changed: bool,
+    pub(crate) guards_unknown: bool,
 }
 
 impl Ending {
@@ -319,6 +323,7 @@ impl Ending {
             tree: None,
             reason: Some(reason.into()),
             guards_changed: false,
+            guards_unknown: false,
         }
     }
 }
@@ -495,6 +500,7 @@ impl VerifyTable {
             created_at_ms: unix_ms,
             finished_at_ms: None,
             guards_changed: false,
+            guards_unknown: false,
             outdated: false,
             sent_back: None,
         });
@@ -577,6 +583,7 @@ impl VerifyTable {
         run.tree = ending.tree;
         run.reason = ending.reason;
         run.guards_changed = ending.guards_changed;
+        run.guards_unknown = ending.guards_unknown;
         run.finished_at_ms = Some(unix_ms);
         let finished = self
             .runs

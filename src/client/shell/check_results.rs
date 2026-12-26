@@ -128,6 +128,8 @@ fn mark(standing: &PaneStanding, palette: &Palette) -> (&'static str, Style) {
         VerifyState::Passed if standing.guards_changed => {
             ("[*]", Style::default().fg(palette.yellow))
         }
+        // Why not as a pass: the checks may have been made easier.
+        VerifyState::Passed if standing.guards_unknown => ("[~]", dim),
         VerifyState::Passed => ("[✓]", Style::default().fg(palette.green)),
         VerifyState::Failed | VerifyState::Changed => (
             "[✗]",

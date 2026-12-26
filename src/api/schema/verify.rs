@@ -181,6 +181,9 @@ pub struct PaneStanding {
     /// It passed, but files that decide what passing means changed.
     #[serde(default, skip_serializing_if = "super::is_false")]
     pub guards_changed: bool,
+    /// It passed, but whether such files changed could not be told.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub guards_unknown: bool,
     /// What went wrong, such as `test exited with 1`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed: Option<String>,

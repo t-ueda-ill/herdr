@@ -667,6 +667,7 @@ fn run_checks(
                         tree: Some(before),
                         reason: None,
                         guards_changed: false,
+                        guards_unknown: false,
                     };
                 }
             }
@@ -717,12 +718,17 @@ fn run_checks(
         )
     };
     let mut guards_changed = false;
+    let mut guards_unknown = false;
     let reason = if state == VerifyState::Passed {
         let guards = match since_start(site, &store) {
             Ok(listing) => match definition.guarded(&listing.files) {
-                files if files.is_empty() && listing.truncated => Some(
-                    "too many files changed to tell whether one of them decides what passes".into(),
-                ),
+                files if files.is_empty() && listing.truncated => {
+                    guards_unknown = true;
+                    Some(
+                        "too many files changed to tell whether one of them decides what passes"
+                            .into(),
+                    )
+                }
                 files if files.is_empty() => None,
                 files => {
                     guards_changed = true;
@@ -733,9 +739,12 @@ fn run_checks(
                     ))
                 }
             },
-            Err((_, message)) => Some(format!(
-                "could not tell whether files that decide what passes changed: {message}"
-            )),
+            Err((_, message)) => {
+                guards_unknown = true;
+                Some(format!(
+                    "could not tell whether files that decide what passes changed: {message}"
+                ))
+            }
         };
         let parts: Vec<String> = reason.into_iter().chain(guards).collect();
         (!parts.is_empty()).then(|| parts.join(" · "))
@@ -747,6 +756,7 @@ fn run_checks(
         tree: Some(before),
         reason,
         guards_changed,
+        guards_unknown,
     }
 }
 

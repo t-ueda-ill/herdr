@@ -97,6 +97,7 @@ impl App {
                     VerifyStanding::Current
                 },
                 guards_changed: run.guards_changed,
+                guards_unknown: run.guards_unknown,
                 failed: match run.state {
                     VerifyState::Failed => run.failure_text(),
                     VerifyState::Changed => Some("files changed while the checks ran".into()),
