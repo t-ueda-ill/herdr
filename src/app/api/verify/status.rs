@@ -18,7 +18,7 @@ pub(crate) struct Judged {
     changed_since: Vec<String>,
     changed_since_truncated: bool,
     guards_changed: Vec<String>,
-    guards_truncated: bool,
+    pub(super) guards_truncated: bool,
     since: ChangesSince,
     /// Something changed since `since`.
     pub(super) changed: bool,
@@ -59,7 +59,11 @@ pub(super) fn judge(site: &VerifySite, evidence: &[Evidence]) -> Result<Judged, 
     }
     Ok(Judged {
         guards_changed: definition.guarded(&start.files),
-        guards_truncated: start.truncated,
+        guards_truncated: start.truncated
+            || start
+                .not_compared
+                .iter()
+                .any(|path| definition.is_guard(path)),
         changed: !start.files.is_empty(),
         since: start.since,
         latest: latest.map(|seen| seen.id),

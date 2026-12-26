@@ -721,24 +721,44 @@ fn run_checks(
     let mut guards_unknown = false;
     let reason = if state == VerifyState::Passed {
         let guards = match since_start(site, &store) {
-            Ok(listing) => match definition.guarded(&listing.files) {
-                files if files.is_empty() && listing.truncated => {
-                    guards_unknown = true;
-                    Some(
-                        "too many files changed to tell whether one of them decides what passes"
-                            .into(),
-                    )
-                }
-                files if files.is_empty() => None,
-                files => {
+            Ok(listing) => {
+                let files = definition.guarded(&listing.files);
+                let mut unseen = listing
+                    .not_compared
+                    .iter()
+                    .filter(|path| definition.is_guard(path))
+                    .peekable();
+                if !files.is_empty() {
                     guards_changed = true;
                     Some(format!(
                         "also changed: {}{}",
                         named(files.iter()),
                         if listing.truncated { ", …" } else { "" }
                     ))
+                } else if unseen.peek().is_some() {
+                    guards_unknown = true;
+                    Some(format!(
+                        "could not tell whether files that decide what passes changed: {}",
+                        named(unseen)
+                    ))
+                } else if listing.truncated {
+                    guards_unknown = true;
+                    Some(
+                        "too many files changed to tell whether one of them decides what passes"
+                            .into(),
+                    )
+                } else if listing.base_lost {
+                    // Why not trust the list: it starts at another point, and a
+                    // change committed before that point is not in it.
+                    guards_unknown = true;
+                    Some(
+                        "could not tell whether files that decide what passes changed: the files as the task found them are no longer kept"
+                            .into(),
+                    )
+                } else {
+                    None
                 }
-            },
+            }
             Err((_, message)) => {
                 guards_unknown = true;
                 Some(format!(

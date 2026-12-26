@@ -108,18 +108,22 @@ impl Definition {
     /// The files among `files` that decide what passing means. The definition
     /// itself is always one of them.
     pub(crate) fn guarded(&self, files: &[ChangedFile]) -> Vec<String> {
-        let is_guarded = |path: &String| {
-            path == DEFINITION_PATH
-                || self.guards.iter().any(|guard| {
-                    path.strip_prefix(guard.as_str())
-                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-                })
-        };
         files
             .iter()
-            .filter(|file| is_guarded(&file.path) || file.old_path.as_ref().is_some_and(is_guarded))
+            .filter(|file| {
+                self.is_guard(&file.path)
+                    || file.old_path.as_ref().is_some_and(|old| self.is_guard(old))
+            })
             .map(|file| file.path.clone())
             .collect()
+    }
+
+    pub(crate) fn is_guard(&self, path: &str) -> bool {
+        path == DEFINITION_PATH
+            || self.guards.iter().any(|guard| {
+                path.strip_prefix(guard.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
     }
 
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, String> {

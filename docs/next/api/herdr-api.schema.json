@@ -17700,7 +17700,7 @@
               "$ref": "#/schemas/success_response/$defs/ChangesSince"
             },
             "guards_truncated": {
-              "description": "Too many files changed to tell whether `guards_changed` is all of them.",
+              "description": "Herdr could not tell whether `guards_changed` is all of them.",
               "type": "boolean"
             },
             "standing": {

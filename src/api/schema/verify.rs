@@ -149,7 +149,7 @@ pub struct VerifyStatus {
     /// Files that decide what passing means and changed since `guards_since`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guards_changed: Vec<String>,
-    /// Too many files changed to tell whether `guards_changed` is all of them.
+    /// Herdr could not tell whether `guards_changed` is all of them.
     #[serde(default, skip_serializing_if = "super::is_false")]
     pub guards_truncated: bool,
     pub guards_since: ChangesSince,
