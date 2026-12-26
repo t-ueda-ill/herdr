@@ -129,12 +129,23 @@ impl Fixture {
     }
 }
 
-fn written(pty: &mut Pty) -> String {
+/// What the agent was sent, once all of it arrived.
+fn typed(pty: &mut Pty) -> String {
+    let deadline = Instant::now() + Duration::from_secs(5);
     let mut text = Vec::new();
-    while let Ok(bytes) = pty.try_recv() {
-        text.extend_from_slice(&bytes);
+    while Instant::now() < deadline && !text.ends_with(b"\r") {
+        while let Ok(bytes) = pty.try_recv() {
+            text.extend_from_slice(&bytes);
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
     String::from_utf8_lossy(&text).into_owned()
+}
+
+/// Whether the agent was sent nothing for a while.
+fn is_silent(pty: &mut Pty) -> bool {
+    std::thread::sleep(Duration::from_millis(100));
+    pty.try_recv().is_err()
 }
 
 #[tokio::test]
@@ -308,7 +319,7 @@ async fn a_failure_goes_back_to_the_agent_once_with_the_note() {
 
     let task = fixture.send_back(&run, "keep empty rows", false).unwrap();
 
-    let sent = written(&mut pty);
+    let sent = typed(&mut pty);
     assert!(sent.contains("`test` ran `echo left 2; exit 1` and exited with 1"));
     assert!(sent.contains("left 2") && sent.contains("My note: keep empty rows"));
     assert_eq!(fixture.standing().sent_back, Some(task));
@@ -346,7 +357,7 @@ async fn only_a_failure_that_still_holds_can_go_back() {
         fixture.send_back(&failed, "", false),
         Err("verify_outdated".into())
     );
-    assert_eq!(written(&mut pty), "");
+    assert!(is_silent(&mut pty));
 }
 
 #[tokio::test]
@@ -355,10 +366,31 @@ async fn an_agent_herdr_cannot_check_gets_a_failure_only_with_the_users_yes() {
     let run = fixture.run_allowed();
     let pane = fixture.agent_pane();
     let mut pty = fixture.with_agent(pane, true);
+    // The user let herdr ask this agent about its assumptions.
+    let asked = Method::AssumptionsAsk(crate::api::schema::AssumptionsAskParams {
+        pane_id: fixture.pane.clone(),
+        allow_off_host: true,
+    });
+    fixture.answer(asked).unwrap();
+    typed(&mut pty);
+    fixture.agent_becomes(AgentState::Working);
+    fixture.agent_becomes(AgentState::Idle);
+
+    fixture.look_after_quiet();
 
     let refused = fixture.send_back(&run, "", false);
     assert_eq!(refused, Err("agent_off_host_undeclared".into()));
-    assert_eq!(written(&mut pty), "");
+    assert!(is_silent(&mut pty));
+
+    let first = fixture.send_back(&run, "", true).unwrap();
+    assert!(typed(&mut pty).contains("The checks failed"));
+    fixture.agent_becomes(AgentState::Working);
+    fixture.agent_becomes(AgentState::Idle);
+    assert_eq!(fixture.task_state(&first), TaskState::Completed);
+    assert!(
+        fixture.send_back(&run, "", false).is_ok(),
+        "allowed for this connection"
+    );
 }
 
 #[tokio::test]
@@ -425,7 +457,7 @@ async fn a_failure_does_not_go_to_an_agent_that_left_the_work_tree() {
         fixture.send_back(&run, "", false),
         Err("invalid_params".into())
     );
-    assert_eq!(written(&mut pty), "");
+    assert!(is_silent(&mut pty));
 }
 
 #[test]
@@ -471,4 +503,173 @@ async fn a_cancelled_run_after_an_answer_does_not_start_again() {
     fixture.agent_stops();
 
     assert_eq!(fixture.runs(), 2);
+}
+
+/// Sends a failure to an agent that works, which `meanwhile` happens to.
+fn send_to_a_busy_agent(meanwhile: impl FnOnce(&mut Fixture)) -> (Fixture, Pty, String) {
+    let mut fixture = fixture(&check("test", "exit 1"));
+    let pane = fixture.agent_pane();
+    let mut pty = fixture.with_agent(pane, false);
+    let run = fixture.run_allowed();
+    fixture.agent_becomes(AgentState::Working);
+    let task = fixture.send_back(&run, "", false).unwrap();
+    assert_eq!(fixture.task_state(&task), TaskState::Queued);
+
+    meanwhile(&mut fixture);
+    fixture.agent_becomes(AgentState::Idle);
+
+    assert!(is_silent(&mut pty), "its files were not compared yet");
+    fixture.look_after_quiet();
+    (fixture, pty, task)
+}
+
+#[tokio::test]
+async fn a_busy_agent_gets_the_failure_once_it_stopped_without_fixing_it() {
+    let (fixture, mut pty, task) = send_to_a_busy_agent(|_| {});
+
+    assert!(typed(&mut pty).contains("The checks failed"));
+    assert_eq!(fixture.task_state(&task), TaskState::Submitted);
+}
+
+#[tokio::test]
+async fn a_failure_is_dropped_with_a_word_when_the_agent_changed_files_or_left() {
+    let edit = |fixture: &mut Fixture| fixture.write("file.txt", "two\n");
+    let leave = |fixture: &mut Fixture| {
+        let pane = fixture.agent_pane();
+        let terminal = fixture.terminal(pane);
+        fixture.app.state.terminals.get_mut(&terminal).unwrap().cwd = std::env::temp_dir();
+    };
+    type Meanwhile<'a> = (&'a dyn Fn(&mut Fixture), &'a str);
+    let cases: [Meanwhile<'_>; 2] = [(&edit, "files changed"), (&leave, "somewhere else")];
+    for (meanwhile, reason) in cases {
+        let (fixture, mut pty, task) = send_to_a_busy_agent(meanwhile);
+
+        assert!(is_silent(&mut pty));
+        assert_eq!(fixture.task_state(&task), TaskState::Cancelled);
+        let told =
+            fixture.app.verify.notices.iter().any(|notice| {
+                notice.title == "failure not sent back" && notice.body.contains(reason)
+            });
+        assert!(told, "{:?}", fixture.app.verify.notices);
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_changed_the_checks_waits_for_the_user_once() {
+    let mut fixture = fixture(&check("test", "exit 1"));
+    let pane = fixture.agent_pane();
+    let _pty = fixture.with_agent(pane, false);
+    let run = fixture.run_allowed();
+    fixture.send_back(&run, "", false).unwrap();
+    fixture.agent_becomes(AgentState::Working);
+    fixture.define(&check("test", "true"));
+    fixture.agent_becomes(AgentState::Idle);
+    fixture.look_after_quiet();
+
+    let waiting = fixture.standing();
+    assert_eq!(waiting.state, VerifyState::Waiting);
+    assert_eq!(fixture.runs(), 2);
+
+    let target = VerifyTarget {
+        verify_id: waiting.verify_id,
+    };
+    fixture.call(Method::VerifyCancel(target)).unwrap();
+    fixture.agent_stops();
+    assert_eq!(fixture.runs(), 2, "asked once");
+}
+
+#[tokio::test]
+async fn an_answer_that_cannot_be_compared_does_not_leave_a_run_for_later() {
+    let mut fixture = fixture(&check("test", "exit 1"));
+    let pane = fixture.agent_pane();
+    let _pty = fixture.with_agent(pane, false);
+    let run = fixture.run_allowed();
+    fixture.send_back(&run, "", false).unwrap();
+    fixture.agent_becomes(AgentState::Working);
+    std::fs::remove_file(fixture.repo.join(".herdr/verify.toml")).unwrap();
+    fixture.agent_becomes(AgentState::Idle);
+    fixture.look_after_quiet();
+
+    fixture.define(&check("test", "exit 1"));
+    fixture.write("file.txt", "two\n");
+    fixture.agent_stops();
+
+    assert_eq!(fixture.runs(), 1);
+}
+
+#[tokio::test]
+async fn a_pass_with_too_many_changes_does_not_claim_that_guards_changed() {
+    let mut fixture = fixture(&check("test", "true"));
+    let pane = fixture.agent_pane();
+    let _pty = fixture.with_agent(pane, false);
+    std::fs::create_dir(fixture.repo.join("many")).unwrap();
+    for index in 0..=crate::changes::MAX_FILES {
+        fixture.write(&format!("many/{index}"), "");
+    }
+
+    let run = fixture.run_allowed();
+
+    assert!(run.reason.unwrap().contains("too many files"));
+    assert!(!fixture.standing().guards_changed);
+}
+
+#[tokio::test]
+async fn off_this_host_only_the_tree_its_host_told_counts() {
+    let mut fixture = fixture(&check("test", "true"));
+    let pane = fixture.agent_pane();
+    let terminal = fixture.terminal(pane);
+    let (_, mut site) = fixture
+        .app
+        .verify_site(None, Some(fixture.pane.clone()))
+        .unwrap();
+    site.remote = Some((
+        terminal.clone(),
+        super::super::standing::Connection {
+            location: "ssh:dev".into(),
+            process: None,
+            dir: "/work/api/src".into(),
+        },
+    ));
+    let app = &mut fixture.app;
+    assert_eq!(app.agent_tree(&terminal, "ssh:dev", "/work/api/src"), None);
+
+    app.keep_tree(&site, "/work/api");
+
+    let tree = |location, dir| app.agent_tree(&terminal, location, dir);
+    assert_eq!(tree("ssh:dev", "/work/api/src"), Some("/work/api"));
+    assert_eq!(tree("ssh:dev", "/work/api/trees/a"), None);
+    assert_eq!(tree("ssh:other", "/work/api/src"), None);
+}
+
+#[tokio::test]
+async fn a_failure_waits_while_the_files_of_an_agent_that_just_stopped_are_not_compared() {
+    let mut fixture = fixture(&check("test", "exit 1"));
+    let pane = fixture.agent_pane();
+    let mut pty = fixture.with_agent(pane, false);
+    let run = fixture.run_allowed();
+    fixture.agent_becomes(AgentState::Working);
+    fixture.agent_becomes(AgentState::Idle);
+
+    fixture.send_back(&run, "", false).unwrap();
+    assert!(is_silent(&mut pty));
+    fixture.look_after_quiet();
+
+    assert!(typed(&mut pty).contains("The checks failed"));
+}
+
+#[tokio::test]
+async fn a_failure_goes_out_once_an_agent_of_unknown_state_is_free() {
+    let mut fixture = fixture(&check("test", "exit 1"));
+    let pane = fixture.agent_pane();
+    let mut pty = fixture.with_agent(pane, false);
+    let run = fixture.run_allowed();
+    fixture.agent_becomes(AgentState::Working);
+    fixture.send_back(&run, "", false).unwrap();
+    fixture.agent_becomes(AgentState::Unknown);
+    fixture.look_after_quiet();
+    assert!(is_silent(&mut pty));
+
+    fixture.agent_becomes(AgentState::Idle);
+
+    assert!(typed(&mut pty).contains("The checks failed"));
 }

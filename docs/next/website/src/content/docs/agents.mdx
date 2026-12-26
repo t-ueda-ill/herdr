@@ -209,9 +209,9 @@ Once checks ran in a work tree, each agent that works there has a mark in the si
 | `[…]` | The checks run |
 | `[!]` | The commands wait for you to allow them |
 
-Click the mark to see what each check did and the end of its output. `Check results` in the pane's right-click menu, `Show the check results` in the command palette, and `keys.check_results` open the same screen. On the board, a stopped agent whose checks failed moves to `Needs you`.
+Click the mark to see what each check did and wrote. `Check results` in the pane's right-click menu, `Show the check results` in the command palette, and `keys.check_results` open the same screen. On the board, a stopped agent whose checks failed moves to `Needs you`.
 
-Enter sends a failure back to the agent: the command, how it ended, the last 60 lines of its output, and your note if you type one. If the agent is busy, the message waits its turn. When the agent then stops and files changed, Herdr runs the checks once more, also without `auto`. It does not send a second failure back by itself. For an agent over ssh or in a container, Herdr asks for your permission once per connection.
+Enter sends a failure back to the agent: the command, how it ended, the last 60 lines of its output, and your note if you type one. If the agent is busy, Herdr waits until it stops and compares the files. When files changed by then, or the agent went elsewhere, it sends nothing and tells you. When the agent then stops and files changed, Herdr runs the checks once more, also without `auto`. If the agent changed the checks themselves, they wait for you to allow them. Herdr does not send a second failure back by itself. For an agent over ssh or in a container, it asks for your permission once per connection, also when you allowed other messages to that agent.
 
 Herdr compares the files when an agent stops and when you open the results, so an edit you make yourself does not change the mark at once.
 

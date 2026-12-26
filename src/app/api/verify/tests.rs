@@ -415,10 +415,10 @@ impl Fixture {
     fn look_after_quiet(&mut self) {
         self.app
             .start_due_checks(Instant::now() + auto::QUIET + Duration::from_secs(1));
-        // Why `status`: it starts later and does the same work, so the look is
-        // most likely done; then every open run is awaited.
-        self.status().unwrap();
-        std::thread::sleep(Duration::from_millis(200));
+        self.drain_until(|fixture| {
+            let auto = &fixture.app.verify.auto;
+            (!auto.is_looking()).then_some(())
+        });
         self.drain_until(|fixture| {
             fixture
                 .app

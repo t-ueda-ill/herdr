@@ -135,6 +135,7 @@ impl App {
                 purpose: origin.purpose,
                 off_host_permit: origin.off_host_permit,
                 asked_agent: origin.asked_agent,
+                hold: origin.hold,
             },
             agent,
             task_now(),
@@ -172,7 +173,6 @@ impl App {
         self.task_info(TaskId::parse(task_id)?)?.pane_id
     }
 
-    /// Cancels a task still in herdr's queue; one already sent stays.
     /// Cancels a task herdr has not sent.
     pub(super) fn cancel_queued_task(&mut self, task_id: &str) -> Result<(), CancelError> {
         let task = TaskId::parse(task_id).ok_or(CancelError::NotFound)?;
@@ -248,6 +248,11 @@ impl App {
             .tasks
             .on_agent_status(&terminal, agent, task_now());
         self.run_task_effects(effects);
+        // Why here too: its files were compared while nobody could tell whether
+        // it was free, and nothing compares them again.
+        if !self.verify.auto.is_unsettled(&terminal) {
+            self.settle_send_backs(&terminal);
+        }
     }
 
     pub(crate) fn end_tasks_for_terminal(&mut self, terminal: &TerminalId, reason: &str) {
@@ -279,6 +284,18 @@ impl App {
         self.run_task_effects(effects);
     }
 
+    pub(super) fn release_held_task(&mut self, task: TaskId) {
+        let effects = self.state.tasks.release(task, task_now());
+        self.run_task_effects(effects);
+    }
+
+    pub(super) fn drop_held_task(&mut self, task: TaskId, reason: &str) {
+        let reason = Some(reason.to_owned());
+        if let Ok(effects) = self.state.tasks.drop_queued(task, reason, task_now()) {
+            self.run_task_effects(effects);
+        }
+    }
+
     fn run_task_effects(&mut self, effects: Vec<crate::tasks::Effect>) {
         let mut pending = std::collections::VecDeque::from(effects);
         while let Some(effect) = pending.pop_front() {
@@ -287,6 +304,8 @@ impl App {
                     self.save_finished_screen_tail(task);
                     self.start_result_capture(task);
                     self.schedule_task_save();
+                    self.note_lost_send_back(task);
+                    self.settle_behind(task);
                     if let Some(task) = self.task_info(task) {
                         self.emit_event(EventEnvelope {
                             event: EventKind::TaskUpdated,

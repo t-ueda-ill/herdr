@@ -30,6 +30,7 @@ fn task(terminal_name: &str, text: &str) -> NewTask {
         purpose: None,
         off_host_permit: None,
         asked_agent: None,
+        hold: Default::default(),
     }
 }
 

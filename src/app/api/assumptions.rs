@@ -85,6 +85,7 @@ impl App {
                 purpose: Some(TaskPurpose::Assumptions),
                 off_host_permit: permit,
                 asked_agent,
+                ..TaskOrigin::default()
             },
         );
         match submitted {
@@ -178,6 +179,7 @@ impl App {
                 purpose: Some(TaskPurpose::AssumptionReplies),
                 off_host_permit: permit,
                 asked_agent,
+                ..TaskOrigin::default()
             },
         );
         match sent {
@@ -204,10 +206,12 @@ impl App {
             process: self.lookup_runtime_sender(ws_idx, pane_id)?.child_pid(),
         };
         let location = self.pane_info(ws_idx, pane_id)?.location;
+        // Why not a failure sent back: that one has a permission of its own.
         let allowed_before = || {
             self.state.tasks.iter().any(|task| {
                 task.terminal == terminal
                     && task.off_host_permit == Some(permit)
+                    && task.purpose != Some(TaskPurpose::CheckFailure)
                     && location.as_ref() == Some(&task.location)
             })
         };
@@ -215,7 +219,7 @@ impl App {
     }
 
     /// The agent in the pane and its session; none while herdr sees no agent.
-    fn agent_there(&self, terminal: &TerminalId) -> Option<AskedAgent> {
+    pub(super) fn agent_there(&self, terminal: &TerminalId) -> Option<AskedAgent> {
         let terminal = self.state.terminals.get(terminal)?;
         let label = terminal.effective_agent_label()?.to_string();
         let session = crate::app::creation::terminal_agent_session_info(terminal)

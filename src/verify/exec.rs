@@ -37,6 +37,10 @@ const EXIT_GRACE: Duration = Duration::from_secs(2);
 /// Why `setsid` first: `dash` and BusyBox refuse `set -m` without a terminal,
 /// and with one, a group behind it stops as soon as it reads. macOS has no
 /// `setsid` but has perl.
+/// Why a subshell in the shells that have one: an interactive bash tells of
+/// each background job and of its own end, and the one of macOS puts those
+/// jobs in groups of their own, which the signals below do not reach. The
+/// functions and aliases of the start files stay.
 /// Why the shell is killed first: an interactive one ignores TERM and would go
 /// on with the next line of the command.
 const SCRIPT: &str = r#"
@@ -52,9 +56,14 @@ else
   group=; set -m 2>/dev/null
   case $- in *m*) ;; *) finish 124 ;; esac
 fi
-export HERDR_CHECK_DIR="$1"
+export HERDR_CHECK_DIR="$1" HERDR_CHECK_RUN="$2"
+run=$2
+case ${shell##*/} in
+  sh|bash|dash|ash|ksh|zsh) run='set +m 2>/dev/null
+( eval "$HERDR_CHECK_RUN" )' ;;
+esac
 exec 3<&0
-$group "$shell" -ilc "$2" </dev/null 2>&1 3<&- &
+$group "$shell" -ilc "$run" </dev/null 2>&1 3<&- &
 pid=$!
 { cat <&3 >/dev/null; kill -KILL "$pid"; kill -TERM -"$pid"; sleep 1; kill -KILL -"$pid"; } >/dev/null 2>&1 &
 watch=$!

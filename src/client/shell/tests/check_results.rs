@@ -557,7 +557,7 @@ fn long_summary_scrolls(mut state: ClientShellState, long: VerifyInfo, end: &str
     };
     let mut seen = small(&mut state);
     assert!(seen.contains(end), "{seen}");
-    for _ in 0..30 {
+    for _ in 0..100 {
         press(&mut state, KeyCode::Up);
         seen += &small(&mut state);
     }
@@ -701,5 +701,61 @@ fn an_answer_to_a_closed_screen_does_not_change_the_next_one() {
 
     answer(&mut state, &id, Ok(ResponseResult::Ok {}));
 
+    assert!(is_open(&state));
+}
+
+#[test]
+fn the_output_of_every_check_is_there_under_its_name() {
+    let mut state = shell();
+    stand(&mut state, failed());
+
+    open(&mut state, run(VerifyState::Failed, "boom"), &[]);
+
+    let drawn = screen(&mut state);
+    let at = |text: &str| {
+        drawn
+            .find(text)
+            .unwrap_or_else(|| panic!("{text}: {drawn}"))
+    };
+    assert!(at("clean") < at("boom"));
+    assert_eq!(drawn.matches("lint").count(), 3, "{drawn}");
+}
+
+#[test]
+fn a_screen_learns_that_its_failure_was_sent_and_that_the_agent_answered() {
+    let mut state = shell();
+    let sent_back = |verify_id: &str| PaneStanding {
+        verify_id: verify_id.into(),
+        sent_back: Some("t_4".into()),
+        ..failed()
+    };
+    stand(&mut state, sent_back("v_2"));
+    open(&mut state, run(VerifyState::Failed, "boom"), &[]);
+    assert!(
+        screen(&mut state).contains("↵ send back"),
+        "an older failure"
+    );
+
+    stand(&mut state, sent_back("v_3"));
+    assert!(screen(&mut state).contains("sent back to the agent"));
+
+    stand(&mut state, failed());
+    assert!(screen(&mut state).contains("↵ send back"));
+}
+
+#[test]
+fn a_failure_that_could_not_be_sent_keeps_the_screen_and_says_why() {
+    let mut state = shell();
+    stand(&mut state, failed());
+    open(&mut state, run(VerifyState::Failed, "boom"), &[]);
+    let (id, _) = press(&mut state, KeyCode::Enter).remove(0);
+
+    let error = ClientShellEndpointError {
+        code: Some("verify_not_sent".into()),
+        message: "the pane is gone".into(),
+    };
+    answer(&mut state, &id, Err(error));
+
+    assert!(screen(&mut state).contains("the pane is gone"));
     assert!(is_open(&state));
 }

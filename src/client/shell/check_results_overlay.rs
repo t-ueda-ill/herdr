@@ -69,6 +69,26 @@ fn summary(result: &ShownResult, width: usize, p: &Palette) -> Vec<(String, Styl
     rows
 }
 
+/// Why not named when only one check ran: the summary names it.
+fn written(result: &ShownResult, width: usize, p: &Palette) -> Vec<(String, Style)> {
+    let base = Style::default().bg(p.panel_bg);
+    let mut rows = Vec::new();
+    for (name, output) in &result.outputs {
+        if result.run.checks.len() > 1 {
+            if !rows.is_empty() {
+                rows.push((String::new(), base));
+            }
+            rows.push((name.clone(), base.fg(p.overlay0)));
+        }
+        rows.extend(
+            wrap(output, width)
+                .into_iter()
+                .map(|row| (row, base.fg(p.text))),
+        );
+    }
+    rows
+}
+
 pub(super) fn render_check_results_overlay(
     b: &mut Buffer,
     overlay: &ClientCheckResultsOverlay,
@@ -94,7 +114,10 @@ pub(super) fn render_check_results_overlay(
         CheckResultsPage::Looking => (vec![("looking…".into(), base.fg(p.accent))], Vec::new()),
         CheckResultsPage::NoResult => (text("No checks ran here."), Vec::new()),
         CheckResultsPage::Failed(reason) => (text(reason), Vec::new()),
-        CheckResultsPage::Result(result) => (summary(result, text_width, p), text(&result.output)),
+        CheckResultsPage::Result(result) => (
+            summary(result, text_width, p),
+            written(result, text_width, p),
+        ),
     };
     let wanted = head.len() + 1 + output.len().min(OUTPUT_ROWS);
     let wanted = u16::try_from(wanted)

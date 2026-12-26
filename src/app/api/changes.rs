@@ -223,14 +223,13 @@ impl App {
         ws_idx: usize,
         pane: PaneId,
     ) -> Option<(Location, String)> {
+        let info = self.pane_metadata(ws_idx, pane)?;
         let dir = match self.running_result_place(ws_idx, pane) {
-            ResultPlace::OffHost(_) => {
-                let pane_id = self.public_pane_id(ws_idx, pane)?;
-                self.pane_target(&pane_id).ok()?.cwd
-            }
-            _ => self.pane_work_tree(ws_idx, pane).ok().map(|tree| tree.dir),
+            ResultPlace::OffHost(_) => self.pane_target(&info.pane_id).ok()?.cwd,
+            _ => info.foreground_cwd.or(info.cwd),
         };
-        Some((self.pane_location(ws_idx, pane), dir.unwrap_or_default()))
+        let location = info.location.unwrap_or_else(|| Location::new(None, None));
+        Some((location, dir.unwrap_or_default()))
     }
 
     fn pane_location(&self, ws_idx: usize, pane: PaneId) -> Location {

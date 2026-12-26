@@ -41,8 +41,9 @@ pub(super) struct ShownResult {
     pub(super) run: VerifyInfo,
     /// The files against that run; none while it runs.
     pub(super) status: Option<VerifyStatus>,
-    /// What the last check wrote, without what only a terminal understands.
-    pub(super) output: String,
+    /// What each check wrote, by name and without what only a terminal
+    /// understands. Leaves out those that wrote nothing.
+    pub(super) outputs: Vec<(String, String)>,
 }
 
 impl ShownResult {
@@ -246,7 +247,25 @@ impl ClientShellState {
             .collect();
         let changed = by_pane != self.check_marks.by_pane;
         self.check_marks.by_pane = by_pane;
+        self.refresh_sent_back();
         changed
+    }
+
+    /// Whether the agent has the failure on the screen, not an older one.
+    fn refresh_sent_back(&mut self) {
+        let Some(ClientShellOverlay::CheckResults(overlay)) = self.overlay.as_mut() else {
+            return;
+        };
+        let CheckResultsPage::Result(result) = &overlay.page else {
+            return;
+        };
+        overlay.sent_back =
+            self.check_marks
+                .by_pane
+                .get(&overlay.pane_id)
+                .is_some_and(|standing| {
+                    standing.verify_id == result.run.verify_id && standing.sent_back.is_some()
+                });
     }
 
     pub(super) fn offers_check_results(&self, pane_id: &str) -> bool {
@@ -273,7 +292,6 @@ impl ClientShellState {
         let open = standing
             .filter(|standing| !standing.state.is_finished())
             .map(|standing| standing.verify_id.clone());
-        let sent_back = standing.is_some_and(|standing| standing.sent_back.is_some());
         let agent = self.agent_title(&pane_id);
         // Opening sends a request, so the next one has another number.
         let screen = self.next_request_id;
@@ -284,7 +302,7 @@ impl ClientShellState {
                 agent,
                 page: CheckResultsPage::Looking,
                 note: TextEditor::new("", false),
-                sent_back,
+                sent_back: false,
                 allow_off_host: false,
                 sending: false,
                 error: None,
@@ -389,18 +407,21 @@ impl ClientShellState {
                     self.compare_checked_files(screen, pane_id, outcome);
                     return;
                 }
-                let written = run
+                let outputs = run
                     .checks
                     .iter()
-                    .rev()
-                    .find_map(|check| check.output.as_deref());
-                let output = crate::verify::send_back::plain(written.unwrap_or_default());
+                    .filter_map(|check| {
+                        let written = crate::verify::send_back::plain(check.output.as_deref()?);
+                        (!written.is_empty()).then(|| (check.name.clone(), written))
+                    })
+                    .collect();
                 overlay.page = CheckResultsPage::Result(Box::new(ShownResult {
-                    output,
+                    outputs,
                     run,
                     status: status.map(|status| *status),
                 }));
                 overlay.shown_at = Instant::now();
+                self.refresh_sent_back();
             }
             _ => {}
         }

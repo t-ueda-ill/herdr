@@ -44,6 +44,8 @@ pub(crate) struct VerifySite {
     shell: String,
     /// The work tree as the task found it, for what changed since.
     start: Option<(Store, String)>,
+    /// The pane it stands for, when that is off this host.
+    remote: Option<(TerminalId, standing::Connection)>,
 }
 
 /// What a worker tells the app.
@@ -118,6 +120,11 @@ pub(crate) struct VerifyRuns {
     store: crate::persist::verify::VerifyStore,
     /// Why a cell: reading the standings asks for what is not known yet.
     nested: std::cell::RefCell<standing::NestedTrees>,
+    /// Where the agents off this host work, as their own host told.
+    remote: HashMap<TerminalId, (standing::Connection, String)>,
+    /// Agents off this host the user let a failure reach.
+    allowed: HashMap<TerminalId, (crate::detect::Agent, standing::Connection)>,
+    places: std::cell::RefCell<standing::PanePlaces>,
 }
 
 impl VerifyRuns {
@@ -130,6 +137,9 @@ impl VerifyRuns {
             notices: Vec::new(),
             store,
             nested: Default::default(),
+            remote: HashMap::new(),
+            allowed: HashMap::new(),
+            places: Default::default(),
         }
     }
 
@@ -294,6 +304,16 @@ impl App {
             Some(PaneEnvironment::Ssh(_)) => String::new(),
         };
         let start = subject.recorded_start();
+        let remote = match (&terminal, &subject.work_tree.environment) {
+            (Some(terminal), Some(_)) => self
+                .connection(terminal)
+                // Why not always for a task: its agent may have moved on since.
+                .filter(|now| {
+                    pane_id.is_some() || now.is_at(&subject.location.id, &subject.work_tree.dir)
+                })
+                .map(|connection| (terminal.clone(), connection)),
+            _ => None,
+        };
         Ok((
             Asked {
                 task: task_id
@@ -308,6 +328,7 @@ impl App {
                 location: subject.location,
                 shell,
                 start,
+                remote,
             },
         ))
     }
@@ -332,8 +353,10 @@ impl App {
                 judged,
             } => {
                 match &judged {
-                    Ok(judged) => self.keep_judged(judged),
-                    Err(_) => self.keep_not_judged(&site),
+                    Ok(judged) => self.keep_judged(&site, judged),
+                    Err(_) => {
+                        self.keep_not_judged(&site);
+                    }
                 }
                 let _ = respond_to.send(self.verify_status_response(request, judged));
             }
@@ -376,6 +399,7 @@ impl App {
             Ok(found) => found,
             Err((code, message)) => return encode_error(request, code, message),
         };
+        self.keep_tree(&site, &place.top);
         let now = crate::tasks::unix_ms();
         let id = match self.verify.table.begin(asked, place, definition, now) {
             Begun::Existing(id) => id,
@@ -700,18 +724,19 @@ fn run_checks(
                     "too many files changed to tell whether one of them decides what passes".into(),
                 ),
                 files if files.is_empty() => None,
-                files => Some(format!(
-                    "also changed: {}{}",
-                    named(files.iter()),
-                    if listing.truncated { ", …" } else { "" }
-                )),
+                files => {
+                    guards_changed = true;
+                    Some(format!(
+                        "also changed: {}{}",
+                        named(files.iter()),
+                        if listing.truncated { ", …" } else { "" }
+                    ))
+                }
             },
             Err((_, message)) => Some(format!(
                 "could not tell whether files that decide what passes changed: {message}"
             )),
         };
-        // Why also when that is not known: the pass needs a look all the same.
-        guards_changed = guards.is_some();
         let parts: Vec<String> = reason.into_iter().chain(guards).collect();
         (!parts.is_empty()).then(|| parts.join(" · "))
     } else {
