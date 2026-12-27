@@ -245,7 +245,10 @@ fn parse_files(output: &[u8]) -> Parsed {
             (None, first)
         };
         let (Ok(old_path), Ok(path)) = (old_path.map(name).transpose(), name(path)) else {
-            unnameable.push(String::from_utf8_lossy(path).into_owned());
+            // Why the old name too: a request can name it, and nothing else tells
+            // that the file is gone.
+            let names = old_path.into_iter().chain([path]);
+            unnameable.extend(names.map(|name| String::from_utf8_lossy(name).into_owned()));
             continue;
         };
         index.insert(path.clone(), files.len());

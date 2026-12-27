@@ -188,6 +188,7 @@ mod tests {
             "task.cancel",
             "agent.assumptions.ask",
             "agent.assumptions.reply",
+            "verify.send_back",
             "assist.start",
             "assist.refresh",
             "recording.start",

@@ -149,7 +149,7 @@ pub struct VerifyStatus {
     /// Files that decide what passing means and changed since `guards_since`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub guards_changed: Vec<String>,
-    /// Too many files changed to tell whether `guards_changed` is all of them.
+    /// Herdr could not tell whether `guards_changed` is all of them.
     #[serde(default, skip_serializing_if = "super::is_false")]
     pub guards_truncated: bool,
     pub guards_since: ChangesSince,
@@ -165,4 +165,43 @@ pub struct VerifyAllowParams {
     pub verify_id: String,
     /// `definition` of the commands the user was shown.
     pub definition: String,
+}
+
+/// How the work of the agent in one pane stands against the checks. Every
+/// agent of a work tree has the same.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PaneStanding {
+    pub pane_id: String,
+    /// The run under way in the work tree, else the last that saw its files.
+    pub verify_id: String,
+    pub state: VerifyState,
+    /// Whether the result holds, as far as Herdr knows: it compares the files
+    /// when an agent stops and when `verify.status` asks.
+    pub standing: VerifyStanding,
+    /// It passed, but files that decide what passing means changed.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub guards_changed: bool,
+    /// It passed, but whether such files changed could not be told.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub guards_unknown: bool,
+    /// What went wrong, such as `test exited with 1`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+    /// The task that hands the failure back to an agent, until it finishes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_back: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct VerifySendBackParams {
+    pub verify_id: String,
+    /// The pane of the agent that gets the failure.
+    pub pane_id: String,
+    /// The user's own words to go with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The user allows Herdr to write to an agent it cannot check, over ssh or
+    /// in a container.
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub allow_off_host: bool,
 }

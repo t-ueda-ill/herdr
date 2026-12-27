@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use super::{
-    AgentSnapshot, CancelError, Effect, KeyConflict, NewTask, Now, TaskId, TaskTable,
+    AgentSnapshot, CancelError, Effect, Hold, KeyConflict, NewTask, Now, TaskId, TaskTable,
     ACCEPT_TIMEOUT, FINISHED_TASKS_KEPT,
 };
 use crate::api::schema::{AgentStatus, Location, TaskEvidence, TaskState};
@@ -44,6 +44,7 @@ fn task(terminal_name: &str, text: &str) -> NewTask {
         purpose: None,
         off_host_permit: None,
         asked_agent: None,
+        hold: Hold::Never,
     }
 }
 
@@ -931,4 +932,41 @@ fn a_session_tells_agents_apart_and_an_exit_only_without_one() {
     assert!(!asked(Some("a"), false).is("codex", Some("a")));
     assert!(asked(None, false).is("claude", Some("a")));
     assert!(!asked(None, true).is("claude", None));
+}
+
+#[test]
+fn a_task_that_holds_behind_work_lets_others_pass_until_it_is_released() {
+    let (mut table, clock) = (TaskTable::default(), Clock::new());
+    let holding = || NewTask {
+        hold: Hold::BehindWork,
+        ..task("a", "held")
+    };
+    let working = agent(AgentStatus::Working, 1);
+    let (held, _) = table.submit(holding(), working, clock.at(0));
+    let (other, _) = table.submit(task("a", "other"), working, clock.at(1));
+
+    let effects = table.on_agent_status(&terminal("a"), agent(AgentStatus::Idle, 2), clock.at(2));
+
+    assert!(effects.contains(&Effect::Submit(other)));
+    assert_eq!(table.held(&terminal("a")), [held]);
+    assert!(
+        table.release(held, clock.at(3)).is_empty(),
+        "another one runs"
+    );
+    table.on_agent_status(&terminal("a"), agent(AgentStatus::Working, 3), clock.at(4));
+    table.on_agent_status(&terminal("a"), agent(AgentStatus::Idle, 4), clock.at(5));
+    assert_eq!(table.get(held).unwrap().state, TaskState::Queued);
+    assert!(table
+        .release(held, clock.at(6))
+        .contains(&Effect::Submit(held)));
+
+    let (now, _) = table.submit(
+        NewTask {
+            terminal: terminal("b"),
+            ..holding()
+        },
+        agent(AgentStatus::Idle, 1),
+        clock.at(6),
+    );
+    assert_eq!(table.get(now).unwrap().state, TaskState::Submitted);
 }

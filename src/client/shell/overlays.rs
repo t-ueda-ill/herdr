@@ -3,6 +3,8 @@ use super::*;
 mod assist_overlays;
 #[path = "assumptions_overlay.rs"]
 mod assumptions_overlay;
+#[path = "check_results_overlay.rs"]
+mod check_results_overlay;
 mod file_viewer_overlay;
 mod goto_preview_overlay;
 mod list_picker_overlay;
@@ -52,6 +54,11 @@ pub(crate) struct OverlayRender {
     pub(crate) assumptions_max_scroll: usize,
     pub(crate) verify_buttons: Vec<(Rect, crate::client::shell::verify::VerifyButton)>,
     pub(crate) verify_scroll: Option<crate::client::shell::verify::VerifyScroll>,
+    pub(crate) check_results_buttons: Vec<(
+        Rect,
+        crate::client::shell::check_results::CheckResultsButton,
+    )>,
+    pub(crate) check_results_max_scroll: usize,
     pub(crate) favorite: Rect,
     pub(crate) secondary: Rect,
     pub(crate) favorite_marks: Vec<(Rect, usize)>,
@@ -136,6 +143,9 @@ pub(crate) fn render_client_overlay(
             assumptions_overlay::render_assumptions_overlay(b, v, p)
         }
         ClientShellOverlay::Verify(v) => verify_overlay::render_verify_overlay(b, v, p),
+        ClientShellOverlay::CheckResults(v) => {
+            check_results_overlay::render_check_results_overlay(b, v, p)
+        }
         ClientShellOverlay::OpenPicker(v) => {
             open_picker_overlays::render_open_picker_overlay(b, v, p)
         }

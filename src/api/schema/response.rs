@@ -178,6 +178,9 @@ pub enum ResponseResult {
         /// Oldest first, without what the checks wrote.
         verify: Vec<super::verify::VerifyInfo>,
     },
+    VerifyStandings {
+        standings: Vec<super::verify::PaneStanding>,
+    },
     AssumptionsAnswer {
         answer: super::assumptions::AssumptionsAnswer,
     },

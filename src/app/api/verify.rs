@@ -3,6 +3,7 @@
 //! file, take the snapshots and run the commands.
 
 mod auto;
+mod standing;
 mod status;
 
 use std::collections::HashMap;
@@ -43,6 +44,8 @@ pub(crate) struct VerifySite {
     shell: String,
     /// The work tree as the task found it, for what changed since.
     start: Option<(Store, String)>,
+    /// The pane it stands for, when that is off this host.
+    remote: Option<(TerminalId, standing::Connection)>,
 }
 
 /// What a worker tells the app.
@@ -62,6 +65,7 @@ pub(crate) enum VerifyEvent {
     Judged {
         request: String,
         respond_to: Sender<String>,
+        site: Box<VerifySite>,
         judged: Result<Box<status::Judged>, Failure>,
     },
     /// The files were compared after an agent stopped.
@@ -72,6 +76,8 @@ pub(crate) enum VerifyEvent {
         site: Box<VerifySite>,
         judged: Result<Box<status::Judged>, Failure>,
     },
+    /// Whether folders are in a repository of their own inside a work tree.
+    Nested(Vec<((String, String), bool)>),
     /// The file was read again after the user allowed it.
     FoundAgain {
         id: VerifyId,
@@ -112,6 +118,13 @@ pub(crate) struct VerifyRuns {
     /// What the server has not told the user yet.
     pub(crate) notices: Vec<VerifyNotice>,
     store: crate::persist::verify::VerifyStore,
+    /// Why a cell: reading the standings asks for what is not known yet.
+    nested: std::cell::RefCell<standing::NestedTrees>,
+    /// Where the agents off this host work, as their own host told.
+    remote: HashMap<TerminalId, (standing::Connection, String)>,
+    /// Agents off this host the user let a failure reach.
+    allowed: HashMap<TerminalId, (crate::detect::Agent, standing::Connection)>,
+    places: std::cell::RefCell<standing::PanePlaces>,
 }
 
 impl VerifyRuns {
@@ -123,6 +136,10 @@ impl VerifyRuns {
             auto: auto::AutoChecks::default(),
             notices: Vec::new(),
             store,
+            nested: Default::default(),
+            remote: HashMap::new(),
+            allowed: HashMap::new(),
+            places: Default::default(),
         }
     }
 
@@ -141,17 +158,23 @@ impl VerifyRuns {
     }
 }
 
-/// Refuses `verify.allow` from the public socket. Why: an agent reaches that
-/// socket through the CLI and would allow its own commands. The user's clients
-/// come through the client endpoint.
+/// Refuses what only the user may do from the public socket. Why: an agent
+/// reaches that socket through the CLI, and would allow its own commands or
+/// speak in the user's name. The user's clients come through the client
+/// endpoint.
 pub(crate) fn public_denial(request: &Request) -> Option<String> {
-    matches!(request.method, Method::VerifyAllow(_)).then(|| {
-        encode_error(
-            request.id.clone(),
+    let (code, message) = match request.method {
+        Method::VerifyAllow(_) => (
             "verify_allow_in_tui",
             "only the user can allow checks, in Herdr itself: choose Run checks in the pane's right-click menu",
-        )
-    })
+        ),
+        Method::VerifySendBack(_) => (
+            "verify_send_back_in_tui",
+            "only the user can send a failure back, in Herdr itself: choose Check results in the pane's right-click menu",
+        ),
+        _ => return None,
+    };
+    Some(encode_error(request.id.clone(), code, message))
 }
 
 fn find(site: &VerifySite) -> Found {
@@ -281,6 +304,16 @@ impl App {
             Some(PaneEnvironment::Ssh(_)) => String::new(),
         };
         let start = subject.recorded_start();
+        let remote = match (&terminal, &subject.work_tree.environment) {
+            (Some(terminal), Some(_)) => self
+                .connection(terminal)
+                // Why not always for a task: its agent may have moved on since.
+                .filter(|now| {
+                    pane_id.is_some() || now.is_at(&subject.location.id, &subject.work_tree.dir)
+                })
+                .map(|connection| (terminal.clone(), connection)),
+            _ => None,
+        };
         Ok((
             Asked {
                 task: task_id
@@ -295,6 +328,7 @@ impl App {
                 location: subject.location,
                 shell,
                 start,
+                remote,
             },
         ))
     }
@@ -315,8 +349,15 @@ impl App {
             VerifyEvent::Judged {
                 request,
                 respond_to,
+                site,
                 judged,
             } => {
+                match &judged {
+                    Ok(judged) => self.keep_judged(&site, judged),
+                    Err(_) => {
+                        self.keep_not_judged(&site);
+                    }
+                }
                 let _ = respond_to.send(self.verify_status_response(request, judged));
             }
             VerifyEvent::AutoJudged {
@@ -326,6 +367,7 @@ impl App {
                 site,
                 judged,
             } => self.begin_auto_verify((terminal, look), asked, *site, judged),
+            VerifyEvent::Nested(found) => self.keep_nested(found),
             VerifyEvent::FoundAgain { id, found } => self.resume_verify(id, found),
             VerifyEvent::CheckEnded { id, result } => self.verify.table.add_result(id, result),
             VerifyEvent::Ended { id, ending } => {
@@ -357,6 +399,7 @@ impl App {
             Ok(found) => found,
             Err((code, message)) => return encode_error(request, code, message),
         };
+        self.keep_tree(&site, &place.top);
         let now = crate::tasks::unix_ms();
         let id = match self.verify.table.begin(asked, place, definition, now) {
             Begun::Existing(id) => id,
@@ -427,21 +470,7 @@ impl App {
                     None => names(),
                 },
             ),
-            VerifyState::Failed => {
-                let news = run
-                    .results
-                    .last()
-                    .zip(
-                        run.definition
-                            .checks
-                            .get(run.results.len().saturating_sub(1)),
-                    )
-                    .map(|(result, check)| match result.exit_code {
-                        Some(code) => format!("{} exited with {code}", check.name),
-                        None => format!("{} took too long", check.name),
-                    });
-                ("checks failed", news.unwrap_or_default())
-            }
+            VerifyState::Failed => ("checks failed", run.failure_text().unwrap_or_default()),
             VerifyState::Changed => ("checks passed, but files changed", names()),
             VerifyState::Stopped if run.reason.as_deref() != Some(CANCELLED) => {
                 ("checks stopped", run.reason.clone().unwrap_or_default())
@@ -637,6 +666,8 @@ fn run_checks(
                         state: VerifyState::Failed,
                         tree: Some(before),
                         reason: None,
+                        guards_changed: false,
+                        guards_unknown: false,
                     };
                 }
             }
@@ -686,22 +717,54 @@ fn run_checks(
             Some(format!("not checked for changes: {files}")),
         )
     };
+    let mut guards_changed = false;
+    let mut guards_unknown = false;
     let reason = if state == VerifyState::Passed {
         let guards = match since_start(site, &store) {
-            Ok(listing) => match definition.guarded(&listing.files) {
-                files if files.is_empty() && listing.truncated => Some(
-                    "too many files changed to tell whether one of them decides what passes".into(),
-                ),
-                files if files.is_empty() => None,
-                files => Some(format!(
-                    "also changed: {}{}",
-                    named(files.iter()),
-                    if listing.truncated { ", …" } else { "" }
-                )),
-            },
-            Err((_, message)) => Some(format!(
-                "could not tell whether files that decide what passes changed: {message}"
-            )),
+            Ok(listing) => {
+                let files = definition.guarded(&listing.files);
+                let mut unseen = listing
+                    .not_compared
+                    .iter()
+                    .filter(|path| definition.is_guard(path))
+                    .peekable();
+                if !files.is_empty() {
+                    guards_changed = true;
+                    Some(format!(
+                        "also changed: {}{}",
+                        named(files.iter()),
+                        if listing.truncated { ", …" } else { "" }
+                    ))
+                } else if unseen.peek().is_some() {
+                    guards_unknown = true;
+                    Some(format!(
+                        "could not tell whether files that decide what passes changed: {}",
+                        named(unseen)
+                    ))
+                } else if listing.truncated {
+                    guards_unknown = true;
+                    Some(
+                        "too many files changed to tell whether one of them decides what passes"
+                            .into(),
+                    )
+                } else if listing.base_lost {
+                    // Why not trust the list: it starts at another point, and a
+                    // change committed before that point is not in it.
+                    guards_unknown = true;
+                    Some(
+                        "could not tell whether files that decide what passes changed: the files as the task found them are no longer kept"
+                            .into(),
+                    )
+                } else {
+                    None
+                }
+            }
+            Err((_, message)) => {
+                guards_unknown = true;
+                Some(format!(
+                    "could not tell whether files that decide what passes changed: {message}"
+                ))
+            }
         };
         let parts: Vec<String> = reason.into_iter().chain(guards).collect();
         (!parts.is_empty()).then(|| parts.join(" · "))
@@ -712,6 +775,8 @@ fn run_checks(
         state,
         tree: Some(before),
         reason,
+        guards_changed,
+        guards_unknown,
     }
 }
 

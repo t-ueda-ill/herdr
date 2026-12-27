@@ -95,6 +95,8 @@ pub enum TaskPurpose {
     Assumptions,
     /// `agent.assumptions.reply` sent it.
     AssumptionReplies,
+    /// `verify.send_back` sent it.
+    CheckFailure,
     #[serde(other)]
     Unknown,
 }

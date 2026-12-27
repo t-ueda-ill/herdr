@@ -416,7 +416,7 @@ fn render_column(
                 card,
                 item,
                 highlighted == Some(place),
-                ui.mark_room,
+                &ui.mark_room,
                 palette,
             );
         } else {
@@ -452,7 +452,7 @@ fn render_line_card(
     card: Rect,
     item: &PluginViewItem,
     on: bool,
-    mark_room: u16,
+    mark_room: &super::assumptions::MarkRoom,
     palette: &Palette,
 ) {
     if card.width < 2 || card.height == 0 {
@@ -477,7 +477,7 @@ fn render_line_card(
     let card = Rect {
         width: card
             .width
-            .saturating_sub(super::assumptions::card_mark_room(mark_room, &item.id))
+            .saturating_sub(mark_room.of_card(&item.id))
             .max(2),
         ..card
     };

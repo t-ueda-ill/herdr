@@ -13,7 +13,9 @@ pub(crate) const ACCEPT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Finished tasks kept for `task.get` and `task.list`.
 pub(crate) const FINISHED_TASKS_KEPT: usize = 200;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub(crate) struct TaskId(u64);
 
 impl TaskId {
@@ -58,6 +60,7 @@ pub(crate) struct NewTask {
     pub(crate) purpose: Option<TaskPurpose>,
     pub(crate) off_host_permit: Option<OffHostPermit>,
     pub(crate) asked_agent: Option<AskedAgent>,
+    pub(crate) hold: Hold,
 }
 
 /// What herdr's own tasks carry beyond what a caller can ask for.
@@ -67,6 +70,18 @@ pub(crate) struct TaskOrigin {
     pub(crate) off_host_permit: Option<OffHostPermit>,
     /// The only agent the task may go to.
     pub(crate) asked_agent: Option<AskedAgent>,
+    pub(crate) hold: Hold,
+}
+
+/// When a task waits for `TaskTable::release`: what the agent does meanwhile
+/// can make it wrong.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Hold {
+    #[default]
+    Never,
+    /// Unless it can go out at once.
+    BehindWork,
+    Always,
 }
 
 /// The user let one kind of message reach an agent herdr cannot verify.
@@ -153,6 +168,7 @@ pub(crate) struct Task {
     /// Why not saved: the connection it was given for ends with the server.
     pub(crate) off_host_permit: Option<OffHostPermit>,
     pub(crate) asked_agent: Option<AskedAgent>,
+    held: bool,
     submit_seq: u64,
     accept_deadline: Option<Instant>,
 }
@@ -218,6 +234,15 @@ pub(crate) fn unguessable_name() -> String {
         hasher.finish()
     };
     format!("{:016x}{:016x}", half(), half())
+}
+
+impl Lane {
+    /// Whether the agent can take a task now. Why not also while `unknown`: the
+    /// prompt could land in a turn that is still running, and the task would
+    /// then claim that turn's end.
+    fn is_free(&self) -> bool {
+        self.active.is_none() && matches!(self.agent.status, AgentStatus::Idle | AgentStatus::Done)
+    }
 }
 
 impl TaskTable {
@@ -300,6 +325,7 @@ impl TaskTable {
                 capture_settled: false,
                 off_host_permit: new.off_host_permit,
                 asked_agent: new.asked_agent,
+                held: new.hold == Hold::Always,
                 submit_seq: 0,
                 accept_deadline: None,
             },
@@ -313,6 +339,11 @@ impl TaskTable {
         lane.queue.push_back(id);
         let mut effects = Vec::new();
         self.dispatch_next(&terminal, now, &mut effects);
+        if new.hold != Hold::Never {
+            if let Some(task) = self.tasks.get_mut(&id) {
+                task.held = task.state == TaskState::Queued;
+            }
+        }
         if !effects.contains(&Effect::Emit(id)) {
             effects.push(Effect::Emit(id));
         }
@@ -450,7 +481,48 @@ impl TaskTable {
         effects
     }
 
+    /// Tasks of a terminal that wait for `release`.
+    pub(crate) fn held(&self, terminal: &TerminalId) -> Vec<TaskId> {
+        self.lanes
+            .get(terminal)
+            .into_iter()
+            .flat_map(|lane| &lane.queue)
+            .filter(|id| self.tasks.get(id).is_some_and(|task| task.held))
+            .copied()
+            .collect()
+    }
+
+    /// Sends a held task. It stays held while the agent has something else to
+    /// do, for that can make it wrong again.
+    pub(crate) fn release(&mut self, id: TaskId, now: Now) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        let free = self
+            .tasks
+            .get(&id)
+            .and_then(|task| self.lanes.get(&task.terminal))
+            .is_some_and(Lane::is_free);
+        if !free {
+            return effects;
+        }
+        if let Some(task) = self.tasks.get_mut(&id) {
+            task.held = false;
+            let terminal = task.terminal.clone();
+            self.dispatch_next(&terminal, now, &mut effects);
+        }
+        effects
+    }
+
     pub(crate) fn cancel(&mut self, id: TaskId, now: Now) -> Result<Vec<Effect>, CancelError> {
+        self.drop_queued(id, None, now)
+    }
+
+    /// `cancel` by herdr itself, for a reason the user should hear.
+    pub(crate) fn drop_queued(
+        &mut self,
+        id: TaskId,
+        reason: Option<String>,
+        now: Now,
+    ) -> Result<Vec<Effect>, CancelError> {
         let task = self.tasks.get(&id).ok_or(CancelError::NotFound)?;
         if task.state != TaskState::Queued {
             return Err(CancelError::AlreadySent(task.state));
@@ -459,7 +531,7 @@ impl TaskTable {
             lane.queue.retain(|queued| *queued != id);
         }
         let mut effects = Vec::new();
-        self.finish(id, TaskState::Cancelled, None, now, &mut effects);
+        self.finish(id, TaskState::Cancelled, reason, now, &mut effects);
         Ok(effects)
     }
 
@@ -572,13 +644,15 @@ impl TaskTable {
         let Some(lane) = self.lanes.get_mut(terminal) else {
             return;
         };
-        // Why not also `unknown`: the prompt could land in a turn that is
-        // still running, and the task would then claim that turn's end.
-        let ready = matches!(lane.agent.status, AgentStatus::Idle | AgentStatus::Done);
-        if lane.active.is_some() || !ready {
+        if !lane.is_free() {
             return;
         }
-        let Some(id) = lane.queue.pop_front() else {
+        let tasks = &self.tasks;
+        let next = lane
+            .queue
+            .iter()
+            .position(|id| !tasks.get(id).is_some_and(|task| task.held));
+        let Some(id) = next.and_then(|at| lane.queue.remove(at)) else {
             return;
         };
         lane.active = Some(id);

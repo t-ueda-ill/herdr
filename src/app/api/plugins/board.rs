@@ -6,8 +6,9 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::api::schema::{
-    AgentInfo, AgentStatus, PluginCommandLogInfo, PluginCommandStatus, PluginViewBadge,
-    PluginViewColumn, PluginViewContent, PluginViewItem, PluginViewTone, TaskState,
+    AgentInfo, AgentStatus, PaneStanding, PluginCommandLogInfo, PluginCommandStatus,
+    PluginViewBadge, PluginViewColumn, PluginViewContent, PluginViewItem, PluginViewTone,
+    TaskState, VerifyStanding, VerifyState,
 };
 use crate::tasks::Task;
 
@@ -40,6 +41,8 @@ pub(super) struct BoardFacts<'a> {
     pub(super) tasks: &'a [&'a Task],
     /// Workspace names by workspace id.
     pub(super) spaces: &'a HashMap<String, String>,
+    /// How the work of each agent stands against the checks, by pane id.
+    pub(super) standings: &'a HashMap<String, PaneStanding>,
     pub(super) home: Option<&'a str>,
     pub(super) now_ms: u64,
 }
@@ -68,14 +71,24 @@ pub(super) fn board(facts: &BoardFacts<'_>) -> PluginViewContent {
         })
         .map(|task| task.terminal.as_str())
         .collect();
-    let agents = |status: AgentStatus| {
+    let own_cards = || {
         facts
             .agents
             .iter()
-            .filter(move |agent| agent.agent_status == status)
             .filter(|agent| !on_a_task.contains(agent.terminal_id.as_str()))
+    };
+    let agents = |status: AgentStatus| {
+        own_cards()
+            .filter(move |agent| agent.agent_status == status)
+            .filter(|agent| facts.checks_need_you(agent).is_none())
             .map(|agent| facts.agent_card(agent))
     };
+    let checks = own_cards().filter_map(|agent| {
+        Some(PluginViewItem {
+            footer: Some(facts.checks_need_you(agent)?),
+            ..facts.agent_card(agent)
+        })
+    });
     let tasks = |states: &'static [TaskState]| {
         facts
             .tasks
@@ -105,6 +118,7 @@ pub(super) fn board(facts: &BoardFacts<'_>) -> PluginViewContent {
             "Needs you",
             PluginViewTone::Bad,
             agents(AgentStatus::Blocked)
+                .chain(checks)
                 .chain(tasks(&[TaskState::NeedsInput]))
                 .collect(),
         ),
@@ -161,6 +175,20 @@ fn column(
 }
 
 impl BoardFacts<'_> {
+    /// Why a stopped agent waits for the user on account of its checks.
+    fn checks_need_you(&self, agent: &AgentInfo) -> Option<String> {
+        if !matches!(agent.agent_status, AgentStatus::Done | AgentStatus::Idle) {
+            return None;
+        }
+        let found = self.standings.get(&agent.pane_id)?;
+        match found.state {
+            VerifyState::Waiting => Some("checks wait for you".into()),
+            // Why not once it is sent back: the agent has to act then.
+            _ if found.standing != VerifyStanding::Current || found.sent_back.is_some() => None,
+            _ => found.failed.clone(),
+        }
+    }
+
     fn space(&self, workspace_id: &str) -> PluginViewBadge {
         PluginViewBadge {
             text: self

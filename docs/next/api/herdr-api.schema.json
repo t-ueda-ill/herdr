@@ -1387,6 +1387,11 @@
               "const": "assumption_replies",
               "description": "`agent.assumptions.reply` sent it.",
               "type": "string"
+            },
+            {
+              "const": "check_failure",
+              "description": "`verify.send_back` sent it.",
+              "type": "string"
             }
           ]
         },
@@ -6543,6 +6548,33 @@
           },
           "type": "object"
         },
+        "VerifySendBackParams": {
+          "properties": {
+            "allow_off_host": {
+              "description": "The user allows Herdr to write to an agent it cannot check, over ssh or\nin a container.",
+              "type": "boolean"
+            },
+            "note": {
+              "description": "The user's own words to go with it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pane_id": {
+              "description": "The pane of the agent that gets the failure.",
+              "type": "string"
+            },
+            "verify_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "verify_id",
+            "pane_id"
+          ],
+          "type": "object"
+        },
         "VerifyStatusParams": {
           "description": "Name either a task or a pane.",
           "properties": {
@@ -9713,6 +9745,38 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/VerifyAllowParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "verify.standings",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "verify.send_back",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/VerifySendBackParams"
             }
           },
           "required": [
@@ -13115,6 +13179,54 @@
           ],
           "type": "object"
         },
+        "PaneStanding": {
+          "description": "How the work of the agent in one pane stands against the checks. Every\nagent of a work tree has the same.",
+          "properties": {
+            "failed": {
+              "description": "What went wrong, such as `test exited with 1`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "guards_changed": {
+              "description": "It passed, but files that decide what passing means changed.",
+              "type": "boolean"
+            },
+            "guards_unknown": {
+              "description": "It passed, but whether such files changed could not be told.",
+              "type": "boolean"
+            },
+            "pane_id": {
+              "type": "string"
+            },
+            "sent_back": {
+              "description": "The task that hands the failure back to an agent, until it finishes.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "standing": {
+              "$ref": "#/schemas/success_response/$defs/VerifyStanding",
+              "description": "Whether the result holds, as far as Herdr knows: it compares the files\nwhen an agent stops and when `verify.status` asks."
+            },
+            "state": {
+              "$ref": "#/schemas/success_response/$defs/VerifyState"
+            },
+            "verify_id": {
+              "description": "The run under way in the work tree, else the last that saw its files.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "pane_id",
+            "verify_id",
+            "state",
+            "standing"
+          ],
+          "type": "object"
+        },
         "PaneSwapReason": {
           "enum": [
             "no_neighbor",
@@ -15344,6 +15456,25 @@
             },
             {
               "properties": {
+                "standings": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/PaneStanding"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "verify_standings",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "standings"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
                 "answer": {
                   "$ref": "#/schemas/success_response/$defs/AssumptionsAnswer"
                 },
@@ -17218,6 +17349,11 @@
               "const": "assumption_replies",
               "description": "`agent.assumptions.reply` sent it.",
               "type": "string"
+            },
+            {
+              "const": "check_failure",
+              "description": "`verify.send_back` sent it.",
+              "type": "string"
             }
           ]
         },
@@ -17564,7 +17700,7 @@
               "$ref": "#/schemas/success_response/$defs/ChangesSince"
             },
             "guards_truncated": {
-              "description": "Too many files changed to tell whether `guards_changed` is all of them.",
+              "description": "Herdr could not tell whether `guards_changed` is all of them.",
               "type": "boolean"
             },
             "standing": {

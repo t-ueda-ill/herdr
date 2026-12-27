@@ -14,6 +14,8 @@ pub(super) enum EndpointQueryKind {
     TaskList,
     /// The marks of the active server's agents.
     Assumptions,
+    /// How its agents stand against their checks.
+    Standings,
     /// The preview of one pane.
     Preview(super::goto_preview::GotoPreviewRead),
     /// The full view of one pane.
@@ -143,6 +145,7 @@ impl ClientShellState {
         match query.kind {
             EndpointQueryKind::TaskList => self.receive_goto_tasks(endpoint_id, result),
             EndpointQueryKind::Assumptions => self.receive_assumptions(endpoint_id, result),
+            EndpointQueryKind::Standings => self.receive_standings(endpoint_id, result),
             EndpointQueryKind::Preview(read) => {
                 self.receive_goto_preview(endpoint_id, read, result)
             }

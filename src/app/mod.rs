@@ -34,6 +34,7 @@ mod session;
 mod ssh_hosts;
 pub mod state;
 mod tab_bar_status;
+pub(crate) use tab_bar_status::strip_terminal_control_sequences;
 mod task_capture;
 mod task_save;
 mod terminal_targets;

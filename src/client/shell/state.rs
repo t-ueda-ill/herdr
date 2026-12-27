@@ -185,6 +185,8 @@ pub(super) struct ShellHitMap {
     pub(super) verify_buttons: Vec<(Rect, super::verify::VerifyButton)>,
     /// None until the screen was drawn.
     pub(super) verify_scroll: Option<super::verify::VerifyScroll>,
+    pub(super) check_results_buttons: Vec<(Rect, super::check_results::CheckResultsButton)>,
+    pub(super) check_results_max_scroll: usize,
     pub(super) memo_scroll: usize,
     pub(super) overlay_favorite: Rect,
     /// A list picker's extra action button, such as stopping a preview.
@@ -398,6 +400,7 @@ pub(super) enum ClientShellOverlayKind {
     Assist,
     Assumptions,
     Verify,
+    CheckResults,
     OpenPicker,
     FileViewer,
     ContextMenu,
@@ -1022,6 +1025,7 @@ pub(super) enum ClientContextMenuAction {
     SendLatestToAssist,
     CheckAssumptions,
     RunChecks,
+    CheckResults,
     ClosePane,
 }
 
@@ -1054,6 +1058,7 @@ pub(super) enum ClientContextMenuTarget {
         offers_ask_ai: bool,
         offers_assumptions: bool,
         offers_checks: bool,
+        offers_check_results: bool,
         /// The pane is an assist or has one.
         offers_send_latest: bool,
     },
@@ -1117,6 +1122,7 @@ pub(super) enum ClientShellOverlay {
     Assist(ClientAssistOverlay),
     Assumptions(super::assumptions::ClientAssumptionsOverlay),
     Verify(super::verify::ClientVerifyOverlay),
+    CheckResults(super::check_results::ClientCheckResultsOverlay),
     OpenPicker(ClientOpenPickerOverlay),
     FileViewer(Box<ClientFileViewerOverlay>),
     ContextMenu(ClientContextMenuOverlay),
@@ -1148,6 +1154,7 @@ impl ClientShellOverlay {
             Self::Assist(_) => ClientShellOverlayKind::Assist,
             Self::Assumptions(_) => ClientShellOverlayKind::Assumptions,
             Self::Verify(_) => ClientShellOverlayKind::Verify,
+            Self::CheckResults(_) => ClientShellOverlayKind::CheckResults,
             Self::OpenPicker(_) => ClientShellOverlayKind::OpenPicker,
             Self::FileViewer(_) => ClientShellOverlayKind::FileViewer,
             Self::ContextMenu(_) => ClientShellOverlayKind::ContextMenu,
@@ -1219,6 +1226,18 @@ pub(super) enum PendingEndpointKind {
     VerifyRun,
     VerifyAllow {
         verify_id: String,
+    },
+    /// `screen` is the results screen that asked.
+    VerifyStatus {
+        screen: u64,
+    },
+    /// Reads what the checks wrote; `status` is what the files said before.
+    VerifyOutput {
+        screen: u64,
+        status: Option<Box<crate::api::schema::VerifyStatus>>,
+    },
+    VerifySendBack {
+        screen: u64,
     },
     PrepareOpenPicker(OpenPickerSource),
     /// Lists one docker host's containers for the second picker stage.
@@ -1620,6 +1639,7 @@ pub(crate) struct ClientShellState {
     /// sends nothing until the answer arrives.
     pub(super) assist_pending: bool,
     pub(super) assumptions: super::assumptions::AssumptionMarks,
+    pub(super) check_marks: super::check_results::CheckMarks,
     /// When that wait ends. Why apart from the intent: the retried
     /// activation keeps the first deadline.
     pub(crate) query_activation_deadline: Option<(ClientEndpointId, std::time::Instant)>,
@@ -1863,6 +1883,7 @@ impl ClientShellState {
             assist_links: Vec::new(),
             assist_pending: false,
             assumptions: Default::default(),
+            check_marks: Default::default(),
             query_activation_deadline: None,
             pending_integration_installs: 0,
             pending_notifications: Vec::new(),
@@ -2233,6 +2254,7 @@ impl ClientShellState {
         self.assist_links.clear();
         self.assist_pending = false;
         self.reset_assumptions();
+        self.reset_check_marks();
         self.pane_surface = None;
         self.pending_pane_surface = None;
         self.stale_pane_frame = None;

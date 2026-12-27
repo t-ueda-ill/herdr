@@ -113,7 +113,7 @@ Raw socket method names use dot notation:
 | Assist | `assist.products`, `assist.list`, `assist.start`, `assist.refresh` |
 | Task | `task.submit`, `task.get`, `task.list`, `task.wait`, `task.cancel`, `task.result` |
 | Changes | `changes.list`, `changes.diff` |
-| Checks | `verify.run`, `verify.status`, `verify.get`, `verify.list`, `verify.cancel`, `verify.allow` |
+| Checks | `verify.run`, `verify.status`, `verify.get`, `verify.list`, `verify.cancel`, `verify.standings`, `verify.allow`, `verify.send_back` |
 | Assumptions | `agent.assumptions.ask`, `agent.assumptions.list`, `agent.assumptions.get`, `agent.assumptions.reply` |
 | Events | `events.subscribe`, `events.wait` |
 | Recording | `recording.start`, `recording.stop` |
@@ -894,7 +894,8 @@ the outcome: a result holds when `standing` is `current` and `verify.state` is
 what it saw after 14 days, and `changed_since_truncated` means that too many
 files changed to be sure that all are named. `guards_changed` names files that decide what passes
 and changed since `guards_since`, which has the values of `since` in
-`changes.list`, and `guards_truncated` says the same about them. Runs that were cancelled or cut off are passed over.
+`changes.list`. `guards_truncated` means that Herdr could not tell whether all of
+them are named. Runs that were cancelled or cut off are passed over.
 
 A work tree has one run at a time: a second `verify.run` returns the open one.
 Four runs can be under way; the next returns `verify_busy`. Without a file, the
@@ -902,7 +903,23 @@ error is `verify_not_defined`, and a file Herdr cannot use gives
 `verify_invalid`. Herdr keeps the last 200 finished runs and what the user
 allowed in `verify.json`. A run ends with its server.
 
-`verify.allow` is only for Herdr clients. Over this socket it returns
+`verify.standings` returns how the agent in each pane stands, for every work tree
+that has a run:
+
+```json
+{"id":"req_4","method":"verify.standings","params":{}}
+{"id":"req_4","result":{"type":"verify_standings","standings":[{"pane_id":"w1:p1","verify_id":"v_3","state":"failed","standing":"current","failed":"test exited with 1"}]}}
+```
+
+It compares nothing itself. `standing` is what Herdr saw when an agent last
+stopped or `verify.status` last asked, and `outdated` while an agent works in the
+work tree. `sent_back` names the task that hands the failure back, until it ends.
+The `purpose` of that task is `check_failure`.
+
+`verify.send_back` is only for Herdr clients. Over this socket it returns
+`verify_send_back_in_tui`, so an agent cannot speak in the user's name.
+
+`verify.allow` is only for Herdr clients too. Over this socket it returns
 `verify_allow_in_tui`, so an agent cannot allow its own commands. A pane on a
 protected host returns `protected_host`.
 

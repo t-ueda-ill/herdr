@@ -1,3 +1,5 @@
+mod standing;
+
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
@@ -356,6 +358,8 @@ async fn a_run_cancelled_at_the_last_moment_does_not_pass() {
             state: VerifyState::Passed,
             tree: None,
             reason: None,
+            guards_changed: false,
+            guards_unknown: false,
         },
     });
 
@@ -412,10 +416,10 @@ impl Fixture {
     fn look_after_quiet(&mut self) {
         self.app
             .start_due_checks(Instant::now() + auto::QUIET + Duration::from_secs(1));
-        // Why `status`: it starts later and does the same work, so the look is
-        // most likely done; then every open run is awaited.
-        self.status().unwrap();
-        std::thread::sleep(Duration::from_millis(200));
+        self.drain_until(|fixture| {
+            let auto = &fixture.app.verify.auto;
+            (!auto.is_looking()).then_some(())
+        });
         self.drain_until(|fixture| {
             fixture
                 .app
@@ -533,6 +537,75 @@ async fn a_passed_run_tells_which_guards_changed() {
     assert_eq!(run.reason.as_deref(), Some("also changed: rules/a"));
     assert_eq!(status.standing, VerifyStanding::Current);
     assert_eq!(status.guards_changed, ["rules/a"]);
+}
+
+fn started_site(fixture: &mut Fixture) -> VerifySite {
+    let pane = fixture.pane.clone();
+    let (_, mut site) = fixture.app.verify_site(None, Some(pane)).unwrap();
+    let store = Store::view(crate::tasks::unix_ms());
+    let tree = snapshot(&site, &store).unwrap();
+    site.start = Some((store, tree));
+    site
+}
+
+fn guarded_fixture() -> Fixture {
+    let fixture = fixture(&format!("guards = [\"rules\"]\n{}", check("test", "true")));
+    std::fs::create_dir(fixture.repo.join("rules")).unwrap();
+    fixture.write("rules/a", "strict\n");
+    fixture.git(&["add", "--all"]);
+    fixture.git(&["commit", "--quiet", "--message", "rules"]);
+    fixture
+}
+
+fn ending(site: &VerifySite) -> Ending {
+    let (_, definition) = find(site).unwrap();
+    run_checks(site, &definition, &AtomicBool::new(false), |_| {})
+}
+
+#[tokio::test]
+async fn a_guard_hidden_from_git_leaves_it_unknown_whether_guards_changed() {
+    let mut fixture = guarded_fixture();
+    let site = started_site(&mut fixture);
+    let untouched = ending(&site);
+    assert!(!untouched.guards_unknown && !untouched.guards_changed);
+
+    fixture.write("rules/a", "weaker\n");
+    fixture.git(&["rm", "--quiet", "--cached", "rules/a"]);
+    fixture.write(".gitignore", "rules/\n");
+
+    let hidden = ending(&site);
+    assert_eq!(hidden.state, VerifyState::Passed);
+    assert!(hidden.guards_unknown);
+    assert!(hidden.reason.unwrap().contains("rules/a"));
+    let judged = status::judge(&site, &[]).unwrap();
+    assert!(judged.guards_truncated);
+}
+
+#[tokio::test]
+async fn a_file_hidden_from_git_that_is_no_guard_does_not_matter() {
+    let mut fixture = guarded_fixture();
+    let site = started_site(&mut fixture);
+    fixture.git(&["rm", "--quiet", "--cached", "file.txt"]);
+    fixture.write(".gitignore", "file.txt\n");
+
+    let run = ending(&site);
+
+    assert_eq!(run.state, VerifyState::Passed);
+    assert!(!run.guards_unknown);
+    assert!(!status::judge(&site, &[]).unwrap().guards_truncated);
+}
+
+#[tokio::test]
+async fn a_lost_start_leaves_it_unknown_whether_guards_changed() {
+    let mut fixture = guarded_fixture();
+    let mut site = started_site(&mut fixture);
+    site.start.as_mut().unwrap().1 = "1".repeat(40);
+
+    let run = ending(&site);
+
+    assert_eq!(run.state, VerifyState::Passed);
+    assert!(run.guards_unknown);
+    assert!(status::judge(&site, &[]).unwrap().guards_truncated);
 }
 
 fn auto_checks(run: &str) -> String {

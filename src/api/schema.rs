@@ -254,6 +254,8 @@ operations::define_operations! {
     VerifyList(EmptyParams) => "verify.list", false, true;
     VerifyCancel(VerifyTarget) => "verify.cancel", false, true;
     VerifyAllow(VerifyAllowParams) => "verify.allow", false, true;
+    VerifyStandings(EmptyParams) => "verify.standings", false, true;
+    VerifySendBack(VerifySendBackParams) => "verify.send_back", true, true;
 }
 
 #[cfg(test)]
@@ -312,6 +314,7 @@ impl Method {
                 | Self::VerifyList(_)
                 | Self::VerifyCancel(_)
                 | Self::VerifyAllow(_)
+                | Self::VerifyStandings(_)
         )
     }
 }

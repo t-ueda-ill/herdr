@@ -315,6 +315,15 @@ fn the_board_marks_agent_cards_as_boxes_and_as_rows_but_not_task_cards() {
             matches!(&requests[..], [(_, Method::AssumptionsAsk(_))]),
             "{requests:?}"
         );
+
+        super::check_results::stand(&mut state, super::check_results::failed());
+        let drawn = frame_rows(&state.compose(130, 40).expect("frame"));
+        let row = &drawn[usize::from(rect.y)];
+        assert_eq!(state.check_marks.hits.len(), 1, "{drawn:#?}");
+        assert_eq!(row.contains("[✗]─[?]"), box_drawn, "{row}");
+        if !box_drawn {
+            assert!(row.contains("space [✗] [?]"), "{row}");
+        }
     }
 }
 

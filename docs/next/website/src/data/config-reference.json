@@ -560,6 +560,12 @@
           "description": "Run the checks of `.herdr/verify.toml` where the focused pane works. Unset by default."
         },
         {
+          "key": "keys.check_results",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "Show what the checks said about the focused pane's work. Unset by default."
+        },
+        {
           "key": "keys.memo",
           "type": "keybinding",
           "default": "unset",

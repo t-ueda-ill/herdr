@@ -70,6 +70,10 @@ impl ClientShellState {
                     self.run_focused_checks(outcome);
                     return;
                 }
+                if action == crate::input::KeybindAction::CheckResults {
+                    self.show_focused_check_results(outcome);
+                    return;
+                }
                 if action == crate::input::KeybindAction::RecordPane {
                     self.record_focused_pane(outcome);
                     return;
@@ -611,6 +615,14 @@ impl ClientShellState {
                 | PendingEndpointKind::AssumptionsReply { .. } => {
                     code == "agent_off_host_undeclared"
                 }
+                // The screen that asked shows why; one that was closed asked
+                // for nothing any more.
+                PendingEndpointKind::VerifyStatus { .. }
+                | PendingEndpointKind::VerifyOutput { .. } => true,
+                PendingEndpointKind::VerifySendBack { screen } => matches!(
+                    &self.overlay,
+                    Some(ClientShellOverlay::CheckResults(overlay)) if overlay.screen == *screen
+                ),
                 _ => false,
             };
             if !shown_inline
@@ -1031,6 +1043,13 @@ impl ClientShellState {
             kind @ (PendingEndpointKind::VerifyRun | PendingEndpointKind::VerifyAllow { .. }) => {
                 self.handle_verify_endpoint_result(kind, result);
                 return (true, Vec::new());
+            }
+            kind @ (PendingEndpointKind::VerifyStatus { .. }
+            | PendingEndpointKind::VerifyOutput { .. }
+            | PendingEndpointKind::VerifySendBack { .. }) => {
+                let mut outcome = ClientShellInput::default();
+                self.handle_check_results_endpoint_result(kind, result, &mut outcome);
+                return (true, outcome.actions);
             }
             PendingEndpointKind::RecordingStart { remember, quick } => {
                 let mut outcome = ClientShellInput::default();

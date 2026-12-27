@@ -272,6 +272,7 @@ impl TaskRecord {
             // Why: a copy that had not landed went to the old server.
             capture_settled: state.is_finished(),
             off_host_permit: None,
+            held: false,
             asked_agent: self.asked_agent,
             submit_seq: 0,
             accept_deadline,

@@ -57,7 +57,7 @@ pub(super) struct ViewUi {
     /// Cards scrolled past at the top of each board column, by column id.
     pub(super) column_scroll: HashMap<String, usize>,
     /// Cells at the end of an agent's one-row card kept for its mark.
-    pub(super) mark_room: u16,
+    pub(super) mark_room: super::assumptions::MarkRoom,
 }
 
 /// The rows a view draws: its items flattened in tree order.
