@@ -35,7 +35,9 @@ This checkout is the fork `t-ueda-ill/herdr`. `origin` is the fork and
   External contributor guardrail in `AGENTS.md` governs anything sent there.
 - Work lands in the fork through pull requests. Never merge a pull request; the
   fork owner merges.
-- Before committing, propose the commit message and get alignment.
+- Commit and push to a task branch without asking first. This replaces the
+  "propose the commit message and get alignment" rule in `AGENTS.md`. Never
+  commit to or push `master` directly.
 - Small changes are fine in the main checkout. Use a task worktree at
   `../herdr-worktrees/<task-slug>` for bigger features, or when unrelated
   changes are already in progress in the main checkout. Do not create nested
@@ -45,6 +47,15 @@ This checkout is the fork `t-ueda-ill/herdr`. `origin` is the fork and
   wait for the review bot on the latest pushed commit. Fix findings you agree
   with and reply with the fix; reply inline with a concise technical reason
   when you disagree.
+- When the pull request is ready, report it, then keep watching until it is
+  merged or closed, without being told. Wait with `gh event listen` on
+  `com.github.pull_request.state.changed.v1` in the background instead of
+  polling, and read the pull request once after it starts.
+- After the merge, update the main checkout, then remove the task worktree and
+  delete the task branch locally and on `origin`. Confirm first that the
+  worktree has no uncommitted changes and the branch has no commits missing
+  from the merged pull request; if it has any, keep both and report them. Do
+  the same check when a pull request closes without a merge, but delete nothing.
 - This fork publishes stable releases only. Skip preview-channel steps in
   `AGENTS.md`.
 
