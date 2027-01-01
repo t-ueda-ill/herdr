@@ -30,6 +30,7 @@ pub enum KeybindAction {
     CheckAssumptions,
     RunChecks,
     CheckResults,
+    AgentSessions,
     Memo,
     RecordPane,
     RenameWorkspace,
@@ -122,6 +123,7 @@ pub(crate) fn resolve_non_indexed_action(
         (&keybinds.check_assumptions, KeybindAction::CheckAssumptions),
         (&keybinds.run_checks, KeybindAction::RunChecks),
         (&keybinds.check_results, KeybindAction::CheckResults),
+        (&keybinds.agent_sessions, KeybindAction::AgentSessions),
         (&keybinds.memo, KeybindAction::Memo),
         (&keybinds.record_pane, KeybindAction::RecordPane),
         (

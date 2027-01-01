@@ -240,6 +240,29 @@ With `auto = true`, Herdr starts the checks 10 seconds after an agent stops work
 
 A notification tells you when an agent's request waits for you and how a run ended. A run in which files changed does not count as passed. Herdr runs no checks on [protected hosts](/docs/configuration/#protected-ssh-hosts), or on a Windows host itself.
 
+## Find and resume agent sessions
+
+Choose `agent sessions` from the global menu, pick `Agent sessions` in the command palette, or set `keys.agent_sessions` (unset by default) to list the Claude Code and Codex sessions of the last 30 days. The list covers this host and every ssh host and container that has a pane open, the last active session first. The time is when something was last said in the session, not when its file changed.
+
+`Tab` switches between all sessions, those that stopped half way, and your favorites. A `!` marks a session that stopped half way:
+
+- it waits for your answer or a permission
+- it ended with an error
+- you interrupted its last turn
+- its process went away in the middle of its work
+
+A session that says it is done counts as ended, even when work is left. Mark it with `f` (`★`) to find it again. `x` hides that a session stopped until it goes on.
+
+`/` searches titles, the last prompt, folders, branches, pull requests, agents and places. Every word has to match.
+
+`Enter` shows the pane that has the session. Without one, Herdr opens a tab in the space that has that place open, in the folder the session started in, and resumes it there: `claude --resume`, `codex resume`, or `claude attach` for a background session. Herdr refuses when the folder is gone, and when it knows that another terminal has the session open. It knows that for Claude where `claude agents` is available, and for Codex only while an unfinished turn goes on.
+
+`o` opens a session that was connected to claude.ai in your browser. Threads that ran in the cloud only are not listed, because Claude Code offers no way to list them.
+
+Herdr reads the agents' own files when the screen opens and once a minute while it stays open. It reads the last part of each file and stores favorites with their titles in `agent-sessions.json` beside its session, never what was said. Claude Code deletes old sessions by default, and a favorite does not prevent that; its row stays and says that its record is gone. [Protected hosts](/docs/configuration/#protected-ssh-hosts) are never read, and sessions that Ask AI started are not listed. A Windows host cannot list sessions yet.
+
+To know whether a Claude session still runs, Herdr uses `claude agents`. Where that is not available, a session whose process went away counts as ended. Codex does not tell which sessions run, so an unfinished turn counts as gone once no Codex runs at that place, or after 12 quiet hours.
+
 ## Custom agent labels
 
 You can rename an agent target for display:

@@ -521,6 +521,7 @@ impl ClientConnection {
                 | Method::SshContainerList(_)
                 | Method::SshOpen(_)
                 | Method::SshHosts(_)
+                | Method::AgentSessionsOpen(_)
                 | Method::TabCreateInherit(_)
                 | Method::PaneSplitInherit(_)
         );
@@ -530,6 +531,7 @@ impl ClientConnection {
             Method::ContainerOpen(params) => params.target.focus(),
             Method::SshContainerOpen(params) => params.target.focus(),
             Method::SshOpen(params) => params.target.focus(),
+            Method::AgentSessionsOpen(params) => params.focus,
             // Why not only when deferred: whether a container reopen defers is
             // decided later from app state; a synchronous response focuses the
             // same tab, so buffering it is harmless.

@@ -566,6 +566,12 @@
           "description": "Show what the checks said about the focused pane's work. Unset by default."
         },
         {
+          "key": "keys.agent_sessions",
+          "type": "keybinding",
+          "default": "unset",
+          "description": "List the agent sessions of every place with a pane: this host, ssh hosts and containers. Unset by default."
+        },
+        {
           "key": "keys.memo",
           "type": "keybinding",
           "default": "unset",

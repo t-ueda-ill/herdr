@@ -69,7 +69,7 @@ fn save_tasks_to(path: &Path, file: &TaskFile) -> std::io::Result<()> {
 }
 
 /// Only this user can read it: it holds prompts and results.
-pub(super) fn save_private_json(path: &Path, file: &impl serde::Serialize) -> std::io::Result<()> {
+pub(crate) fn save_private_json(path: &Path, file: &impl serde::Serialize) -> std::io::Result<()> {
     let target = super::io::resolve_write_target(path)?;
     let parent = target.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)?;

@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 mod agent_declare;
+pub(crate) mod agent_sessions;
 mod agent_usage;
 mod agent_view;
 mod agents;
@@ -173,6 +174,10 @@ impl App {
             }
             AppEvent::TaskBaseCaptured { task, result } => {
                 self.keep_task_base(task, result);
+                return Vec::new();
+            }
+            AppEvent::AgentSessions(event) => {
+                self.handle_agent_sessions_event(*event);
                 return Vec::new();
             }
             AppEvent::Verify(event) => {
@@ -926,6 +931,12 @@ impl App {
                 },
             });
         }
+        // Why at once: another session of the same agent can start there next.
+        if update.agent_released
+            || (update.previous_agent_label.is_some() && update.agent_label.is_none())
+        {
+            self.forget_opened_session(update.ws_idx, update.pane_id);
+        }
         if update.agent_released {
             if let Some(terminal) = self
                 .state
@@ -1294,6 +1305,15 @@ impl App {
             }
             Method::WorkspaceClose(target) => {
                 return self.handle_workspace_close(request.id, target);
+            }
+            Method::AgentSessionsList(_)
+            | Method::AgentSessionsMark(_)
+            | Method::AgentSessionsOpen(_) => {
+                return responses::encode_error(
+                    request.id,
+                    "invalid_request",
+                    "agent sessions are handled asynchronously by the app runtime",
+                );
             }
             Method::WorktreeList(_) | Method::WorktreeOpen(_) => {
                 return responses::encode_error(

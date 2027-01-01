@@ -187,6 +187,7 @@ pub(super) struct ShellHitMap {
     pub(super) verify_scroll: Option<super::verify::VerifyScroll>,
     pub(super) check_results_buttons: Vec<(Rect, super::check_results::CheckResultsButton)>,
     pub(super) check_results_max_scroll: usize,
+    pub(super) agent_sessions_buttons: Vec<(Rect, super::agent_sessions::AgentSessionsButton)>,
     pub(super) memo_scroll: usize,
     pub(super) overlay_favorite: Rect,
     /// A list picker's extra action button, such as stopping a preview.
@@ -401,6 +402,7 @@ pub(super) enum ClientShellOverlayKind {
     Assumptions,
     Verify,
     CheckResults,
+    AgentSessions,
     OpenPicker,
     FileViewer,
     ContextMenu,
@@ -1123,6 +1125,7 @@ pub(super) enum ClientShellOverlay {
     Assumptions(super::assumptions::ClientAssumptionsOverlay),
     Verify(super::verify::ClientVerifyOverlay),
     CheckResults(super::check_results::ClientCheckResultsOverlay),
+    AgentSessions(Box<super::agent_sessions::ClientAgentSessionsOverlay>),
     OpenPicker(ClientOpenPickerOverlay),
     FileViewer(Box<ClientFileViewerOverlay>),
     ContextMenu(ClientContextMenuOverlay),
@@ -1155,6 +1158,7 @@ impl ClientShellOverlay {
             Self::Assumptions(_) => ClientShellOverlayKind::Assumptions,
             Self::Verify(_) => ClientShellOverlayKind::Verify,
             Self::CheckResults(_) => ClientShellOverlayKind::CheckResults,
+            Self::AgentSessions(_) => ClientShellOverlayKind::AgentSessions,
             Self::OpenPicker(_) => ClientShellOverlayKind::OpenPicker,
             Self::FileViewer(_) => ClientShellOverlayKind::FileViewer,
             Self::ContextMenu(_) => ClientShellOverlayKind::ContextMenu,
@@ -1237,6 +1241,12 @@ pub(super) enum PendingEndpointKind {
         status: Option<Box<crate::api::schema::VerifyStatus>>,
     },
     VerifySendBack {
+        screen: u64,
+    },
+    AgentSessionMark {
+        screen: u64,
+    },
+    AgentSessionOpen {
         screen: u64,
     },
     PrepareOpenPicker(OpenPickerSource),

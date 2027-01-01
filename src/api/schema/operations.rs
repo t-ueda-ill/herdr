@@ -189,6 +189,7 @@ mod tests {
             "agent.assumptions.ask",
             "agent.assumptions.reply",
             "verify.send_back",
+            "agent.sessions.open",
             "assist.start",
             "assist.refresh",
             "recording.start",

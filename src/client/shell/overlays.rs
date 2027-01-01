@@ -1,5 +1,7 @@
 use super::*;
 
+#[path = "agent_sessions_overlay.rs"]
+mod agent_sessions_overlay;
 mod assist_overlays;
 #[path = "assumptions_overlay.rs"]
 mod assumptions_overlay;
@@ -59,6 +61,10 @@ pub(crate) struct OverlayRender {
         crate::client::shell::check_results::CheckResultsButton,
     )>,
     pub(crate) check_results_max_scroll: usize,
+    pub(crate) agent_sessions_buttons: Vec<(
+        Rect,
+        crate::client::shell::agent_sessions::AgentSessionsButton,
+    )>,
     pub(crate) favorite: Rect,
     pub(crate) secondary: Rect,
     pub(crate) favorite_marks: Vec<(Rect, usize)>,
@@ -145,6 +151,9 @@ pub(crate) fn render_client_overlay(
         ClientShellOverlay::Verify(v) => verify_overlay::render_verify_overlay(b, v, p),
         ClientShellOverlay::CheckResults(v) => {
             check_results_overlay::render_check_results_overlay(b, v, p)
+        }
+        ClientShellOverlay::AgentSessions(v) => {
+            agent_sessions_overlay::render_agent_sessions_overlay(b, v, p)
         }
         ClientShellOverlay::OpenPicker(v) => {
             open_picker_overlays::render_open_picker_overlay(b, v, p)

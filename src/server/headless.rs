@@ -3538,6 +3538,20 @@ impl HeadlessServer {
                 .handle_deferred_changes_api_request(msg.request, msg.respond_to);
             return changed;
         }
+        // Places are read on workers; the app answers when they report back.
+        if matches!(
+            &msg.request.method,
+            api::schema::Method::AgentSessionsList(_)
+                | api::schema::Method::AgentSessionsMark(_)
+                | api::schema::Method::AgentSessionsOpen(_)
+        ) {
+            self.app.handle_deferred_agent_sessions_api_request(
+                msg.request,
+                msg.respond_to,
+                client_local,
+            );
+            return changed;
+        }
         // A worker reads the checks first; the app answers when it reports back.
         if matches!(
             &msg.request.method,

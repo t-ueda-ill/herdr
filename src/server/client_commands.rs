@@ -528,6 +528,27 @@ mod tests {
         }
         assert_eq!(assumptions_actual, assumptions, "assumptions method shapes");
 
+        let agent_sessions: BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/endpoint-method-shapes-agent-sessions.json"
+        )))
+        .expect("agent sessions endpoint method shape fixture");
+        let mut agent_sessions_actual = BTreeMap::new();
+        for method in [
+            "agent.sessions.list",
+            "agent.sessions.mark",
+            "agent.sessions.open",
+        ] {
+            agent_sessions_actual.insert(
+                method.to_owned(),
+                actual.remove(method).expect("agent sessions method"),
+            );
+        }
+        assert_eq!(
+            agent_sessions_actual, agent_sessions,
+            "agent sessions method shapes"
+        );
+
         let verify: BTreeMap<String, String> = serde_json::from_str(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/endpoint-method-shapes-verify.json"

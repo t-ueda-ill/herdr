@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+pub mod agent_sessions;
 pub mod agent_usage;
 pub mod agents;
 pub mod assist;
@@ -32,6 +33,7 @@ pub mod verify;
 pub mod workspaces;
 pub mod worktrees;
 
+pub use agent_sessions::*;
 pub use agent_usage::*;
 pub use agents::*;
 pub use assist::*;
@@ -256,6 +258,9 @@ operations::define_operations! {
     VerifyAllow(VerifyAllowParams) => "verify.allow", false, true;
     VerifyStandings(EmptyParams) => "verify.standings", false, true;
     VerifySendBack(VerifySendBackParams) => "verify.send_back", true, true;
+    AgentSessionsList(AgentSessionListParams) => "agent.sessions.list", false, true;
+    AgentSessionsMark(AgentSessionMarkParams) => "agent.sessions.mark", false, true;
+    AgentSessionsOpen(AgentSessionOpenParams) => "agent.sessions.open", true, true;
 }
 
 #[cfg(test)]
@@ -315,6 +320,8 @@ impl Method {
                 | Self::VerifyCancel(_)
                 | Self::VerifyAllow(_)
                 | Self::VerifyStandings(_)
+                | Self::AgentSessionsList(_)
+                | Self::AgentSessionsMark(_)
         )
     }
 }

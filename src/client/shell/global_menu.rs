@@ -69,6 +69,10 @@ pub(super) fn global_menu_items(
         "open ssh host",
         ClientGlobalMenuAction::Binding(crate::input::KeybindAction::OpenSshWorkspace),
     ));
+    items.push((
+        "agent sessions",
+        ClientGlobalMenuAction::Binding(crate::input::KeybindAction::AgentSessions),
+    ));
     items.push(("previews", ClientGlobalMenuAction::Previews));
     items.push((
         "memo",

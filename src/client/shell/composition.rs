@@ -1142,6 +1142,7 @@ impl ClientShellState {
                 self.hits.verify_scroll = rendered.verify_scroll;
                 self.hits.check_results_buttons = rendered.check_results_buttons;
                 self.hits.check_results_max_scroll = rendered.check_results_max_scroll;
+                self.hits.agent_sessions_buttons = rendered.agent_sessions_buttons;
                 self.hits.overlay_favorite = rendered.favorite;
                 self.hits.overlay_secondary = rendered.secondary;
                 self.hits.open_picker_favorites = rendered.favorite_marks;

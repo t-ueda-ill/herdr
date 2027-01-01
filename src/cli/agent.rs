@@ -13,6 +13,7 @@ pub(crate) mod bindings;
 #[cfg(test)]
 mod bindings_tests;
 mod location_filter;
+pub(crate) mod sessions;
 
 pub(crate) fn command() -> clap::Command {
     bindings::command()
@@ -63,6 +64,7 @@ pub(super) fn run_agent_command(args: &[String]) -> std::io::Result<i32> {
         Operation::Attach(params) => agent_attach(params),
         Operation::Explain(params) => agent_explain(params),
         Operation::Usage => agent_usage(),
+        Operation::Sessions(operation) => sessions::run(operation),
         Operation::ReportUsage { pane } => agent_report_usage(pane),
     }
 }

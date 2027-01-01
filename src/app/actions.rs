@@ -1528,6 +1528,7 @@ impl AppState {
             | AppEvent::TaskSubmitFailed { .. }
             | AppEvent::TaskResultRead { .. }
             | AppEvent::TaskBaseCaptured { .. }
+            | AppEvent::AgentSessions(_)
             | AppEvent::Verify(_) => Vec::new(),
             AppEvent::UpdateReady {
                 version,

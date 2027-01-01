@@ -229,6 +229,11 @@ pub(crate) fn api_refs(method: &Method) -> Vec<ApiRef<'_>> {
         | Method::VerifyCancel(_)
         | Method::VerifyAllow(_)
         | Method::VerifyStandings(_)
+        // Sessions of a protected host are never read, nor those of its
+        // assists, and opening one stays out of its workspaces.
+        | Method::AgentSessionsList(_)
+        | Method::AgentSessionsMark(_)
+        | Method::AgentSessionsOpen(_)
         | Method::PaneList(_)
         | Method::PaneCurrent(_)
         | Method::PaneGet(_)
@@ -728,7 +733,7 @@ impl App {
         self.reaches_protected_host(&ApiRef::FocusedPane)
     }
 
-    fn workspace_is_protected(&self, ws_idx: usize) -> bool {
+    pub(super) fn workspace_is_protected(&self, ws_idx: usize) -> bool {
         self.state.workspaces.get(ws_idx).is_some_and(|ws| {
             (0..ws.tabs.len()).any(|tab_idx| self.tab_is_protected(ws_idx, tab_idx))
         })
@@ -753,7 +758,7 @@ impl App {
                 .is_some_and(|link| link.protected)
     }
 
-    fn pane_is_protected(&self, ws_idx: usize, pane_id: crate::layout::PaneId) -> bool {
+    pub(super) fn pane_is_protected(&self, ws_idx: usize, pane_id: crate::layout::PaneId) -> bool {
         self.state
             .terminal_id_for_pane(ws_idx, pane_id)
             .is_some_and(|terminal| self.terminal_reaches_protected(terminal.as_str()))
