@@ -110,6 +110,7 @@ herdr pane read w1:p2 --source recent --lines 50
 | タスク | `task.submit`、`task.get`、`task.list`、`task.wait`、`task.cancel`、`task.result` |
 | 変更 | `changes.list`、`changes.diff` |
 | 検証 | `verify.run`、`verify.status`、`verify.get`、`verify.list`、`verify.cancel`、`verify.standings`、`verify.allow`、`verify.send_back` |
+| エージェントの会話 | `agent.sessions.list`、`agent.sessions.mark`、`agent.sessions.open` |
 | 前提の確認 | `agent.assumptions.ask`、`agent.assumptions.list`、`agent.assumptions.get`、`agent.assumptions.reply` |
 | イベント | `events.subscribe`、`events.wait` |
 | 記録 | `recording.start`、`recording.stop` |
@@ -662,6 +663,32 @@ worktree コマンドはライフサイクルイベントも発行します。`w
 ```
 
 `usage` は引数を取らず、`agent_usage` と `accounts` で答えます。`accounts` は `claude` か `codex` が動いているアカウントごとに、`agent`、`account_label`、`account_id`（Herdr がアカウントを読むまでは無い）、`locations`（`agent list --location` が取る id）、`windows` を持ちます。`report_usage` は `pane_id`、`agent`（`claude` か `codex`）、`windows` を取り、そのペインが動く場所のアカウントの使用量として記録し、`ok` で答えます。Herdr が持つ枠よりリセットが早い枠は無視します。知らない `agent` は `invalid_agent` で断ります。もう無いペインはこのホストとして扱います。ソケットに届くのはこのホストのプロセスだけで、Claude Code のバックグラウンドセッションは起動したペインの id を持ち続けるためです。
+
+### エージェントの会話
+
+`agent.sessions.list` は、このホストと、ペインがあるすべての ssh ホストとコンテナについて、過去 30 日の Claude Code と Codex の会話を返します。結果は `agent_sessions` で、`sessions`（最後に動いた順）と `failures`（`location` と `reason`）を持ちます。
+
+```json
+{ "id": "1", "method": "agent.sessions.list", "params": {} }
+{ "id": "2", "method": "agent.sessions.mark", "params": { "agent": "claude", "session_id": "0f3c…", "location": "ssh:devbox", "favorite": true } }
+{ "id": "3", "method": "agent.sessions.open", "params": { "agent": "claude", "session_id": "0f3c…", "location": "ssh:devbox", "focus": true } }
+```
+
+会話は `agent`（`claude` か `codex`）、`session_id`、`location`（`agent list --location` が取る id）、`title`、`last_active_at`（エポックからのミリ秒）、`state` を持ちます。ほかに `pane_id`、`cwd`、`branch`、`pr_url`、`last_prompt`（先頭 200 文字）、`web_url`、`favorite`、`dismissed`、`availability` が付くことがあります。`state` は `working`、`waiting`、`failed`、`interrupted`、`lost`、`ended` のどれかです。`availability` は、その場所に今ペインがないか読めなかったときに `disconnected`、エージェントがお気に入りの記録を消したときに `gone` になり、それ以外では付きません。知らない値は不明として扱ってください。
+
+この要求は、すべての場所の答えを、それぞれ最大 8 秒待ちます。`"at_once": true` を付けると、それまでに読んだ分をすぐ返します。20 秒より古ければ裏で読み直し、まだ答えていない場所がある間は `reading` が `true` になります。
+
+`mark` は `favorite` と `dismissed` の片方か両方を変え、`ok` で答えます。`dismissed` は会話が次に動くまで有効です。`open` は `tab_id`、`pane_id`、`started` を持つ `agent_session_opened` で答えます。すでに会話を開いているペインがあったときは `started` が `false` です。
+
+| コード | いつ |
+| --- | --- |
+| `agent_session_not_found` | その会話がない、記録がなくなった、またはその場所にペインがない |
+| `agent_session_in_use` | 別の端末が会話を開いている |
+| `agent_session_folder_gone` | 会話を始めたフォルダがない |
+| `agent_session_open_failed` | タブかコマンドを始められなかった |
+| `agent_session_mark_failed` | 印を保存できなかった |
+| `agent_sessions_unavailable` | その場所を読めなかった |
+| `platform_unsupported` | サーバーが Windows で動いている |
 
 ## プロンプトタスク
 

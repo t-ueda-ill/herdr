@@ -178,6 +178,22 @@ pub enum ResponseResult {
         /// Oldest first, without what the checks wrote.
         verify: Vec<super::verify::VerifyInfo>,
     },
+    AgentSessions {
+        /// The last active first.
+        sessions: Vec<super::agent_sessions::AgentSessionRow>,
+        /// Places that could not be read.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failures: Vec<super::agent_sessions::AgentSessionFailure>,
+        /// Some places did not answer yet; ask again.
+        #[serde(default, skip_serializing_if = "super::is_false")]
+        reading: bool,
+    },
+    AgentSessionOpened {
+        tab_id: String,
+        pane_id: String,
+        /// False when a pane showed it already.
+        started: bool,
+    },
     VerifyStandings {
         standings: Vec<super::verify::PaneStanding>,
     },

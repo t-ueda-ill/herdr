@@ -114,6 +114,7 @@ Raw socket method names use dot notation:
 | Task | `task.submit`, `task.get`, `task.list`, `task.wait`, `task.cancel`, `task.result` |
 | Changes | `changes.list`, `changes.diff` |
 | Checks | `verify.run`, `verify.status`, `verify.get`, `verify.list`, `verify.cancel`, `verify.standings`, `verify.allow`, `verify.send_back` |
+| Agent sessions | `agent.sessions.list`, `agent.sessions.mark`, `agent.sessions.open` |
 | Assumptions | `agent.assumptions.ask`, `agent.assumptions.list`, `agent.assumptions.get`, `agent.assumptions.reply` |
 | Events | `events.subscribe`, `events.wait` |
 | Recording | `recording.start`, `recording.stop` |
@@ -739,6 +740,32 @@ Read failures in a container or over SSH show in the browser as the page, not as
 ```
 
 `usage` takes no params and answers `agent_usage` with `accounts`, one for each account with a running `claude` or `codex` agent: `agent`, `account_label`, `account_id` (absent until Herdr has read the account), `locations` (ids as `agent list --location` takes), and `windows`. `report_usage` takes `pane_id`, `agent` (`claude` or `codex`), and `windows`, records them for the account where that pane runs, and answers `ok`. A window with an earlier reset than the one Herdr has is ignored. It refuses an unknown `agent` with `invalid_agent`. A pane that no longer exists counts as this host, as only local processes reach the socket; a Claude Code background session keeps the pane id of the pane that started it.
+
+### Agent sessions
+
+`agent.sessions.list` returns the Claude Code and Codex sessions of the last 30 days on this host and on every ssh host and container with a pane, as `agent_sessions` with `sessions` (the last active first) and `failures` (each with `location` and `reason`).
+
+```json
+{ "id": "1", "method": "agent.sessions.list", "params": {} }
+{ "id": "2", "method": "agent.sessions.mark", "params": { "agent": "claude", "session_id": "0f3c…", "location": "ssh:devbox", "favorite": true } }
+{ "id": "3", "method": "agent.sessions.open", "params": { "agent": "claude", "session_id": "0f3c…", "location": "ssh:devbox", "focus": true } }
+```
+
+A session has `agent` (`claude` or `codex`), `session_id`, `location` (an id as `agent list --location` takes), `title`, `last_active_at` in milliseconds since the epoch, and `state`. It can also have `pane_id`, `cwd`, `branch`, `pr_url`, `last_prompt` (its first 200 characters), `web_url`, `favorite`, `dismissed`, and `availability`. `state` is `working`, `waiting`, `failed`, `interrupted`, `lost`, or `ended`. `availability` is `disconnected` when Herdr has no pane there now or could not read the place, and `gone` when the agent deleted the record of a favorite; it is absent otherwise. Treat values you do not know as unknown.
+
+The request waits for every place, for up to 8 seconds each. With `"at_once": true` it answers with what Herdr read so far, reads again in the background when that is older than 20 seconds, and sets `reading` to `true` while places still answer.
+
+`mark` changes `favorite`, `dismissed`, or both, and answers `ok`. `dismissed` holds until the session goes on. `open` answers `agent_session_opened` with `tab_id`, `pane_id`, and `started`, which is `false` when a pane had the session already.
+
+| Code | When |
+| --- | --- |
+| `agent_session_not_found` | no such session, its record is gone, or no pane is at its location |
+| `agent_session_in_use` | another terminal has the session open |
+| `agent_session_folder_gone` | the folder the session started in is gone |
+| `agent_session_open_failed` | the tab or the command could not be started |
+| `agent_session_mark_failed` | the mark could not be saved |
+| `agent_sessions_unavailable` | the place could not be read |
+| `platform_unsupported` | the server runs on Windows |
 
 ## Prompt tasks
 

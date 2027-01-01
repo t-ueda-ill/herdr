@@ -560,6 +560,8 @@ impl ClientShellState {
                 | PendingEndpointKind::VerifyStatus { .. }
                 | PendingEndpointKind::VerifyOutput { .. }
                 | PendingEndpointKind::VerifySendBack { .. }
+                | PendingEndpointKind::AgentSessionMark { .. }
+                | PendingEndpointKind::AgentSessionOpen { .. }
                 | PendingEndpointKind::AssumptionsReply { .. }
                 | PendingEndpointKind::RecordingStart { .. },
                 Err(_),

@@ -74,6 +74,10 @@ impl ClientShellState {
                     self.show_focused_check_results(outcome);
                     return;
                 }
+                if action == crate::input::KeybindAction::AgentSessions {
+                    self.open_agent_sessions(outcome);
+                    return;
+                }
                 if action == crate::input::KeybindAction::RecordPane {
                     self.record_focused_pane(outcome);
                     return;
@@ -431,6 +435,7 @@ impl ClientShellState {
             crate::api::schema::Method::PaneSplitInherit(params) => params.focus,
             crate::api::schema::Method::AssistStart(params) => params.focus,
             crate::api::schema::Method::SshOpen(params) => params.target.focus(),
+            crate::api::schema::Method::AgentSessionsOpen(params) => params.focus,
             crate::api::schema::Method::ContainerOpen(params) => params.target.focus(),
             crate::api::schema::Method::SshContainerOpen(params) => params.target.focus(),
             _ => false,
@@ -623,6 +628,10 @@ impl ClientShellState {
                     &self.overlay,
                     Some(ClientShellOverlay::CheckResults(overlay)) if overlay.screen == *screen
                 ),
+                PendingEndpointKind::AgentSessionMark { .. }
+                | PendingEndpointKind::AgentSessionOpen { .. } => {
+                    matches!(&self.overlay, Some(ClientShellOverlay::AgentSessions(_)))
+                }
                 _ => false,
             };
             if !shown_inline
@@ -1050,6 +1059,11 @@ impl ClientShellState {
                 let mut outcome = ClientShellInput::default();
                 self.handle_check_results_endpoint_result(kind, result, &mut outcome);
                 return (true, outcome.actions);
+            }
+            kind @ (PendingEndpointKind::AgentSessionMark { .. }
+            | PendingEndpointKind::AgentSessionOpen { .. }) => {
+                self.handle_agent_sessions_endpoint_result(kind, result);
+                return (true, Vec::new());
             }
             PendingEndpointKind::RecordingStart { remember, quick } => {
                 let mut outcome = ClientShellInput::default();

@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::api::agent_sessions::AgentSessionsEvent;
 
 impl HeadlessServer {
     fn pane_effective_state(&self, pane_id: crate::layout::PaneId) -> crate::detect::AgentState {
@@ -375,6 +376,12 @@ impl HeadlessServer {
             AppEvent::SshOpenFinished(result) if result.params.target.focus() => {
                 Some(&mut result.respond_to)
             }
+            AppEvent::AgentSessions(event) => match event.as_mut() {
+                AgentSessionsEvent::Open(opening, _) if opening.focus => {
+                    Some(&mut opening.respond_to)
+                }
+                _ => None,
+            },
             _ => None,
         };
         let mut focused_worktree_response = focus_response.map(|respond_to| {
@@ -676,11 +683,26 @@ impl HeadlessServer {
                     spawned
                 }
             }
-            AppEvent::WorktreeAddFinished(_)
+            AppEvent::AgentSessions(event)
+                if !matches!(event.as_ref(), AgentSessionsEvent::Open(..)) =>
+            {
+                self.app.handle_internal_event(ev);
+                false
+            }
+            AppEvent::AgentSessions(_)
+            | AppEvent::WorktreeAddFinished(_)
             | AppEvent::WorktreeReadFinished(_)
             | AppEvent::ContainerOpenFinished(_)
             | AppEvent::SshOpenFinished(_) => {
+                let opening = match &ev {
+                    AppEvent::AgentSessions(event) => match event.as_ref() {
+                        AgentSessionsEvent::Open(opening, _) => Some(opening),
+                        _ => None,
+                    },
+                    _ => None,
+                };
                 let deferred_request_id = match &ev {
+                    AppEvent::AgentSessions(_) => opening.map(|opening| opening.id.as_str()),
                     AppEvent::WorktreeAddFinished(result) => result
                         .api_request
                         .as_ref()
@@ -691,6 +713,9 @@ impl HeadlessServer {
                     _ => None,
                 };
                 let client_local = match &ev {
+                    AppEvent::AgentSessions(_) => {
+                        opening.is_some_and(|opening| opening.client_local)
+                    }
                     AppEvent::WorktreeReadFinished(result) => result.client_local,
                     AppEvent::ContainerOpenFinished(result) => result.client_local,
                     AppEvent::SshOpenFinished(result) => result.client_local,

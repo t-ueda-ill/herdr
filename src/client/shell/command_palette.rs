@@ -136,6 +136,11 @@ fn actions(keybinds: &crate::config::Keybinds) -> Vec<(&'static str, A, String)>
             A::CheckResults,
             label(&keybinds.check_results),
         ),
+        (
+            "Agent sessions",
+            A::AgentSessions,
+            label(&keybinds.agent_sessions),
+        ),
         ("Clipboard memo", A::Memo, label(&keybinds.memo)),
         (
             "Record the pane",

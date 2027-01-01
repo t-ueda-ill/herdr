@@ -141,6 +141,7 @@ pub(crate) fn keybind_help_groups(
                     "check the agent's assumptions",
                 ),
                 entry(binding_label(&keybinds.run_checks), "run the checks"),
+                entry(binding_label(&keybinds.agent_sessions), "agent sessions"),
                 entry(binding_label(&keybinds.memo), "clipboard memo"),
                 entry(binding_label(&keybinds.record_pane), "record pane"),
                 entry(

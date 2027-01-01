@@ -125,7 +125,7 @@ impl App {
     }
 
     /// How to run a command where the pane's shell runs; `None` on this host.
-    fn pane_environment(
+    pub(super) fn pane_environment(
         &self,
         ws_idx: usize,
         pane_id: crate::layout::PaneId,

@@ -1676,6 +1676,7 @@ impl ClientShellState {
             || self.route_assumptions_mouse(mouse.kind, point, outcome)
             || self.route_verify_mouse(mouse.kind, point, outcome)
             || self.route_check_results_mouse(mouse.kind, point, outcome)
+            || self.route_agent_sessions_mouse(mouse.kind, point, outcome)
             || self.route_recording_mouse(mouse.kind, point, outcome)
         {
             return;

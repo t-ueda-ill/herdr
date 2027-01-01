@@ -16,6 +16,10 @@ pub(super) enum EndpointQueryKind {
     Assumptions,
     /// How its agents stand against their checks.
     Standings,
+    /// The list on the agent sessions screen with this number.
+    AgentSessions {
+        screen: u64,
+    },
     /// The preview of one pane.
     Preview(super::goto_preview::GotoPreviewRead),
     /// The full view of one pane.
@@ -146,6 +150,9 @@ impl ClientShellState {
             EndpointQueryKind::TaskList => self.receive_goto_tasks(endpoint_id, result),
             EndpointQueryKind::Assumptions => self.receive_assumptions(endpoint_id, result),
             EndpointQueryKind::Standings => self.receive_standings(endpoint_id, result),
+            EndpointQueryKind::AgentSessions { screen } => {
+                self.receive_agent_sessions(endpoint_id, screen, result)
+            }
             EndpointQueryKind::Preview(read) => {
                 self.receive_goto_preview(endpoint_id, read, result)
             }

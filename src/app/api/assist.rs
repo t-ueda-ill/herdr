@@ -174,7 +174,12 @@ impl App {
                 ratio,
             });
         let previous_focus = self.state.current_pane_focus_target();
-        let extra_env = vec![("HERDR_ASSIST_TARGET".to_owned(), params.pane_id.clone())];
+        let mut extra_env = vec![("HERDR_ASSIST_TARGET".to_owned(), params.pane_id.clone())];
+        if protected {
+            // Why: its record would keep the protected screen on this host,
+            // where `agent.sessions.*` and `claude --resume` find it.
+            extra_env.push(("CLAUDE_CODE_SKIP_PROMPT_HISTORY".to_owned(), "1".to_owned()));
+        }
         let scrollback_limit_bytes = self.state.pane_scrollback_limit_bytes;
         let host_terminal_theme = self.state.host_terminal_theme;
         let host_terminal_appearance = self.pane_host_terminal_appearance();

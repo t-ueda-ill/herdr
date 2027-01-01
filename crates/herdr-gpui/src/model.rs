@@ -2274,6 +2274,7 @@ pub fn command_for_action(action: herdr::KeybindAction) -> Option<PaletteCommand
         | A::ToggleSidebar
         | A::OpenNotificationTarget
         | A::RecordPane
+        | A::AgentSessions
         | A::CheckAssumptions
         | A::RunChecks
         | A::CheckResults

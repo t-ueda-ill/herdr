@@ -1733,6 +1733,71 @@
           ],
           "type": "object"
         },
+        "AgentSessionListParams": {
+          "properties": {
+            "at_once": {
+              "description": "Answers at once with what was read so far, and reads again in the\nbackground when that is old. Waits for every place when false.",
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
+        "AgentSessionMarkParams": {
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "dismissed": {
+              "description": "Hides that it stopped, until it goes on. Leaves it as it is when absent.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "favorite": {
+              "description": "Leaves it as it is when absent.",
+              "type": [
+                "boolean",
+                "null"
+              ]
+            },
+            "location": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "agent",
+            "session_id",
+            "location"
+          ],
+          "type": "object"
+        },
+        "AgentSessionOpenParams": {
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "focus": {
+              "default": false,
+              "type": "boolean"
+            },
+            "location": {
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "agent",
+            "session_id",
+            "location"
+          ],
+          "type": "object"
+        },
         "AgentStartParams": {
           "properties": {
             "args": {
@@ -9784,6 +9849,54 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.sessions.list",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentSessionListParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.sessions.mark",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentSessionMarkParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "agent.sessions.open",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/AgentSessionOpenParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -10218,6 +10331,43 @@
           ],
           "type": "object"
         },
+        "AgentSessionAvailability": {
+          "oneOf": [
+            {
+              "enum": [
+                "available",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "disconnected",
+              "description": "Herdr has no pane there now, or could not read it. The row is what it\nread last.",
+              "type": "string"
+            },
+            {
+              "const": "gone",
+              "description": "The agent deleted the record of a favorite.",
+              "type": "string"
+            }
+          ]
+        },
+        "AgentSessionFailure": {
+          "description": "A place whose sessions could not be read.",
+          "properties": {
+            "location": {
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "location",
+            "reason"
+          ],
+          "type": "object"
+        },
         "AgentSessionInfo": {
           "properties": {
             "agent": {
@@ -10247,6 +10397,127 @@
             "path"
           ],
           "type": "string"
+        },
+        "AgentSessionRow": {
+          "properties": {
+            "agent": {
+              "description": "`claude` or `codex`.",
+              "type": "string"
+            },
+            "availability": {
+              "$ref": "#/schemas/success_response/$defs/AgentSessionAvailability"
+            },
+            "branch": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "dismissed": {
+              "description": "The user does not want to see that it stopped, until it goes on.",
+              "type": "boolean"
+            },
+            "favorite": {
+              "type": "boolean"
+            },
+            "last_active_at": {
+              "description": "When something was last said in it, in milliseconds since the epoch.",
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "last_prompt": {
+              "description": "The start of the last prompt.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "location": {
+              "description": "Where it is kept, as `agent list --location` takes.",
+              "type": "string"
+            },
+            "pane_id": {
+              "description": "The pane that shows it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "pr_url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_id": {
+              "type": "string"
+            },
+            "state": {
+              "$ref": "#/schemas/success_response/$defs/AgentSessionState"
+            },
+            "title": {
+              "type": "string"
+            },
+            "web_url": {
+              "description": "Its page at claude.ai, for a session that was connected there.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "agent",
+            "session_id",
+            "location",
+            "title",
+            "last_active_at",
+            "state"
+          ],
+          "type": "object"
+        },
+        "AgentSessionState": {
+          "oneOf": [
+            {
+              "enum": [
+                "working",
+                "unknown"
+              ],
+              "type": "string"
+            },
+            {
+              "const": "waiting",
+              "description": "It waits for an answer or a permission.",
+              "type": "string"
+            },
+            {
+              "const": "failed",
+              "description": "It ended with an error.",
+              "type": "string"
+            },
+            {
+              "const": "interrupted",
+              "description": "The user stopped its last turn.",
+              "type": "string"
+            },
+            {
+              "const": "lost",
+              "description": "Its process went away during a turn.",
+              "type": "string"
+            },
+            {
+              "const": "ended",
+              "description": "Nothing is left open, as far as its record tells.",
+              "type": "string"
+            }
+          ]
         },
         "AgentStatus": {
           "enum": [
@@ -15451,6 +15722,62 @@
               "required": [
                 "type",
                 "verify"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "failures": {
+                  "description": "Places that could not be read.",
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/AgentSessionFailure"
+                  },
+                  "type": "array"
+                },
+                "reading": {
+                  "description": "Some places did not answer yet; ask again.",
+                  "type": "boolean"
+                },
+                "sessions": {
+                  "description": "The last active first.",
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/AgentSessionRow"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "agent_sessions",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "sessions"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "pane_id": {
+                  "type": "string"
+                },
+                "started": {
+                  "description": "False when a pane showed it already.",
+                  "type": "boolean"
+                },
+                "tab_id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "agent_session_opened",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "tab_id",
+                "pane_id",
+                "started"
               ],
               "type": "object"
             },

@@ -186,6 +186,7 @@ pub struct App {
     pub(crate) task_save: task_save::TaskSave,
     pub(crate) task_captures: task_capture::TaskCaptures,
     pub(crate) verify: api::verify::VerifyRuns,
+    pub(crate) agent_sessions: api::agent_sessions::AgentSessions,
     session_writer: Arc<std::sync::Mutex<crate::persist::SessionWriter>>,
     pane_exit_checkpoint_pending: bool,
     server_hangup_probe: fn() -> bool,
@@ -746,6 +747,7 @@ impl App {
             task_save,
             task_captures: task_capture::TaskCaptures::default(),
             verify: api::verify::VerifyRuns::load(policy.persist_session),
+            agent_sessions: api::agent_sessions::AgentSessions::load(policy.persist_session),
             session_writer,
             pane_exit_checkpoint_pending: false,
             #[cfg(not(test))]

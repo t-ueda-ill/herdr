@@ -239,6 +239,7 @@ pub(crate) enum Operation {
     Attach(Attach),
     Explain(Explain),
     Usage,
+    Sessions(super::sessions::Operation),
     /// `--from` has one value, which clap checks.
     ReportUsage {
         pane: Option<String>,
@@ -289,6 +290,7 @@ pub(crate) fn command() -> Command {
         .subcommand(leaf("explain", ExplainProjection::arguments(), "Explain agent detection state")
             .group(ArgGroup::new("explain_source").args(["target", "file"]).required(true)))
         .subcommand(leaf("usage", Vec::new(), "Show 5h and 1w usage per agent account"))
+        .subcommand(super::sessions::command())
         .subcommand(leaf("report-usage", vec![
                 clap::Arg::new("from").long("from").value_name("SOURCE").required(true)
                     .value_parser(clap::builder::PossibleValuesParser::new(REPORT_USAGE_SOURCES))
@@ -328,6 +330,10 @@ pub(crate) fn from_matches(matches: &ArgMatches) -> Result<Operation, ParseError
         "attach" => Operation::Attach(AttachProjection::from_matches(matches)?),
         "explain" => Operation::Explain(ExplainProjection::from_matches(matches)?),
         "usage" => Operation::Usage,
+        "sessions" => Operation::Sessions(
+            super::sessions::from_matches(matches)
+                .ok_or_else(|| ParseError::Usage("missing agent sessions command".into()))?,
+        ),
         "report-usage" => Operation::ReportUsage {
             pane: matches.get_one::<String>("pane").cloned(),
         },

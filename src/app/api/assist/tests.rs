@@ -484,6 +484,34 @@ async fn an_assist_for_a_protected_pane_is_claude_without_a_shell() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn claude_keeps_no_record_of_an_assist_for_a_protected_pane_only() {
+    for protected in [true, false] {
+        let mut fixture = fixture(80, MARKED_SHELL);
+        add_fake_claude(&fixture);
+        if protected {
+            protect_target(&mut fixture);
+        }
+        let told = fixture.bin.join("history");
+        std::fs::write(
+            fixture.bin.join("claude"),
+            "#!/bin/sh\necho \"$CLAUDE_CODE_SKIP_PROMPT_HISTORY.\" > \"${0%/*}/history\"\nsleep 30\n",
+        )
+        .unwrap();
+        started(&start_with(&mut fixture, None));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let skips = loop {
+            match std::fs::read_to_string(&told) {
+                Ok(skips) if skips.ends_with('\n') => break skips,
+                _ if std::time::Instant::now() > deadline => panic!("claude did not start"),
+                _ => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+            }
+        };
+        assert_eq!(skips, if protected { "1.\n" } else { ".\n" });
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_protected_pane_refuses_an_assist_that_could_keep_a_shell() {
     let mut fixture = fixture(80, MARKED_SHELL);
     protect_target(&mut fixture);

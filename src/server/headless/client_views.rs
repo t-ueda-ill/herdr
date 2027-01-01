@@ -247,6 +247,7 @@ impl HeadlessServer {
                 | Method::WorktreeCreate(_)
                 | Method::WorktreeOpen(_)
                 | Method::WorktreeRemove(_)
+                | Method::AgentSessionsOpen(_)
                 | Method::ContainerOpen(_)
                 | Method::SshContainerOpen(_)
                 | Method::SshOpen(_)
@@ -306,6 +307,7 @@ impl HeadlessServer {
                 | Method::WorktreeCreate(_)
                 | Method::WorktreeOpen(_)
                 | Method::WorktreeRemove(_)
+                | Method::AgentSessionsOpen(_)
                 | Method::ContainerOpen(_)
                 | Method::SshContainerOpen(_)
                 | Method::SshOpen(_)
@@ -350,6 +352,7 @@ impl HeadlessServer {
                 | Method::WorktreeCreate(_)
                 | Method::WorktreeOpen(_)
                 | Method::WorktreeRemove(_)
+                | Method::AgentSessionsOpen(_)
                 | Method::ContainerOpen(_)
                 | Method::SshContainerOpen(_)
                 | Method::SshOpen(_)
@@ -365,6 +368,7 @@ impl HeadlessServer {
                 "/result/tab/tab_id"
             }
             "pane_info" => "/result/pane/tab_id",
+            "agent_session_opened" => "/result/tab_id",
             _ => return None,
         };
         response
