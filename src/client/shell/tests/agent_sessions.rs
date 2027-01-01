@@ -352,6 +352,23 @@ fn the_next_session_is_selected_when_the_selected_one_leaves_the_list() {
 }
 
 #[test]
+fn a_star_that_cannot_be_sent_is_not_shown() {
+    let mut state = open(three());
+    state.set_endpoint_methods(Some(["agent.sessions.list".to_owned()].into()));
+    keys(&mut state, "f");
+    assert!(screen(&mut state).contains("★ 1"), "only the one before");
+}
+
+#[test]
+fn a_mark_that_answers_does_not_open_a_session_twice() {
+    let mut state = open(three());
+    let marked = keys(&mut state, "f");
+    assert_eq!(press(&mut state, KeyCode::Enter).len(), 1);
+    state.handle_endpoint_result("boot-1", &marked[0].0, Ok(ResponseResult::Ok {}));
+    assert!(press(&mut state, KeyCode::Enter).is_empty());
+}
+
+#[test]
 fn a_click_stars_a_row_changes_the_filter_or_opens_a_row() {
     let mut state = open(three());
     let sent = click(&mut state, B::Row(1), 0);

@@ -87,7 +87,8 @@ codex_end() {
     BEGIN { turn = "asked" }
     match($0, /^[{]"timestamp":"[^"]*"/) { at = substr($0, 2, RLENGTH - 1) }
     /"type":"event_msg","payload":[{]"type":"task_started"/ { turn = "asked" }
-    /"type":"event_msg","payload":[{]"type":"task_complete"/ { turn = "answered" }
+    /"type":"event_msg","payload":[{]"type":"error"/ { turn = "error" }
+    /"type":"event_msg","payload":[{]"type":"task_complete"/ { if (turn != "error") turn = "answered" }
     /"type":"event_msg","payload":[{]"type":"turn_aborted"/ { turn = "interrupted" }
     END { print "turn " turn " " at; if (at == "") exit 8 }'
 }
@@ -121,10 +122,11 @@ if [ -d "$claude_dir/projects" ]; then
 fi
 codex_dir=${CODEX_HOME:-$HOME/.codex}
 if [ -d "$codex_dir/sessions" ]; then
-  # Small images have no `ps`.
-  if (ps -A -o comm 2>/dev/null || ps -o comm 2>/dev/null || cat /proc/[0-9]*/comm 2>/dev/null) | grep -q '^\(.*/\)\{0,1\}codex'; then
-    echo codex-running
-  fi
+  # Small images have no `ps`. The server that editors and plugins start has no
+  # session of a person.
+  (ps -A -o args 2>/dev/null || ps -o args 2>/dev/null ||
+    for c in /proc/[0-9]*/cmdline; do tr '\0' ' ' <"$c"; echo; done 2>/dev/null) |
+    awk '$1 ~ /^(.*\/)?codex$/ && !/ app-server/ { found = 1 } END { if (found) print "codex-running" }'
   find "$codex_dir/sessions/" -name 'rollout-*.jsonl' \( -mtime "-$days" "$@" \) 2>/dev/null |
   while IFS= read -r f; do
     # Why only these: plugins and reviews start sessions of their own, and
@@ -139,14 +141,15 @@ if [ -d "$codex_dir/sessions" ]; then
     read_end "$f" codex_end
   done
   since=$(( $(date +%s) - days * 86400 ))
-  [ -f "$codex_dir/history.jsonl" ] && awk -v since="$since" '
+  # Why the first words however old: they tell what Ask AI started.
+  [ -f "$codex_dir/history.jsonl" ] && awk -v since="$since" -v asked="$*" '
     match($0, /"session_id":"[^"]*"/) {
-      id = substr($0, RSTART, RLENGTH)
-      if (!match($0, /"ts":[0-9]+/) || substr($0, RSTART + 5, RLENGTH - 5) + 0 < since) next
+      id = substr($0, RSTART + 14, RLENGTH - 15)
       if (!(id in first)) first[id] = substr($0, 1, 600)
       last[id] = substr($0, 1, 900)
+      if (match($0, /"ts":[0-9]+/)) at[id] = substr($0, RSTART + 5, RLENGTH - 5) + 0
     }
-    END { for (id in last) { print "codex-first " first[id]; print "codex-last " last[id] } }' \
+    END { for (id in last) if (at[id] >= since || index(asked, id ".jsonl")) { print "codex-first " first[id]; print "codex-last " last[id] } }' \
     "$codex_dir/history.jsonl" 2>/dev/null
   [ -f "$codex_dir/session_index.jsonl" ] && tail -n 300 "$codex_dir/session_index.jsonl" | sed 's/^/codex-name /'
 fi

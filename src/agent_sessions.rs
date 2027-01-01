@@ -18,6 +18,8 @@ pub(crate) const DAYS: &str = "30";
 /// Codex does not tell which sessions have a process, so another Codex on the
 /// same machine hides that one went away. After this long it did.
 const CODEX_QUIET_MS: u64 = 12 * 60 * 60 * 1000;
+/// A longer silence can be a Codex that went away while another one runs.
+const CODEX_BUSY_MS: u64 = 10 * 60 * 1000;
 /// Of one place, the last active ones.
 const MAX_SESSIONS: usize = 500;
 const MAX_TEXT_CHARS: usize = 200;
@@ -289,7 +291,7 @@ impl Record {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct CodexTexts {
     first: Option<String>,
     last: Option<String>,
@@ -297,7 +299,8 @@ struct CodexTexts {
 }
 
 /// Reads what [`READ_SCRIPT`] printed. `None` when it did not get to its end.
-pub(crate) fn parse(output: &str, now_ms: u64) -> Option<Vec<Session>> {
+/// The sessions in `asked` are kept however many others are newer.
+pub(crate) fn parse(output: &str, asked: &[String], now_ms: u64) -> Option<Vec<Session>> {
     let mut agents = None;
     let mut codex_running = false;
     let mut records: Vec<Record> = Vec::new();
@@ -357,7 +360,7 @@ pub(crate) fn parse(output: &str, now_ms: u64) -> Option<Vec<Session>> {
         .filter_map(|record| match record.agent {
             SessionAgent::Claude => claude_session(record, agents.as_deref()),
             SessionAgent::Codex => {
-                let texts = texts.remove(&record.id).unwrap_or_default();
+                let texts = texts.get(&record.id).cloned().unwrap_or_default();
                 codex_session(record, texts, codex_running, now_ms)
             }
         })
@@ -370,7 +373,11 @@ pub(crate) fn parse(output: &str, now_ms: u64) -> Option<Vec<Session>> {
     // A resumed Codex session can have more than one file.
     let mut seen = std::collections::HashSet::new();
     sessions.retain(|session| seen.insert((session.agent, session.id.clone())));
-    sessions.truncate(MAX_SESSIONS);
+    let mut count = 0;
+    sessions.retain(|session| {
+        count += 1;
+        count <= MAX_SESSIONS || asked.contains(&session.id)
+    });
     Some(sessions)
 }
 
@@ -431,11 +438,14 @@ fn codex_session(
         return None;
     }
     let last_active_ms = record.at?;
-    let quiet = now_ms.saturating_sub(last_active_ms) >= CODEX_QUIET_MS;
+    let quiet_ms = now_ms.saturating_sub(last_active_ms);
     let (state, running) = match record.turn {
         Turn::Open if !codex_running => (AgentSessionState::Lost, Some(false)),
-        Turn::Open if quiet => (AgentSessionState::Lost, None),
-        Turn::Open => (AgentSessionState::Working, Some(true)),
+        Turn::Open if quiet_ms >= CODEX_QUIET_MS => (AgentSessionState::Lost, None),
+        Turn::Open => (
+            AgentSessionState::Working,
+            (quiet_ms < CODEX_BUSY_MS).then_some(true),
+        ),
         // One of the Codex that run can have it open.
         turn => (turn.at_rest(), (!codex_running).then_some(false)),
     };

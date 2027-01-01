@@ -1,5 +1,5 @@
 //! What the user marked about sessions, stored at `agent-sessions.json`
-//! beside Herdr's session. It holds titles, and nothing else that was said.
+//! beside Herdr's session.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

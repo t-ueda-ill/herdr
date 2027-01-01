@@ -362,23 +362,31 @@ impl ClientShellState {
         let Some(row) = overlay.rows.iter_mut().find(|row| id.is(row)) else {
             return;
         };
+        let before = row.clone();
         let (favorite, dismissed) = change(row);
         overlay.error = None;
         overlay.list_failed = false;
         overlay.selected = Some(id.clone());
         overlay.follow_selection(at);
         let screen = overlay.screen;
-        self.push_endpoint_method_with_kind(
+        let sent = self.push_endpoint_method_with_kind(
             Method::AgentSessionsMark(AgentSessionMarkParams {
-                agent: id.agent,
-                session_id: id.id,
-                location: id.location,
+                agent: id.agent.clone(),
+                session_id: id.id.clone(),
+                location: id.location.clone(),
                 favorite,
                 dismissed,
             }),
             PendingEndpointKind::AgentSessionMark { screen },
             outcome,
         );
+        if let Some(overlay) = self.sessions_screen(screen).filter(|_| !sent) {
+            // No answer will come that takes it back.
+            if let Some(row) = overlay.rows.iter_mut().find(|row| id.is(row)) {
+                *row = before;
+            }
+            overlay.selected = Some(id);
+        }
     }
 
     fn press_agent_sessions_button(
@@ -472,7 +480,10 @@ impl ClientShellState {
             return;
         };
         let opened = matches!(kind, PendingEndpointKind::AgentSessionOpen { .. });
-        overlay.opening = false;
+        // Why not for a mark: one that was sent before can answer meanwhile.
+        if opened {
+            overlay.opening = false;
+        }
         match result {
             Ok(_) if opened => self.overlay = None,
             Ok(_) => {}

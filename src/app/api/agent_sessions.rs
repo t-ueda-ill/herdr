@@ -20,6 +20,7 @@ use crate::events::AppEvent;
 use crate::noninteractive_process::RunError;
 use crate::offhost::PaneEnvironment;
 use crate::pane::PaneLaunchTarget;
+use crate::ssh_host::SshLaunch;
 use crate::terminal::TerminalId;
 
 use super::responses::{encode_error, encode_success};
@@ -56,7 +57,7 @@ pub(crate) struct AgentSessions {
     /// container has no way to tell its session.
     opened: HashMap<TerminalId, Opened>,
     /// The reads that tests see instead of starting them.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) started: Vec<Vec<Place>>,
 }
 
@@ -122,7 +123,7 @@ impl AgentSessions {
             read_at: None,
             waiting: Vec::new(),
             opened: HashMap::new(),
-            #[cfg(test)]
+            #[cfg(all(test, unix))]
             started: Vec::new(),
         }
     }
@@ -168,7 +169,7 @@ fn read_place(place: &Place, favorites: &[String]) -> Result<Vec<Session>, Strin
     let mut args = vec![DAYS];
     args.extend(favorites.iter().map(String::as_str));
     let output = run(place, READ_SCRIPT, &args)?;
-    crate::agent_sessions::parse(&output, crate::tasks::unix_ms())
+    crate::agent_sessions::parse(&output, favorites, crate::tasks::unix_ms())
         .ok_or_else(|| "the answer was cut off".to_owned())
 }
 
@@ -449,7 +450,7 @@ impl App {
             .failures
             .retain(|location, _| here.contains(location));
         sessions.asked = here;
-        #[cfg(test)]
+        #[cfg(all(test, unix))]
         sessions.started.push(places.clone());
         // Why: it would be the real `$HOME`, and real hosts.
         if cfg!(test) {
@@ -821,6 +822,17 @@ impl App {
             ))
         })?;
         let mut environment = opening.place.environment.clone();
+        if let Some(PaneEnvironment::Ssh(SshLaunch {
+            has_remote_command: true,
+            ..
+        })) = &environment
+        {
+            // Its tab shows another program than a shell in the folder.
+            return Err(failed(format!(
+                "{} has a RemoteCommand in its ssh config; resume it there yourself: {command}",
+                opening.place.location
+            )));
+        }
         match &mut environment {
             Some(PaneEnvironment::Ssh(launch)) => launch.start_dir = cwd.map(PathBuf::from),
             Some(PaneEnvironment::Container(launch)) => launch.start_dir = cwd.map(PathBuf::from),
@@ -853,16 +865,6 @@ impl App {
             return Err(failed(reason));
         };
         let pane = self.parse_pane_id(&root_pane.pane_id);
-        if let Some(terminal) = pane.and_then(|(ws_idx, pane_id)| {
-            let workspace = self.state.workspaces.get(ws_idx)?;
-            workspace.terminal_id(pane_id).cloned()
-        }) {
-            let opened = Opened {
-                key: opening.key.clone(),
-                at: Instant::now(),
-            };
-            self.agent_sessions.opened.insert(terminal, opened);
-        }
         let typed = pane
             .and_then(|(ws_idx, pane_id)| {
                 self.state
@@ -877,6 +879,15 @@ impl App {
             return Err(failed(format!(
                 "the tab opened, but the command could not be typed: {command}"
             )));
+        }
+        if let Some(terminal) =
+            pane.and_then(|(ws_idx, pane_id)| self.state.terminal_id_for_pane(ws_idx, pane_id))
+        {
+            let opened = Opened {
+                key: opening.key.clone(),
+                at: Instant::now(),
+            };
+            self.agent_sessions.opened.insert(terminal, opened);
         }
         Ok(ResponseResult::AgentSessionOpened {
             tab_id: tab.tab_id,
@@ -899,5 +910,6 @@ fn location_id(environment: Option<&PaneEnvironment>) -> String {
     .id
 }
 
-#[cfg(test)]
+// The feature answers `platform_unsupported` on Windows.
+#[cfg(all(test, unix))]
 mod tests;

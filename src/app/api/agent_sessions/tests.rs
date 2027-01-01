@@ -34,7 +34,11 @@ fn app_at(hosts: &[Option<&str>]) -> App {
         let mut runtime = TerminalRuntime::test_with_scrollback_bytes(20, 5, 1000, b"");
         if let Some(host) = host {
             let terminal = app.state.terminals.get_mut(&terminal_id).unwrap();
-            terminal.ssh = Some(SshLaunch::new((*host).into(), None).unwrap());
+            terminal.ssh = Some(
+                SshLaunch::new((*host).into(), None)
+                    .unwrap()
+                    .with_remote_command(false),
+            );
             runtime.test_set_in_ssh(true);
         }
         app.terminal_runtimes.insert(terminal_id, runtime);
@@ -329,7 +333,6 @@ async fn a_session_in_a_pane_is_shown_there() {
     assert_eq!(app.state.active, Some(1));
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_session_opens_in_a_new_tab_where_its_place_is_open() {
     let mut app = app_at(&[None, Some("devbox")]);
@@ -448,6 +451,20 @@ async fn no_tab_is_added_to_a_workspace_with_a_protected_pane() {
         "agent_session_open_failed"
     );
     assert!(app.state.workspaces.iter().all(|ws| ws.tabs.len() == 1));
+}
+
+#[tokio::test]
+async fn nothing_is_typed_on_a_host_that_starts_its_own_command() {
+    let mut app = app_at(&[Some("devbox")]);
+    for terminal in app.state.terminals.values_mut() {
+        terminal.ssh = terminal.ssh.take().map(|ssh| ssh.with_remote_command(true));
+    }
+    let found = Ok(Some(session("a", 10, AgentSessionState::Ended)));
+    assert_eq!(
+        open(&mut app, SSH, found).unwrap_err(),
+        "agent_session_open_failed"
+    );
+    assert_eq!(app.state.workspaces[0].tabs.len(), 1);
 }
 
 #[tokio::test]
@@ -576,7 +593,6 @@ async fn who_asks_during_a_read_also_gets_a_host_opened_meanwhile() {
     assert_eq!(sessions.len(), 1);
 }
 
-#[cfg(unix)]
 mod read {
     use super::*;
 

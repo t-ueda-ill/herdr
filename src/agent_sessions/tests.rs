@@ -11,7 +11,7 @@ fn claude(turn: &str, agents: &str) -> Session {
          turn {turn} \"timestamp\":\"2026-12-31T23:00:00.500Z\",\"cwd\":\"/w\",\"gitBranch\":\"main\",\"entrypoint\":\"cli\"\n\
          end\n"
     );
-    parse(&output, NOW).unwrap().remove(0)
+    parse(&output, &[], NOW).unwrap().remove(0)
 }
 
 fn codex(turn: &str, at: &str, running: bool) -> Session {
@@ -24,7 +24,7 @@ fn codex(turn: &str, at: &str, running: bool) -> Session {
          codex-last {{\"session_id\":\"01a2\",\"ts\":2,\"text\":\"and the index\"}}\n\
          end\n"
     );
-    parse(&output, NOW).unwrap().remove(0)
+    parse(&output, &[], NOW).unwrap().remove(0)
 }
 
 const NO_AGENTS: &str = "claude-agents []\n";
@@ -112,7 +112,7 @@ fn a_codex_session_that_ask_ai_started_is_left_out() {
          turn answered \"timestamp\":\"2026-12-31T23:00:00Z\"\n\
          codex-first {{\"session_id\":\"01a2\",\"ts\":1,\"text\":\"{ask}\"}}\nend\n"
     );
-    assert_eq!(parse(&output, NOW), Some(Vec::new()));
+    assert_eq!(parse(&output, &[], NOW), Some(Vec::new()));
 }
 
 #[test]
@@ -135,6 +135,7 @@ fn a_session_is_called_running_only_where_something_tells() {
     assert_eq!(claude("answered", NO_AGENTS).running, Some(false));
     assert_eq!(claude("answered", "").running, None);
     assert_eq!(codex("asked", recent, true).running, Some(true));
+    assert_eq!(codex("asked", "2026-12-31T23:00:00Z", true).running, None);
     assert_eq!(codex("answered", recent, true).running, None);
     assert_eq!(codex("answered", recent, false).running, Some(false));
 }
@@ -153,7 +154,7 @@ fn the_latest_session_comes_first() {
         "end\n".into(),
     ]
     .concat();
-    let ids: Vec<_> = parse(&output, NOW)
+    let ids: Vec<_> = parse(&output, &[], NOW)
         .unwrap()
         .into_iter()
         .map(|session| session.id)
@@ -162,16 +163,43 @@ fn the_latest_session_comes_first() {
 }
 
 #[test]
+fn a_session_that_is_asked_for_is_kept_behind_many_newer_ones() {
+    let mut output: String = (0..MAX_SESSIONS)
+        .map(|at| format!("claude-file /p/n{at}.jsonl\ntitle {{\"aiTitle\":\"n\"}}\nturn answered \"timestamp\":\"2026-12-31T00:00:00Z\"\n"))
+        .collect();
+    output += "claude-file /p/old.jsonl\ntitle {\"aiTitle\":\"o\"}\nturn answered \"timestamp\":\"2026-12-01T00:00:00Z\"\nend\n";
+    let has_old = |asked: &[String]| {
+        let sessions = parse(&output, asked, NOW).unwrap();
+        sessions.iter().any(|session| session.id == "old")
+    };
+    assert!(!has_old(&[]));
+    assert!(has_old(&["old".into()]));
+}
+
+#[test]
+fn a_resumed_codex_session_shows_its_newest_file() {
+    let file = |at: &str, turn: &str| {
+        format!("codex-file /s/rollout-{at}.jsonl\nmeta \"id\":\"01a2\",\"cwd\":\"/w\"\nturn {turn} \"timestamp\":\"{at}\"\n")
+    };
+    let output = file("2026-12-30T00:00:00Z", "answered")
+        + &file("2026-12-31T00:00:00Z", "interrupted")
+        + "codex-first {\"session_id\":\"01a2\",\"ts\":1,\"text\":\"tidy\"}\nend\n";
+    let sessions = parse(&output, &[], NOW).unwrap();
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].state, AgentSessionState::Interrupted);
+}
+
+#[test]
 fn output_that_was_cut_off_is_not_a_listing() {
-    assert!(parse("claude-agents []\n", NOW).is_none());
-    assert_eq!(parse("end\n", NOW), Some(Vec::new()));
+    assert!(parse("claude-agents []\n", &[], NOW).is_none());
+    assert_eq!(parse("end\n", &[], NOW), Some(Vec::new()));
 }
 
 #[test]
 fn text_from_a_place_cannot_drive_the_terminal_or_a_shell() {
     let output = "claude-file /p/abc;rm -rf.jsonl\ntitle {\"aiTitle\":\"bad\"}\nturn answered \"timestamp\":\"2026-12-31T00:00:00Z\"\n\
          claude-file /p/ok.jsonl\ntitle {\"aiTitle\":\"a\\u001b[31m\\nb\"}\nweb {\"bridgeSessionId\":\"x/../y\"}\npr {\"prUrl\":\"javascript:1\"}\nturn answered \"timestamp\":\"2026-12-31T00:00:00Z\"\nend\n";
-    let sessions = parse(output, NOW).unwrap();
+    let sessions = parse(output, &[], NOW).unwrap();
     assert_eq!(sessions.len(), 1);
     assert_eq!(sessions[0].title, "a [31m b");
     assert_eq!(sessions[0].web_url, None);
@@ -311,6 +339,7 @@ mod script {
             assert_eq!(String::from_utf8_lossy(&output.stderr), "");
             parse(
                 &String::from_utf8_lossy(&output.stdout),
+                &ids.iter().map(|id| (*id).to_owned()).collect::<Vec<_>>(),
                 crate::tasks::unix_ms(),
             )
             .unwrap()
@@ -508,6 +537,60 @@ mod script {
         assert_eq!(sessions[0].last_prompt.as_deref(), Some("last"));
         assert_eq!(sessions[0].branch.as_deref(), Some("dev"));
         assert_eq!(sessions[0].state, AgentSessionState::Interrupted);
+    }
+
+    fn codex_home(events: &[&str], history: &str) -> Home {
+        let home = Home::new();
+        let mut record = r#"{"timestamp":"2026-12-31T09:00:00.000Z","type":"session_meta","payload":{"session_id":"s-1","id":"s-1","cwd":"/w","originator":"codex-tui","source":"cli"}}"#.to_owned();
+        for kind in events {
+            record += &format!(
+                "\n{{\"timestamp\":\"2026-12-31T10:00:00.000Z\",\"ordinal\":1,\"type\":\"event_msg\",\"payload\":{{\"type\":\"{kind}\"}}}}"
+            );
+        }
+        home.write(
+            ".codex/sessions/2026/12/31/rollout-s-1.jsonl",
+            &(record + "\n"),
+        );
+        home.write(".codex/history.jsonl", history);
+        home
+    }
+
+    #[test]
+    fn a_codex_turn_that_failed_is_told_from_one_that_was_answered() {
+        let now = crate::tasks::unix_ms() / 1000;
+        let history = format!("{{\"session_id\":\"s-1\",\"ts\":{now},\"text\":\"go\"}}\n");
+        let state = |events: &[&str]| codex_home(events, &history).sessions().remove(0).state;
+        assert_eq!(
+            state(&["task_started", "error", "task_complete"]),
+            AgentSessionState::Failed
+        );
+        assert_eq!(
+            state(&["error", "task_started", "task_complete"]),
+            AgentSessionState::Ended
+        );
+    }
+
+    #[test]
+    fn an_old_codex_session_that_is_asked_for_keeps_its_words() {
+        let home = codex_home(
+            &["task_complete"],
+            "{\"session_id\":\"s-1\",\"ts\":1,\"text\":\"long ago\"}\n",
+        );
+        assert_eq!(home.sessions_with(&["s-1"])[0].title, "long ago");
+    }
+
+    #[test]
+    fn an_ask_ai_session_used_again_later_is_still_left_out() {
+        let ask =
+            crate::assist::ask_line(std::path::Path::new("/tmp/herdr-assist-1/context.md"), "p");
+        let now = crate::tasks::unix_ms() / 1000;
+        let home = codex_home(
+            &["task_complete"],
+            &format!(
+                "{{\"session_id\":\"s-1\",\"ts\":1,\"text\":\"{ask}\"}}\n{{\"session_id\":\"s-1\",\"ts\":{now},\"text\":\"and now\"}}\n"
+            ),
+        );
+        assert!(home.sessions().is_empty());
     }
 
     #[test]
